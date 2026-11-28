@@ -90,9 +90,10 @@ internal sealed partial class ActorRemoveRestore
         // saved collection puts the duplicate's back.
         var collection = _collections.CaptureInheritedCollection(actor.Address);
         if (!collection.Success) throw new InvalidOperationException(collection.Detail);
-        // Removal capture: an actor Glamourer cannot read stays removable, recorded without its look.
+        // An actor whose look or collection Poser cannot read stays removable and
+        // reusable by a load; the copy leaves those out.
         var captured = _actorStates.CaptureProperties(bound, captureCollection: collection.Value == null,
-            omitUnreadableLook: true);
+            omitUnreadable: true);
         if (!captured.Success || captured.Value is not { } properties)
             throw new InvalidOperationException(captured.Detail ?? "Actor state capture failed.");
         var companion = actor.IsCompanion ? null : _spawns.GetCompanionInfo(actor);
