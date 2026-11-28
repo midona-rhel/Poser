@@ -572,11 +572,16 @@ internal static class ServiceRegistration
     {
         services.AddSingleton<Application.Library.ILibraryFileOperations, Application.Library.LibraryFileOperations>();
         services.AddSingleton<Application.Library.ICharacterFileLibrary, Application.Library.CharacterFileLibrary>();
-        services.AddSingleton(sp => new Application.Library.AutoSaveLibrary(
-            sp.GetRequiredService<ConfigurationService>().Config.AutoSave.EnsureRoot(System.IO.Path.Combine(
-                sp.GetRequiredService<IDalamudPluginInterface>().GetPluginConfigDirectory(), "AutoSaves")),
-            sp.GetRequiredService<SceneAutoSaveService>(),
-            message => sp.GetRequiredService<IPluginLog>().Warning(message)));
+        services.AddSingleton(sp =>
+        {
+            string defaultRoot = System.IO.Path.Combine(
+                sp.GetRequiredService<IDalamudPluginInterface>().GetPluginConfigDirectory(), "AutoSaves");
+            return new Application.Library.AutoSaveLibrary(
+                sp.GetRequiredService<ConfigurationService>().Config.AutoSave.EnsureRoot(defaultRoot),
+                defaultRoot,
+                sp.GetRequiredService<SceneAutoSaveService>(),
+                message => sp.GetRequiredService<IPluginLog>().Warning(message));
+        });
         services.AddSingleton<Application.Library.ILibrarySceneActions, Application.Library.LibrarySceneActions>();
         services.AddSingleton<Application.Library.IPoseLibraryService>(sp =>
         {
