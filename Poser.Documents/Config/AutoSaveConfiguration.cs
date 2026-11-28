@@ -32,7 +32,8 @@ public class AutoSaveConfiguration
 
     /// <summary>How many whole-scene snapshots are kept on disk; older ones
     /// are deleted after each save. At least one, because the newest snapshot
-    /// is the one that recovers the scene after a crash.</summary>
+    /// is the one that recovers the scene after a crash. The Settings slider
+    /// offers 1 to 80.</summary>
     public int MaxSceneSnapshots
     {
         get => _maxSceneSnapshots;
