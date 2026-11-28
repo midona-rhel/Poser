@@ -70,7 +70,7 @@ public sealed class SettingsViewModel
     public bool AutoSaveEnabled = true;
     public float AutoSaveIntervalSeconds = 180f;
     public bool AutoSaveCleanOnExit;
-    public int SceneSnapshotsMaxKept = 5;
+    public float SceneSnapshotsMaxKept = 5f;
     public int SkeletonShape;
 
     public bool SelectedBonesOnly;
@@ -631,11 +631,12 @@ public static partial class SettingsView
                 format: "0 s",
                 help: "Seconds between backups",
                 disabled: !saving);
-            form.Number(
+            form.Slider(
                 "Backups kept",
                 vm.SceneSnapshotsMaxKept,
-                next => vm.SceneSnapshotsMaxKept = (int)MathF.Round(next),
-                perPixel: 0.1f,
+                1f,
+                80f,
+                next => vm.SceneSnapshotsMaxKept = next,
                 format: "0",
                 help: "Older backups are deleted once there are more than this",
                 disabled: !saving);

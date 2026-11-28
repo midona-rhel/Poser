@@ -484,9 +484,9 @@ public class SettingsWindow : Window
         c.AutoSave.Enabled = _vm.AutoSaveEnabled;
         c.AutoSave.IntervalSeconds = (int)MathF.Round(_vm.AutoSaveIntervalSeconds);
         c.AutoSave.CleanOnExit = _vm.AutoSaveCleanOnExit;
-        // The settings class keeps at least one backup; the field shows what it kept.
-        c.AutoSave.MaxSceneSnapshots = _vm.SceneSnapshotsMaxKept;
-        _vm.SceneSnapshotsMaxKept = c.AutoSave.MaxSceneSnapshots;
+        // Rounded here, never in the field: this runs every frame the form
+        // changes, and rounding the field each frame stops a slow drag.
+        c.AutoSave.MaxSceneSnapshots = (int)MathF.Round(_vm.SceneSnapshotsMaxKept);
 
         c.Skeleton.BoneDotRadius = _vm.BoneDotRadius;
         c.Skeleton.MapDotRadius = _vm.MapDotRadius;

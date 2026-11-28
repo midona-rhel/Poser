@@ -32,7 +32,8 @@ public class AutoSaveConfiguration
 
     /// <summary>How many whole-scene snapshots are kept on disk; older ones
     /// are deleted after each save. At least one, because the newest snapshot
-    /// is the one that recovers the scene after a crash.</summary>
+    /// is the one that recovers the scene after a crash. The Settings slider
+    /// offers 1 to 80.</summary>
     public int MaxSceneSnapshots
     {
         get => _maxSceneSnapshots;
@@ -41,8 +42,8 @@ public class AutoSaveConfiguration
 
     /// <summary>
     /// The folder where older Poser versions saved pose backups. Poser no
-    /// longer writes backups or changes this value; the Library's Auto-saves
-    /// tab still lists what is in the folder. An empty value means
+    /// longer writes backups or changes this value, and deletes the old
+    /// backups it finds there; the Library's Auto-saves tab lists what is left. An empty value means
     /// <c>&lt;configDir&gt;/AutoSaves</c>. It is read once when Poser starts.
     /// </summary>
     public string RootDirectory { get; set; } = "";
