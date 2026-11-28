@@ -38,4 +38,4 @@ When you move the camera with the game's own controls, Poser adds a **Move camer
 
 ## Cameras in scenes
 
-A saved scene brings its cameras back where they were. If the scene saved the main camera, it comes back as a new camera instead.
+A saved scene brings its cameras back where they were. If the scene saved the main camera, the main camera gets that view back; undo puts the view you had before back.
