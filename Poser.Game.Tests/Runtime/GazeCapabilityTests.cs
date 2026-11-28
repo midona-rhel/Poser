@@ -101,7 +101,8 @@ public sealed class GazeCapabilityTests
         scene.Service.SetGazeTarget(scene.Actor, scene.Target);
         scene.Factory.EventBus.Publish(new GPoseStateChangedEvent(false));
 
-        Assert.Equal(new ulong[] { GazeScene.TargetId }, scene.Factory.WrittenTargetIds());
+        // Leaving GPose (or Poser unloading inside it) takes back the target gaze set.
+        Assert.Equal(new ulong[] { GazeScene.TargetId, 0 }, scene.Factory.WrittenTargetIds());
         Assert.Equal(GazeTargetType.None, scene.Released());
 
         scene.Service.ResetGaze(scene.Actor);
