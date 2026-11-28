@@ -94,16 +94,13 @@ internal sealed class GazeEntryStore
         return snapshot;
     }
 
-    /// <summary>The bodies whose game target gaze set, forgetting that it did.</summary>
-    public List<nint> TakeAppliedTargets()
+    /// <summary>The bodies whose game target gaze set.</summary>
+    public HashSet<nint> AppliedTargetBodies()
     {
-        var bodies = new List<nint>();
+        var bodies = new HashSet<nint>();
         foreach (var entry in _entries.Values)
             if (entry.AppliedTargetId != 0)
-            {
                 bodies.Add(entry.Address);
-                entry.AppliedTargetId = 0;
-            }
         return bodies;
     }
 

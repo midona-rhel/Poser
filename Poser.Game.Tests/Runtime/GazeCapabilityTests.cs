@@ -99,6 +99,7 @@ public sealed class GazeCapabilityTests
     {
         using var scene = GazeScene.Create();
         scene.Service.SetGazeTarget(scene.Actor, scene.Target);
+        scene.Factory.EventBus.Publish(new GPoseExitingEvent());
         scene.Factory.EventBus.Publish(new GPoseStateChangedEvent(false));
 
         // Leaving GPose (or Poser unloading inside it) takes back the target gaze set.
@@ -292,6 +293,8 @@ public sealed class GazeCapabilityTests
 
             var objectTable = NewProxy<IObjectTable>();
             var proxy = (DefaultProxy)(object)objectTable;
+            proxy.Handlers["GetEnumerator"] = _ =>
+                slots.Values.Select(slot => slot.Wrapper).GetEnumerator();
             proxy.Handlers["CreateObjectReference"] = args =>
                 args?[0] is nint address && byAddress.TryGetValue(address, out var found)
                     ? found.Wrapper
