@@ -690,10 +690,17 @@ public unsafe class GazeService : IDisposable
         _gazeFrames.Clear();
         if (!e.IsGPosing)
         {
+            List<nint> targeted;
             lock (_store.Sync)
             {
+                targeted = _store.TakeAppliedTargets();
                 _store.Clear();
             }
+            // The game turns a character's head toward its target. When Poser
+            // unloads inside GPose the actors stay, so a target gaze set would
+            // keep turning the head with nothing left to clear it.
+            foreach (var body in targeted)
+                _driver.WriteCharacterTarget(_objectTable.CreateObjectReference(body), 0);
         }
     }
 

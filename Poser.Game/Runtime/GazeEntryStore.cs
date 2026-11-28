@@ -94,6 +94,19 @@ internal sealed class GazeEntryStore
         return snapshot;
     }
 
+    /// <summary>The bodies whose game target gaze set, forgetting that it did.</summary>
+    public List<nint> TakeAppliedTargets()
+    {
+        var bodies = new List<nint>();
+        foreach (var entry in _entries.Values)
+            if (entry.AppliedTargetId != 0)
+            {
+                bodies.Add(entry.Address);
+                entry.AppliedTargetId = 0;
+            }
+        return bodies;
+    }
+
     public void Clear()
     {
         _entries.Clear();
