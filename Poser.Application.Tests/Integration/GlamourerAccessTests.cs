@@ -30,13 +30,13 @@ public sealed class GlamourerAccessTests
     }
 
     [Fact]
-    public async Task Removal_capture_omits_an_unreadable_look_but_keeps_a_foreign_hold_refusal()
+    public async Task Removal_capture_omits_a_look_Glamourer_cannot_read_or_another_plugin_holds()
     {
         var (session, port) = Create();
         var actor = ActorId.New();
         port.Access = _ => new(GlamourerAccessKind.Unavailable, "unreadable");
         Assert.False(session.TryCaptureHistory(actor).Success);
-        var removal = session.TryCaptureHistory(actor, omitUnreadableLook: true);
+        var removal = session.TryCaptureHistory(actor, omitUnreadable: true);
         Assert.True(removal.Success);
         Assert.True(removal.Value!.LookOmitted);
         Assert.Null(removal.Value.StateJson);
@@ -44,7 +44,8 @@ public sealed class GlamourerAccessTests
         Assert.True((await session.RestoreHistoryAndWait(ActorId.New(), removal.Value, () => true, CancellationToken.None)).Success);
         Assert.DoesNotContain(nameof(IIntegrationRuntimeFake.ApplyGlamourerStateJson), port.Calls);
         port.Access = _ => GlamourerAccess.ForeignHeld;
-        Assert.False(session.TryCaptureHistory(actor, omitUnreadableLook: true).Success);
+        Assert.False(session.TryCaptureHistory(actor).Success);
+        Assert.True(session.TryCaptureHistory(actor, omitUnreadable: true).Value!.LookOmitted);
     }
 
     [Fact]

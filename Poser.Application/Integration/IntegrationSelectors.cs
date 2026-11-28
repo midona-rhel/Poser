@@ -66,12 +66,16 @@ public sealed class IntegrationSelectors
     public IntegrationValue<Guid> ReadPlayerCollection() => _penumbra.GetPlayerCollection();
 
     /// <summary>
-    /// Saves the actor's appearance for undo. If Glamourer cannot be read, this fails,
-    /// unless <paramref name="omitUnreadableLook"/> is set. Removing an actor sets it, so
-    /// the actor can still be removed; the saved copy then notes that the look is missing.
+    /// Saves the actor's appearance for undo. If the look or collection cannot be read,
+    /// this fails, unless <paramref name="omitUnreadable"/> is set. Removing an actor, a
+    /// scene load reusing one, and handing a world actor back set it. The look is
+    /// unreadable when Glamourer is down or another plugin, such as a sync plugin, holds
+    /// it; the collection when another plugin assigned it or Penumbra cannot list its
+    /// collections. Poser could not put either back anyway. The saved copy then
+    /// leaves them out, and restoring keeps the actor's current ones.
     /// </summary>
     public IntegrationValue<ActorAppearanceSnapshot> TryCaptureHistory(ActorId actor, bool captureCollection = true,
-        bool omitUnreadableLook = false)
+        bool omitUnreadable = false)
     {
         if (_mcdf.Busy) return IntegrationValue<ActorAppearanceSnapshot>.Fail("Wait for the current character-file operation to finish.");
         var owned = OverridesFor(actor);
@@ -95,7 +99,8 @@ public sealed class IntegrationSelectors
             if (Glamourer.Available || owned.DesignOwned)
             {
                 var look = GetStateJson(actor);
-                if (omitUnreadableLook && look.AppearanceRefusal == GlamourerAccessKind.Unavailable)
+                if (omitUnreadable
+                    && look.AppearanceRefusal is GlamourerAccessKind.Unavailable or GlamourerAccessKind.ForeignHeld)
                     lookOmitted = true;
                 else if (!look.Success || look.Value == null)
                     return IntegrationValue<ActorAppearanceSnapshot>.Fail(look.Detail ?? "The actor's appearance could not be captured.");
@@ -107,14 +112,19 @@ public sealed class IntegrationSelectors
                 var read = ReadCollection(actor);
                 if (!read.Success || read.Value == null)
                     return IntegrationValue<ActorAppearanceSnapshot>.Fail(read.Detail ?? "The actor's collection could not be captured.");
-                if (_ownership.ForeignTemporaryCollection(actor, owned, read.Value) is { } foreign)
+                if (_ownership.ForeignTemporaryCollection(actor, owned, read.Value) is not { } foreign)
+                    collection = read.Value;
+                else
                 {
                     var captured = _penumbra.CaptureInheritedCollection(actor);
-                    if (!captured.Success || captured.Value == null)
+                    if (captured.Success && captured.Value != null)
+                    {
+                        inherited = captured.Value;
+                        collection = read.Value;
+                    }
+                    else if (!omitUnreadable)
                         return IntegrationValue<ActorAppearanceSnapshot>.Fail(captured.Detail ?? foreign);
-                    inherited = captured.Value;
                 }
-                collection = read.Value;
             }
         }
         var body = _ownership.CaptureBodyProfile(actor);

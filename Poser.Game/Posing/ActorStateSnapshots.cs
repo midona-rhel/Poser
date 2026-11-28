@@ -33,13 +33,13 @@ public sealed class ActorStateSnapshots(
     private readonly Dictionary<ActorId, (SessionGeneration Session, ActorSnapshot Pose)> _lastPose = new();
 
     public IntegrationValue<ActorPropertiesSnapshot> CaptureProperties(ActorId actor, bool captureCollection = true,
-        bool omitUnreadableLook = false)
+        bool omitUnreadable = false)
     {
         try
         {
             if (models.Read(actor) is not { } model)
                 return IntegrationValue<ActorPropertiesSnapshot>.Fail("The actor's model could not be captured.");
-            var look = appearance.TryCaptureHistory(actor, captureCollection, omitUnreadableLook);
+            var look = appearance.TryCaptureHistory(actor, captureCollection, omitUnreadable);
             if (!look.Success || look.Value == null)
                 return IntegrationValue<ActorPropertiesSnapshot>.Fail(look.Detail ?? "Appearance capture failed.");
             var gazeState = gaze.IsAvailable ? gaze.Read(actor) : null;
