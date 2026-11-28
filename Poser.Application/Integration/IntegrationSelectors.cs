@@ -67,10 +67,11 @@ public sealed class IntegrationSelectors
 
     /// <summary>
     /// Saves the actor's appearance for undo. If the look or collection cannot be read,
-    /// this fails, unless <paramref name="omitUnreadable"/> is set. Removing an actor and
-    /// a scene load reusing one set it. The look is unreadable when Glamourer is down or
-    /// another plugin, such as a sync plugin, holds it; the collection when another
-    /// plugin assigned it. Poser could not put either back anyway. The saved copy then
+    /// this fails, unless <paramref name="omitUnreadable"/> is set. Removing an actor, a
+    /// scene load reusing one, and handing a world actor back set it. The look is
+    /// unreadable when Glamourer is down or another plugin, such as a sync plugin, holds
+    /// it; the collection when another plugin assigned it or Penumbra cannot list its
+    /// collections. Poser could not put either back anyway. The saved copy then
     /// leaves them out, and restoring keeps the actor's current ones.
     /// </summary>
     public IntegrationValue<ActorAppearanceSnapshot> TryCaptureHistory(ActorId actor, bool captureCollection = true,

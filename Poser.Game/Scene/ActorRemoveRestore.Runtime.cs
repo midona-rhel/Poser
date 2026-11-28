@@ -90,8 +90,9 @@ internal sealed partial class ActorRemoveRestore
         // saved collection puts the duplicate's back.
         var collection = _collections.CaptureInheritedCollection(actor.Address);
         if (!collection.Success) throw new InvalidOperationException(collection.Detail);
-        // An actor whose look or collection Poser cannot read stays removable and
-        // reusable by a load; the copy leaves those out.
+        // A look Glamourer cannot read, or a look or collection another plugin
+        // holds, is left out of the copy, so the actor can still be removed,
+        // reused by a load or handed back.
         var captured = _actorStates.CaptureProperties(bound, captureCollection: collection.Value == null,
             omitUnreadable: true);
         if (!captured.Success || captured.Value is not { } properties)

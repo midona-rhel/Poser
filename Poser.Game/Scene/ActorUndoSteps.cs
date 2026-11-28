@@ -254,7 +254,7 @@ internal sealed class ActorUndoSteps
         if (!_slots.CaptureAndRemove(slot))
             return false;
         if (slot.Document.Runtime?.Properties.Appearance.LookOmitted == true)
-            note = $"Glamourer could not read the appearance of '{slot.Name}', so undoing this removal brings it back without that appearance.";
+            note = $"The appearance of '{slot.Name}' could not be read, so undoing this removal brings it back without that appearance.";
         _history.Append(new SceneLifecyclePatch(
             description,
             () => _slots.Restore(slot),
