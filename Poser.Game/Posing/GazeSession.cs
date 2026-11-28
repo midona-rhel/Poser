@@ -88,6 +88,32 @@ public sealed class GazeSession(GazeService gaze, IEntityBindings bindings, Valu
         return bindings.Resolve(id) is { Success: true, Value: { } actor } ? change(actor) : Missing();
     }
 
+    public GameTargetReading? ReadGameTarget(ActorId actor, IReadOnlyList<ActorId> candidates)
+    {
+        if (bindings.Resolve(actor) is not { Success: true, Value: { } live }
+            || gaze.GameTargetOf(live) is not { } target)
+            return null;
+        foreach (var candidate in candidates)
+            if (bindings.Resolve(candidate) is { Success: true, Value: { } other }
+                && gaze.GameObjectIdOf(other) == target)
+                return new(candidate);
+        return new(null);
+    }
+
+    public Outcome ClearGameTarget(ActorId actor)
+    {
+        if (bindings.Resolve(actor) is not { Success: true, Value: { } live }
+            || gaze.GameTargetOf(live) is not { } before)
+            return Outcome.Ok();
+        var now = replacements.Track(actor);
+        var result = gaze.SetGameTarget(live, 0);
+        if (result.Success)
+            journal.Record(SelectionId.ForActor(actor), "Clear game target", before, 0ul,
+                target => now() is { } id ? Change(id, body => gaze.SetGameTarget(body, target)) : Missing(),
+                () => now() is not null);
+        return result;
+    }
+
     private Outcome Write(ActorId id, Action<IActor> change) =>
         Change(id, actor => { change(actor); return Outcome.Ok(); });
 

@@ -41,5 +41,14 @@ public interface IGazeControl
     Outcome Reset(ActorId actor);
     Outcome SetGazePosition(ActorId actor, Vector3 position);
     Outcome SetPartPosition(ActorId actor, GazeTargetType part, Vector3 position);
+    /// <summary>The actor's game target, which the game turns the head toward,
+    /// matched against <paramref name="candidates"/>; null when it has none.</summary>
+    GameTargetReading? ReadGameTarget(ActorId actor, IReadOnlyList<ActorId> candidates);
+    /// <summary>Clears the actor's game target, as one undo step.</summary>
+    Outcome ClearGameTarget(ActorId actor);
     void Seal();
 }
+
+/// <param name="Actor">The candidate the target names, or null for something
+/// outside the scene.</param>
+public sealed record GameTargetReading(ActorId? Actor);
