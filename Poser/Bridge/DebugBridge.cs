@@ -2274,6 +2274,10 @@ public sealed partial class DebugBridge : IDisposable
         return partial;
     }
 
+    private static unsafe string? TargetIdOf(IActor actor) =>
+        actor.Address == nint.Zero ? null
+            : $"0x{((FFXIVClientStructs.FFXIV.Client.Game.Character.Character*)actor.Address)->TargetId.Id:X}";
+
     private object State(ActorId id, IActor actor)
     {
         var reading = _animation.Read(id);
@@ -2317,6 +2321,8 @@ public sealed partial class DebugBridge : IDisposable
             stance = reading?.Stance.ToString(),
             pose = reading?.Pose,
             renderFlags = snapshot?.RenderFlags,
+            // The character's game target. The game turns the head toward it.
+            gameTarget = TargetIdOf(actor),
             hasDrawObject = snapshot?.HasDrawObject,
             physicsFrozen = _animation.IsPhysicsFrozen,
             drawObject = DrawObjectAddress(actor),

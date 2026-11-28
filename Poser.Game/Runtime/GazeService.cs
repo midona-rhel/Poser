@@ -160,6 +160,7 @@ public unsafe class GazeService : IDisposable
             _isAvailable = true;
 
             _eventBus.Subscribe<GPoseStateChangedEvent>(OnGPoseStateChanged);
+            _eventBus.Subscribe<GPoseExitingEvent>(OnGPoseExiting);
             _eventBus.Subscribe<ActorListChangedEvent>(OnActorListChanged);
             _subscribed = true;
         }
@@ -697,6 +698,27 @@ public unsafe class GazeService : IDisposable
         }
     }
 
+    /// <summary>
+    /// The game turns a character's head toward its target, and gaze on another
+    /// actor sets that target. When Poser unloads inside GPose, the GPose actors
+    /// it did not spawn stay, so a target gaze set would keep turning the head
+    /// with nothing left to clear it. This runs before GPose actors are removed;
+    /// only bodies still in the object table are written, never a stored address.
+    /// </summary>
+    private void OnGPoseExiting(GPoseExitingEvent _)
+    {
+        HashSet<nint> targeted;
+        lock (_store.Sync)
+        {
+            targeted = _store.AppliedTargetBodies();
+        }
+        if (targeted.Count == 0)
+            return;
+        foreach (var live in _objectTable)
+            if (targeted.Contains(live.Address))
+                _driver.WriteCharacterTarget(live, 0);
+    }
+
     private void OnActorListChanged(ActorListChangedEvent _) => _gazeFrames.Clear();
 
     /// <summary>See <see cref="GazeReconciler.Reconcile"/>.</summary>
@@ -712,6 +734,7 @@ public unsafe class GazeService : IDisposable
         if (_subscribed)
         {
             _eventBus.Unsubscribe<GPoseStateChangedEvent>(OnGPoseStateChanged);
+            _eventBus.Unsubscribe<GPoseExitingEvent>(OnGPoseExiting);
             _eventBus.Unsubscribe<ActorListChangedEvent>(OnActorListChanged);
             _subscribed = false;
         }
