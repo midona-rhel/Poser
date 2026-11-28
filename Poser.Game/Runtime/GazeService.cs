@@ -237,6 +237,34 @@ public unsafe class GazeService : IDisposable
         return body != null;
     }
 
+    /// <summary>The game's "no target" value.</summary>
+    private const ulong NoGameTarget = 0xE0000000;
+
+    /// <summary>The character's game target, which the game turns the head toward;
+    /// null when it has none.</summary>
+    public ulong? GameTargetOf(IActor actor)
+    {
+        if (!Resolve(actor, out _, out var body) || !CanWriteCharacter(body))
+            return null;
+        ulong target = ((Character*)body.Address)->TargetId;
+        return target is 0 or NoGameTarget ? null : target;
+    }
+
+    /// <summary>The id a game target uses to name this actor.</summary>
+    public ulong? GameObjectIdOf(IActor actor) =>
+        Resolve(actor, out _, out var body) && CanWriteCharacter(body) ? body.GameObjectId : null;
+
+    /// <summary>Sets the character's game target; 0 clears it.</summary>
+    public Outcome SetGameTarget(IActor actor, ulong target)
+    {
+        if (!Resolve(actor, out _, out var body) || !CanWriteCharacter(body))
+            return Outcome.Fail("This actor is no longer resolvable.");
+        if (!OnOwnerThread)
+            return Outcome.Fail("The game target can only change on the game thread.");
+        _driver.WriteCharacterTarget(body, target);
+        return Outcome.Ok();
+    }
+
     /// <summary>Snapshot of the actor's managed gaze state.</summary>
     public GazeState GetGazeState(IActor actor)
     {

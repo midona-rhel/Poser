@@ -129,6 +129,7 @@ public partial class PoseInspectorPane : IDisposable
     // The rail and the workspace open and close their sections separately.
     private bool _openSurfaceExpression = true;
     private bool _openSurfaceGaze = true;
+    private readonly List<ActorId> _gazeCandidates = new();
     private bool _openSurfacePose = true;
 
     // Reuse gaze picker buffers across frames.
@@ -1658,6 +1659,24 @@ public partial class PoseInspectorPane : IDisposable
 
         if (state.TargetStale && state.Settings.Mode == GazeTargetMode.Entity)
             form.Status("The remembered gaze target has left the scene. Choose another actor.");
+        // The game turns the head toward the actor's game target. Actor mode aiming
+        // at a live actor sets that target itself; otherwise one left over still
+        // turns the head.
+        if (state.Settings.Mode != GazeTargetMode.Entity || !state.Active)
+        {
+            _gazeCandidates.Clear();
+            foreach (var other in others)
+                _gazeCandidates.Add(other.Id);
+            if (_gazeValues.ReadGameTarget(actor, _gazeCandidates) is { } gameTarget)
+            {
+                string named = "Not in the scene";
+                foreach (var other in others)
+                    if (other.Id == gameTarget.Actor)
+                        named = ActorNames.Display(_configuration, other);
+                form.ReadOnlyWithActions("Game target", named,
+                    actions => actions.Button("Clear", () => Record(_gazeValues.ClearGameTarget(actor))));
+            }
+        }
         if (_gazeRefusal is { } refusal && refusal.Actor == actor)
             form.Status(refusal.Text);
 
