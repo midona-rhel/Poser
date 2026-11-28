@@ -204,7 +204,21 @@ public sealed class SceneAutoSaveStore
             return;
         }
 
-        foreach (var stale in snapshots.Skip(keep))
+        // Snapshots in the format before .xivs cannot be loaded any more.
+        IEnumerable<FileInfo> old;
+        try
+        {
+            old = new DirectoryInfo(RootDirectory)
+                .EnumerateFiles("*" + OldAutoSaves.OldSceneExtension, SearchOption.AllDirectories)
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            _error($"Scene auto-save: could not enumerate '{RootDirectory}': {ex.Message}");
+            old = [];
+        }
+
+        foreach (var stale in snapshots.Skip(keep).Concat(old))
         {
             try
             {

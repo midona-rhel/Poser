@@ -7,9 +7,11 @@ namespace Poser.Application.Library;
 /// Scans autosave folders in the background. Concurrent requests schedule at most
 /// one additional pass, and TakeLatest transfers the latest result to the caller.
 /// </summary>
-public sealed class AutoSaveLibrary(string rootDirectory, SceneAutoSaveService scenes)
+public sealed class AutoSaveLibrary(string rootDirectory, SceneAutoSaveService scenes, Action<string> error)
 {
     public string RootDirectory { get; } = rootDirectory;
+    /// <summary>Old pose backups are removed once, before the first scan lists them.</summary>
+    private bool _oldRemoved;
     private readonly object _sync = new();
     private bool _scanning, _queued;
     private List<AutoSaveFolder>? _latest;
@@ -24,6 +26,11 @@ public sealed class AutoSaveLibrary(string rootDirectory, SceneAutoSaveService s
         }
         _ = Task.Run(() =>
         {
+            if (!_oldRemoved)
+            {
+                _oldRemoved = true;
+                Poser.Documents.AutoSave.OldAutoSaves.RemovePoseBackups(root, error);
+            }
             while (true)
             {
                 List<AutoSaveFolder> result;

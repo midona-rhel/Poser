@@ -48,6 +48,14 @@ public static class AutoSaveLibraryReader
     private const string StampFormat = LibraryStamp.DateTimeFormat;
     private const string PoseExtension = ".pose";
 
+    /// <summary>Whether a folder name is one an autosave writer used: a local
+    /// day, or an old pose backup's save time.</summary>
+    public static bool IsBackupFolderName(string name) =>
+        DateTime.TryParseExact(name, SnapshotDayFolderFormat, CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out _)
+        || DateTime.TryParseExact(name, SnapshotFolderFormat, CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out _);
+
     public static List<AutoSaveFolder> Read(string root, string? sceneRoot = null)
     {
         var snapshots = new List<(DirectoryInfo Directory, DateTime At)>();
