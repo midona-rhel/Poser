@@ -27,3 +27,5 @@ In Point mode, the point appears between the actor and the camera, and you move 
 In Camera, Point and Actor mode, the eyes, head and body still land on the target after you pose the spine. In Actor mode they look at the other actor's head. Posing the neck or the head turns it on top of where the gaze points. The game still limits how far the eyes and head can turn.
 
 If the actor someone is looking at leaves the scene, the gaze stops and the Gaze section tells you.
+
+The game also turns an actor's head toward its game target, the actor it has targeted, even with gaze off. When an actor has one, the Gaze section shows it under **Game target**, and **Clear** removes it.

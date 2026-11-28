@@ -49,6 +49,6 @@ public interface IGazeControl
     void Seal();
 }
 
-/// <param name="Actor">The candidate the target names, or null for something
-/// outside the scene.</param>
+/// <param name="Actor">The candidate the target names, or null when it names
+/// no actor in the scene.</param>
 public sealed record GameTargetReading(ActorId? Actor);

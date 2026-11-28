@@ -102,8 +102,9 @@ public sealed class GazeSession(GazeService gaze, IEntityBindings bindings, Valu
 
     public Outcome ClearGameTarget(ActorId actor)
     {
-        if (bindings.Resolve(actor) is not { Success: true, Value: { } live }
-            || gaze.GameTargetOf(live) is not { } before)
+        if (bindings.Resolve(actor) is not { Success: true, Value: { } live })
+            return Missing();
+        if (gaze.GameTargetOf(live) is not { } before)
             return Outcome.Ok();
         var now = replacements.Track(actor);
         var result = gaze.SetGameTarget(live, 0);

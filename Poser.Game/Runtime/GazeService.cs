@@ -257,16 +257,10 @@ public unsafe class GazeService : IDisposable
     /// <summary>Sets the character's game target; 0 clears it.</summary>
     public Outcome SetGameTarget(IActor actor, ulong target)
     {
-        if (!Resolve(actor, out var id, out var body) || !CanWriteCharacter(body))
+        if (!Resolve(actor, out _, out var body) || !CanWriteCharacter(body))
             return Outcome.Fail("This actor is no longer resolvable.");
         if (!OnOwnerThread)
             return Outcome.Fail("The game target can only change on the game thread.");
-        lock (_store.Sync)
-        {
-            // Gaze on another actor owns the target; a clear here also ends that claim.
-            if (_store.TryGet(id, out var entry) && entry.AppliedTargetId != 0)
-                entry.AppliedTargetId = target;
-        }
         _driver.WriteCharacterTarget(body, target);
         return Outcome.Ok();
     }

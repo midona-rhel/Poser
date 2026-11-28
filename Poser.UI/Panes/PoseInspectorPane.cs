@@ -1659,16 +1659,17 @@ public partial class PoseInspectorPane : IDisposable
 
         if (state.TargetStale && state.Settings.Mode == GazeTargetMode.Entity)
             form.Status("The remembered gaze target has left the scene. Choose another actor.");
-        // The game turns the head toward the actor's game target. Actor mode sets
-        // that target itself; in every other mode one left over still turns the head.
-        if (state.Settings.Mode != GazeTargetMode.Entity)
+        // The game turns the head toward the actor's game target. Actor mode aiming
+        // at a live actor sets that target itself; otherwise one left over still
+        // turns the head.
+        if (state.Settings.Mode != GazeTargetMode.Entity || !state.Active)
         {
             _gazeCandidates.Clear();
             foreach (var other in others)
                 _gazeCandidates.Add(other.Id);
             if (_gazeValues.ReadGameTarget(actor, _gazeCandidates) is { } gameTarget)
             {
-                string named = "Something outside the scene";
+                string named = "Not in the scene";
                 foreach (var other in others)
                     if (other.Id == gameTarget.Actor)
                         named = ActorNames.Display(_configuration, other);
