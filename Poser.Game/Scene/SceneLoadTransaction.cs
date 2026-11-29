@@ -781,8 +781,9 @@ internal sealed class SceneLoadTransaction(
         // The saved Main camera's view goes onto the Main camera; every other
         // saved camera becomes a new camera. A camera that followed an actor
         // follows the loaded actor, and the camera that was live when saving
-        // becomes live again. Rollback and undo put the Main camera's old view,
-        // target and live state back from the baseline taken before the load.
+        // becomes live again. Rollback and undo put the Main camera's settings,
+        // target and live camera back as they were when the load captured them,
+        // which is after any clear.
         Step(ScenePhase.ApplyingCameras);
         var cameraFailure = await sceneState.OnFramework(() =>
         {

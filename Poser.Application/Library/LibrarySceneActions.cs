@@ -27,9 +27,20 @@ public sealed class LibrarySceneActions(
     {
         var options = preferences.ForLoad(path, place?.Current.TerritoryId ?? 0, placement, anchors);
         // An autosave is the whole scene as it was, so loading one replaces the
-        // scene instead of adding to it.
+        // scene instead of adding to it. The clear removes every kind, so every
+        // kind comes back, whatever the last load picked.
         if (autoSaves != null && CharacterFileLibrary.IsInside(autoSaves.RootDirectory, path))
-            options = options with { ClearExistingScene = true };
+            options = options with
+            {
+                ClearExistingScene = true,
+                IncludeActors = true,
+                IncludeProps = true,
+                IncludeLights = true,
+                IncludeCameras = true,
+                IncludeEnvironment = true,
+                IncludeOverlays = true,
+                IncludeWorldObjects = true,
+            };
         return scenes.BeginLoad(path, options);
     }
 
