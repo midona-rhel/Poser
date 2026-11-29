@@ -197,8 +197,7 @@ internal sealed unsafe class GazeNativeDriver
                         }
                     }
 
-                    bool compensate = mode is GazeTargetMode.Camera or GazeTargetMode.Position
-                        or GazeTargetMode.Entity or GazeTargetMode.Forward;
+                    bool compensate = mode is GazeTargetMode.Camera or GazeTargetMode.Position or GazeTargetMode.Entity;
                     _gazeFrames.Request(targetActor.Address, compensate);
                     // Disabled mode has no active target writes.
                     if (mode == GazeTargetMode.None)
