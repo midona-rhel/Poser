@@ -15,7 +15,7 @@ namespace Poser.Game.Cameras;
 /// step from where it last rested. A move still settling when another step is
 /// added, or when undo is pressed, is recorded first: it comes back before that
 /// step, and that undo takes it back. Poser's own
-/// camera edits (a slider being dragged, a gesture), undo and redo re-base the
+/// camera edits (a slider being dragged, a gesture, a scene load), undo and redo re-base the
 /// resting framing instead, so nothing is recorded twice. So does anything the
 /// camera does in the half second after a step, because the game camera follows
 /// an actor and rotates when that actor sits down.
@@ -36,6 +36,7 @@ public sealed class CameraRestRecorder : IDisposable
     private readonly TransformGestureService _gestures;
     private readonly UndoJournal _undo;
     private readonly IEntityHistoryResolver<IVirtualCamera> _restored;
+    private readonly Poser.Application.Scene.ISceneWorkflow _scenes;
     private IVirtualCamera? _camera;
     private Framing _rested;
     private Framing _last;
@@ -48,9 +49,10 @@ public sealed class CameraRestRecorder : IDisposable
 
     public CameraRestRecorder(IFramework framework, IVirtualCameraService cameras,
         ValueJournal journal, EditHistory history, TransformGestureService gestures, UndoJournal undo,
-        IEntityHistoryResolver<IVirtualCamera> restored)
+        IEntityHistoryResolver<IVirtualCamera> restored, Poser.Application.Scene.ISceneWorkflow scenes)
     {
         _restored = restored;
+        _scenes = scenes;
         _framework = framework;
         _cameras = cameras;
         _journal = journal;
@@ -118,7 +120,7 @@ public sealed class CameraRestRecorder : IDisposable
             _changedAt = System.Environment.TickCount64;
             _moved = !now.Near(_rested);
             // Poser itself is moving the camera: its own step will follow.
-            _poserEdit |= _journal.IsStaging || _gestures.ActiveGesture != null;
+            _poserEdit |= _journal.IsStaging || _gestures.ActiveGesture != null || _scenes.Busy;
             return;
         }
         if (!_moved || System.Environment.TickCount64 - _changedAt < RestMilliseconds)
