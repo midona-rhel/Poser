@@ -55,7 +55,7 @@ public sealed class CharacterFileLibrary(
         return new Outcome(true, $"Added {Path.GetFileName(target)} to your library.");
     }
 
-    private static bool IsInside(string root, string path)
+    internal static bool IsInside(string root, string path)
     {
         string relative = Path.GetRelativePath(Path.GetFullPath(root), path);
         return relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)

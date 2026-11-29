@@ -20,11 +20,27 @@ public interface ILibrarySceneActions
 public sealed class LibrarySceneActions(
     ISceneWorkflow scenes, SceneLoadPreferences preferences, IPlacementAnchorSource anchors,
     ISceneCreation creation, IPendingSceneCreation pending,
-    Poser.Application.World.IPlaceService? place = null) : ILibrarySceneActions
+    Poser.Application.World.IPlaceService? place = null,
+    Poser.Application.AutoSave.SceneAutoSaveService? autoSaves = null) : ILibrarySceneActions
 {
     public Outcome LoadScene(string path, ObjectPlacementMode placement)
     {
         var options = preferences.ForLoad(path, place?.Current.TerritoryId ?? 0, placement, anchors);
+        // An autosave is the whole scene as it was, so loading one replaces the
+        // scene instead of adding to it. The clear removes every kind, so every
+        // kind comes back, whatever the last load picked.
+        if (autoSaves != null && CharacterFileLibrary.IsInside(autoSaves.RootDirectory, path))
+            options = options with
+            {
+                ClearExistingScene = true,
+                IncludeActors = true,
+                IncludeProps = true,
+                IncludeLights = true,
+                IncludeCameras = true,
+                IncludeEnvironment = true,
+                IncludeOverlays = true,
+                IncludeWorldObjects = true,
+            };
         return scenes.BeginLoad(path, options);
     }
 

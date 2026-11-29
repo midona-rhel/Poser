@@ -399,6 +399,22 @@ internal sealed class SceneEntityLoader
             camera?.IsTargetLocked ?? false, live);
     }
 
+    /// <summary>Puts a saved Main camera's settings on the session's Main camera.
+    /// The actor it followed is cleared first, as a new camera has none; the
+    /// load sets the saved one afterwards.</summary>
+    public SceneEntityHandle? ApplyDefaultCamera(SceneCamera data, out string? detail)
+    {
+        if (DefaultCamera is not { } camera)
+        {
+            detail = "There is no Main camera to restore the saved view onto.";
+            return null;
+        }
+        _cameras.ClearTargetActor(camera);
+        Cameras.CameraDocument.Apply(data.Camera!, camera);
+        detail = null;
+        return _handles.Track(SceneEntityKind.Camera, camera);
+    }
+
     /// <summary>Creates one more camera from its saved settings.</summary>
     public SceneEntityHandle? CreateCamera(SceneCamera data, out string? detail)
     {
