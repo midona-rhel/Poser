@@ -239,7 +239,8 @@ public sealed class GazeCapabilityTests
             FakeGameObject Add(ulong id, int index)
             {
                 // Zeroed native storage: the service reads GameObject
-                // Position/Rotation for its Position/Forward seeds.
+                // Position/Rotation for its Position seed, and for Forward
+                // when there is no drawn model, as here.
                 var block = Marshal.AllocHGlobal(0x2000);
                 for (int i = 0; i < 0x2000; i++)
                     Marshal.WriteByte(block, i, 0);

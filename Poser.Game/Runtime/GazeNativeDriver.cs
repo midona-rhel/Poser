@@ -229,11 +229,7 @@ internal sealed unsafe class GazeNativeDriver
                     }
                     else if (mode == GazeTargetMode.Forward)
                     {
-                        var nativeObj = (GameObject*)targetActor.Address;
-                        var position = new Vector3(nativeObj->Position.X, nativeObj->Position.Y, nativeObj->Position.Z);
-                        var rotation = nativeObj->Rotation;
-                        var forwardDir = new Vector3(MathF.Sin(rotation), 0f, MathF.Cos(rotation));
-                        var forwardPos = position + forwardDir * 10f + new Vector3(0, 1.5f, 0);
+                        var forwardPos = GazeService.ForwardPoint(targetActor.Address);
                         if (parts.HasFlag(GazeTargetType.Eyes) && !eyesLocked)
                             lookAt.Eyes.LookAtTarget.Position = forwardPos;
                         if (parts.HasFlag(GazeTargetType.Head) && !headLocked)

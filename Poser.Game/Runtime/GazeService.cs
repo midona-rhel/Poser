@@ -569,7 +569,7 @@ public unsafe class GazeService : IDisposable
                 var freezePos = mode switch
                 {
                     GazeTargetMode.Camera => _cameraService.GetCameraPosition(),
-                    GazeTargetMode.Forward => ForwardPoint(actor),
+                    GazeTargetMode.Forward => ForwardPoint(actor.Address),
                     // Keep this part's stored point when the shared anchor moves.
                     GazeTargetMode.Position => PartPosition(entry, part) ?? entry.Position,
                     _ => TargetPosition(entry.TargetActor) ?? _cameraService.GetCameraPosition(),
@@ -704,12 +704,24 @@ public unsafe class GazeService : IDisposable
         return Vector3.Lerp(actorPos, _cameraService.GetCameraPosition(), 0.5f);
     }
 
-    private static Vector3 ForwardPoint(IActor actor)
+    /// <summary>The point Forward looks at: 10 yalms ahead of the actor as it
+    /// is drawn, 1.5 yalms up. Poser moves and turns an actor through its drawn
+    /// model only, so the game object's own position and yaw stay where the
+    /// actor was before.</summary>
+    internal static Vector3 ForwardPoint(nint actor)
     {
-        var nativeObj = (GameObject*)actor.Address;
-        var position = new Vector3(nativeObj->Position.X, nativeObj->Position.Y, nativeObj->Position.Z);
-        var forwardDir = new Vector3(MathF.Sin(nativeObj->Rotation), 0f, MathF.Cos(nativeObj->Rotation));
-        return position + forwardDir * 10f + new Vector3(0, 1.5f, 0);
+        var gameObject = (GameObject*)actor;
+        var position = (Vector3)gameObject->Position;
+        var forward = new Vector3(MathF.Sin(gameObject->Rotation), 0f, MathF.Cos(gameObject->Rotation));
+        if (gameObject->DrawObject is var draw && draw != null)
+        {
+            position = draw->Object.Position;
+            var drawn = Vector3.Transform(Vector3.UnitZ, draw->Object.Rotation);
+            drawn.Y = 0f;
+            if (drawn.LengthSquared() > 1e-6f)
+                forward = Vector3.Normalize(drawn);
+        }
+        return position + forward * 10f + new Vector3(0, 1.5f, 0);
     }
 
     // ── lifecycle reconciliation ─────────────────────────────────────────
