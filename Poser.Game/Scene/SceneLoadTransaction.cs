@@ -778,9 +778,12 @@ internal sealed class SceneLoadTransaction(
 
     private async Task<Stop?> ApplyCameras()
     {
-        // Every saved camera becomes a new camera. A camera that followed an
-        // actor follows the loaded actor, and the camera that was live when
-        // saving becomes live again.
+        // The saved Main camera's view goes onto the Main camera; every other
+        // saved camera becomes a new camera. A camera that followed an actor
+        // follows the loaded actor, and the camera that was live when saving
+        // becomes live again. Rollback and undo put the Main camera's settings,
+        // target and live camera back as they were when the load captured them,
+        // which is after any clear.
         Step(ScenePhase.ApplyingCameras);
         var cameraFailure = await sceneState.OnFramework(() =>
         {
@@ -790,16 +793,18 @@ internal sealed class SceneLoadTransaction(
             SceneEntityHandle? liveCamera = null;
             foreach (var camera in _cameras)
             {
-                // A saved Main camera loads as a new camera; it does not
-                // overwrite the Main camera already in the session.
-                if (sceneEntities.CreateCamera(camera, out var detail) is not { } token)
+                var created = camera.IsDefault
+                    ? sceneEntities.ApplyDefaultCamera(camera, out var detail)
+                    : sceneEntities.CreateCamera(camera, out detail);
+                if (created is not { } token)
                 {
                     _entities.Add(new SceneEntityOutcome(
                         SceneOutcomeKind.Camera, camera.Camera!.Name, false, detail));
                     _done++;
                     continue;
                 }
-                operation.CreatedCameras.Add(token);
+                if (!camera.IsDefault)
+                    operation.CreatedCameras.Add(token);
                 _cameraTokens[camera.Key] = token;
 
                 if (camera.IsLive)
