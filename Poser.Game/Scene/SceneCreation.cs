@@ -85,8 +85,10 @@ public sealed class SceneCreation : ISceneCreation
     public SceneCreationResult CreateLight(LightKind kind) =>
         Create(SceneEntityKind.Light, () => _lifecycle.SpawnLight(kind));
 
+    // A new camera starts at the current view, so the placement setting
+    // does not move it.
     public SceneCreationResult CreateCamera(CameraKind kind) =>
-        Create(SceneEntityKind.Camera, () => _lifecycle.CreateCamera(kind));
+        Create(SceneEntityKind.Camera, () => _lifecycle.CreateCamera(kind), spatial: false);
 
     public SceneCreationResult CreateProp(PropModel? model = null) =>
         Create(SceneEntityKind.Prop, () => model is { } value
@@ -151,19 +153,10 @@ public sealed class SceneCreation : ISceneCreation
         {
             if (sourcePlace is { } place && !_parenting.WriteEntityWorld(entity, place))
                 _log.Warning("The duplicate could not be put where its source is.");
-            if (position is { } point)
-            {
-                if (entity is Cameras.VirtualCamera camera)
-                {
-                    if (camera.Kind == CameraKind.Free) camera.Position = point;
-                    else if (camera.FixedPosition != null)
-                        camera.FixedPosition = point - camera.PositionOffset - camera.TargetOffset;
-                    else camera.PendingOrbitPosition = point;
-                }
-                else if (_parenting.ReadEntityWorld(entity) is not { } transform
-                    || !_parenting.WriteEntityWorld(entity, transform with { Position = point }))
-                    _log.Warning("The new entity could not be placed.");
-            }
+            if (position is { } point
+                && (_parenting.ReadEntityWorld(entity) is not { } transform
+                    || !_parenting.WriteEntityWorld(entity, transform with { Position = point })))
+                _log.Warning("The new entity could not be placed.");
             if (source is { } copied && Resolve(handle) is { } target && !_parenting.Copy(copied, target))
                 _log.Warning("The duplicated entity could not inherit its source's parent.");
         }
