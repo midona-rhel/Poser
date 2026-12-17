@@ -1,21 +1,6 @@
 using Poser.Domain;
-using System;
-using System.Collections.Generic;
-using System.Globalization;
-using System.IO;
-using System.Linq;
-using System.Numerics;
-using System.Threading;
-using System.Threading.Tasks;
-using Dalamud.Bindings.ImGui;
-using Dalamud.Interface.Utility;
-using Poser.Application.Integration;
-using Poser.Domain.Operations;
-using Poser.Application.Posing;
-using Poser.Application.Selection;
 using Poser.Domain.Identity;
-using Poser.Domain.Integration;
-using Poser.UI.Views;
+using Poser.Domain.Scene;
 
 namespace Poser.UI;
 
@@ -29,9 +14,12 @@ public sealed partial class PoseLibraryPane
     private ActorId? TargetActor() =>
         _selection.PrimaryActor is { } id && _scene.Snapshot.FindActor(id) is not null ? id : null;
 
+    /// <summary>An MCDF can go on any actor; a pose needs one with a character skeleton.</summary>
+    private bool CanTakeTile(ActorDescriptor actor) =>
+        _type == LibraryType.Mcdf || actor.CharacterSkeleton is not null;
+
     private bool IsApplyTarget(ActorId id) =>
-        _scene.Snapshot.FindActor(id) is { } actor
-        && (_type == LibraryType.Mcdf || actor.CharacterSkeleton is not null);
+        _scene.Snapshot.FindActor(id) is { } actor && CanTakeTile(actor);
 
     // Preview, options and Apply must resolve the same dropdown choice.
     private ActorId? CurrentApplyTarget() =>
@@ -43,16 +31,13 @@ public sealed partial class PoseLibraryPane
     /// An explicit dropdown choice can differ from the sidebar selection.</summary>
     private void SyncTarget()
     {
-        _vm.CanApply = CurrentApplyTarget() is not null;
+        var target = CurrentApplyTarget();
+        _vm.CanApply = target is not null;
+        _files.SetHostImportTarget(target, inLibrary: true);
 
-        var host = CurrentApplyTarget();
-        _files.SetHostImportTarget(
-            host,
-            inLibrary: true);
-
-        // A character file is applied to an actor that already exists; there is
-        // no "spawn and dress" path in v1.
-        _vm.CanSpawn = _type != LibraryType.Mcdf && !IsSceneTile(_vm.Selected);
+        // Spawning adds its own actor, so it needs no target. A scene is loaded
+        // whole and never spawned as an actor.
+        _vm.CanSpawn = !IsSceneTile(_vm.Selected);
 
         // Loading a scene replaces the session and does not need an actor target.
         _vm.ApplyDisruptive = false;
@@ -99,7 +84,7 @@ public sealed partial class PoseLibraryPane
             return;
         _applyTargets.Clear();
         foreach (var actor in _scene.Snapshot.Actors)
-            if (_type == LibraryType.Mcdf || actor.CharacterSkeleton is not null)
+            if (CanTakeTile(actor))
                 _applyTargets.Add(actor.Id);
         // Keep an explicit vanished target visible instead of silently selecting
         // someone else. Choosing a different dropdown entry is the retarget action.
@@ -138,7 +123,7 @@ public sealed partial class PoseLibraryPane
     private ActorId? FirstApplyTarget()
     {
         foreach (var candidate in _scene.Snapshot.Actors)
-            if (_type == LibraryType.Mcdf || candidate.CharacterSkeleton is not null)
+            if (CanTakeTile(candidate))
                 return candidate.Id;
         return null;
     }
