@@ -1,25 +1,8 @@
-using Poser.Domain;
-using Poser.Domain.Scene;
-using Poser.Application.Scene;
-using Poser.Domain.Posing;
-using System;
-using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
-using System.Linq;
-using System.Numerics;
-using System.Threading;
-using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
-using Dalamud.Interface.Utility;
-using Poser.Application.Integration;
-using Poser.Domain.Operations;
-using Poser.Application.Posing;
-using Poser.Application.Selection;
-using Poser.Domain.Identity;
-using Poser.Domain.Integration;
-using Poser.UI.Views;
 using Poser.Documents.Files;
+using Poser.Domain;
+using Poser.Domain.Identity;
 
 namespace Poser.UI;
 
@@ -125,14 +108,25 @@ public sealed partial class PoseLibraryPane
         _notices.Report(begun.Outcome, "Apply");
     }
 
+    /// <summary>Adds a new actor and puts the tile's pose or character file on it.</summary>
     private void Spawn(int index)
     {
-        if (index < 0 || index >= _vm.Tiles.Count || _type == LibraryType.Mcdf)
+        if (index < 0 || index >= _vm.Tiles.Count)
             return;
+        var path = _vm.Tiles[index].ThumbKey;
+
+        // The character file goes on the new actor a few frames later, once the
+        // actor is ready. A failure at that point gets its own notice then.
+        if (_type == LibraryType.Mcdf)
+        {
+            var spawned = _characterFiles.Spawn(path);
+            if (spawned.Handle is null)
+                _notices.Report(new Outcome(false, spawned.Detail), "Spawn as new actor");
+            return;
+        }
 
         // The .cmp verdict is taken BEFORE the spawn: an import Brio would
         // refuse must not leave a spare actor standing in the scene.
-        var path = _vm.Tiles[index].ThumbKey;
         _files.CmpImportOverride(path, out bool blocked, out var cmpNote);
         if (blocked)
         {

@@ -33,6 +33,8 @@ A saved pose has the bones exactly as you see them, including what IK did to the
 
 **Library**, at the top of the sidebar, opens your saved poses, scenes, MCDFs and objects in a window of their own. It has five tabs: **Poses**, **Auto-saves**, **Objects**, **MCDF** and **Scenes**. On the **Objects** tab, the switches along the top choose which kinds to show, such as actors, lights, cameras, furniture, props and environments.
 
+On the **Poses** and **MCDF** tabs, **Apply** puts the selected file on the actor chosen in **Apply to**. **Spawn as new** adds a new actor and puts the file on it instead. An MCDF is applied once the new actor has appeared, which can take a few seconds.
+
 Search finds files by name, author and tags, and you can sort by **Name**, **Newest** or **Oldest**. If you copy files into the folders from outside Poser, press the button next to the search to look through the folders again. A file Poser can't read stays in the list, with a note saying why. **Open in Explorer** opens Poser's folder.
 
 ## Where files are kept
