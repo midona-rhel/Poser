@@ -9,9 +9,9 @@ using Poser.Application.Lifecycle;
 using Poser.Game.Transforms;
 using Poser.Application.Scene;
 using Poser.Domain.Identity;
-
 using Poser.Application.Viewport;
 using Poser.Game.Entities;
+using Poser.Game.Posing;
 using Poser.Game.Services;
 
 namespace Poser.Game.Scene;
@@ -254,7 +254,10 @@ public sealed class SceneCreation : ISceneCreation
         if (!_framework.IsInFrameworkUpdateThread) return null;
         return _handles.Resolve(handle) switch
         {
-            IActor actor when _actors.IsAvailable(actor) && (!requirePose || _skeletons.GetSkeleton(actor) is not null)
+            // A pose can be read and written only once every skeleton slot's
+            // bones have ids, which they get on a later frame than the skeleton.
+            IActor actor when _actors.IsAvailable(actor)
+                && (!requirePose || ActorPoseReadiness.IsReady(_skeletons.GetSkeletons(actor), _bindings))
                 && _bindings.GetActorId(actor) is { } id => SelectionId.ForActor(id),
             ILight light when light.IsValid && _bindings.GetLightId(light) is { } id => SelectionId.ForLight(id),
             IVirtualCamera camera when camera.IsValid && _bindings.GetCameraId(camera) is { } id => SelectionId.ForCamera(id),
