@@ -1543,10 +1543,13 @@ public partial class PoseInspectorPane : IDisposable
         bool twoJointAvailable = _ikPort.IsTwoJointAvailable(ikTarget);
         if (twoJointAvailable && boneId.Slot == PoseSlot.Character && _selection.Primary?.Bone == boneId)
         {
-            _overlayPresentation.PlantControlFrame = ImGui.GetFrameCount();
-            form.Switch("Plant preview", _overlayPresentation.PlantPreview == boneId,
+            bool available = IkCommands.CanPlant(config);
+            if (available) _overlayPresentation.PlantControlFrame = ImGui.GetFrameCount();
+            form.Switch("Plant", _overlayPresentation.PlantPreview == boneId,
                 active => _overlayPresentation.PlantPreview = active ? boneId : null,
-                help: "Point at a visible surface. Amber means out of reach. Escape ends the preview.");
+                help: available ? "Click a blue ring to pin in place. Esc cancels."
+                    : "Choose Two Joint and set Target to Actor or World.",
+                disabled: !available);
         }
         var solverItems = twoJointAvailable
             ? TwoJointSolverItems : CcdSolverItems;

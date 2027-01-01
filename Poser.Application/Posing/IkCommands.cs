@@ -9,6 +9,26 @@ namespace Poser.Application.Posing;
 /// <summary>The Inspector and quick actions use the same IK targets and bake queue.</summary>
 public sealed class IkCommands(SceneSession scene, IIkConfigurationPort port, IIkBake bake)
 {
+    public static bool CanPlant(IkChainConfig config) =>
+        config.Solver == IkSolver.TwoJoint && config.TargetMode is IkTargetMode.Actor or IkTargetMode.World;
+
+    public Outcome Plant(BoneId endpoint, Viewport.SurfaceContact contact, bool reachable)
+    {
+        if (!reachable) return Outcome.Fail("Choose a point within reach.");
+        var target = TransformTargetId.ForBone(endpoint);
+        if (scene.Selection.Primary?.Bone != endpoint || port.Get(target) is not { } config ||
+            !CanPlant(config) || port.CaptureWorldTarget(endpoint) is not { } anchor)
+            return Outcome.Fail("Select a hand or foot with Two Joint and an Actor or World target.");
+
+        // Supply the clicked point on the first solve. Capturing it again would pin the old pose.
+        return port.Set(target, config with
+        {
+            Enabled = true,
+            TargetMode = IkTargetMode.World,
+            WorldAnchor = anchor with { Target = contact.Point },
+        });
+    }
+
     public IReadOnlyList<TransformTargetId> Endpoints(ActorId owner)
     {
         if (scene.Snapshot.FindActor(owner) is not { } actor) return [];

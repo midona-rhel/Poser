@@ -260,6 +260,8 @@ public unsafe class BonePosingService : IBonePosingService
     public Poser.Domain.Posing.IkChainConfig? GetIkConfiguration(IBone bone) =>
         _ik.GetIkConfiguration(bone);
 
+    public Poser.Domain.Posing.HeldTarget? CaptureWorldTarget(IBone bone) => _ik.Held.CaptureWorld(bone);
+
     public IReadOnlyList<Poser.Game.Services.IkConfiguredChain> GetIkChains(ISkeleton skeleton) =>
         _ik.GetIkChains(skeleton);
 

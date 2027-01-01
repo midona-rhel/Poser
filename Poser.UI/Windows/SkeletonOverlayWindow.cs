@@ -44,6 +44,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
     private readonly Controls.BonePick _bonePick;
     private readonly FrameProfiler _profiler;
     private readonly Application.Posing.IIkConfigurationPort _ikPort;
+    private readonly IkCommands _ikCommands;
     private readonly IPoseInteraction _poseInteraction;
     private readonly WorldAdoptionSource _adoption;
     private readonly Application.Scene.SceneGroups _groups;
@@ -401,6 +402,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         Application.Transforms.ValueJournal values,
         UserNotices notices,
         Application.Posing.IIkConfigurationPort ikPort,
+        IkCommands ikCommands,
         WorldAdoptionSource adoption,
         Application.Scene.SceneGroups groups,
         Dalamud.Plugin.Services.IPluginLog log,
@@ -431,6 +433,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         _values = values;
         _notices = notices;
         _ikPort = ikPort;
+        _ikCommands = ikCommands;
         _poseInteraction = poseInteraction;
         _adoption = adoption;
         _groups = groups;
@@ -2001,6 +2004,12 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
                 _sampling = true;
                 if (_cameraService.SampleSurface(pixel) is not { } hit) return;
                 bool reachable = hit.WithinReach(root.Position, joint.Position, tip.Position, inverse);
+                if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !Interactive.Blocked &&
+                    _notices.Report(_ikCommands.Plant(endpoint, hit, reachable), "Plant", refusal: true))
+                {
+                    StopPreview();
+                    return;
+                }
                 var color = reachable ? ActiveTheme.Accent : ActiveTheme.Warning;
                 var normal = hit.Normal;
                 var tangent = Vector3.Normalize(Vector3.Cross(normal,

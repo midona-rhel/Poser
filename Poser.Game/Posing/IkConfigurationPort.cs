@@ -111,6 +111,12 @@ public sealed class IkConfigurationPort : IIkConfigurationPort
             : null;
     }
 
+    public HeldTarget? CaptureWorldTarget(BoneId endpoint)
+    {
+        var bone = _bindings.Resolve(endpoint);
+        return bone.Success ? _bonePosing.CaptureWorldTarget(bone.Value!) : null;
+    }
+
     private Outcome Write(TransformTargetId target, IkChainConfig config)
     {
         if (target.Bone is not { } boneId)
