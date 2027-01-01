@@ -201,7 +201,7 @@ public sealed class EnvironmentPane
         DrainPickers();
         _reading = _values.Read();
 
-        (string id, Action<PageScope> content) = tab switch
+        (string Id, Action<PageScope> Draw) page = tab switch
         {
             EnvironmentTab.Sky => ("environment-sky", SkyPage),
             EnvironmentTab.Atmosphere => ("environment-atmosphere", AtmospherePage),
@@ -209,7 +209,7 @@ public sealed class EnvironmentPane
             _ => ("environment-lighting", LightingPage),
         };
         var theme = Themes.ActiveTheme;
-        Page(id, origin, size, content,
+        Page(page.Id, origin, size, page.Draw,
             labelColumnWidth: theme.Form.LabelColumnWidth + theme.Spacing.Six, responsive: true);
     }
 
