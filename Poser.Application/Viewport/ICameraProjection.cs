@@ -40,6 +40,9 @@ public readonly record struct ScreenProjection(Matrix4x4 ViewProjection, Vector2
 
 public interface ICameraProjection
 {
+    /// <summary>Sample the rendered surface at a viewport pixel. Null releases the preview.</summary>
+    SurfaceContact? SampleSurface(Vector2? pixel);
+
     /// <summary>This frame's projection, for a surface that projects many
     /// points. False when the camera is not available.</summary>
     bool TryGetProjection(out ScreenProjection projection)

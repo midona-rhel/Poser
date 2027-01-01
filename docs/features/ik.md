@@ -12,6 +12,12 @@ Click a handle to select its bone. Turn on **Live IK** for that limb or use **En
 
 With **Two Joint** and **Live IK** on, select a wrist or ankle to show a diamond beside the elbow or knee. Drag the diamond to adjust **Swivel**. For example, to turn a knee outward, select its ankle and drag the diamond toward the outside of the leg. The foot stays in place. If the leg is straight, bend it slightly to see the direction.
 
+## Plant preview
+
+Select a hand or foot and turn on **Plant preview** in **Bones** > **IK & Parenting**. Point at a visible surface. The ring follows its slope. The centre dot marks the proposed contact. Amber means that the joint cannot reach that point at the current limb lengths. The preview checks distance only. It cannot identify the object or check for obstacles along the way.
+
+The ring disappears over the sky and at unclear edges. Press Escape or turn off **Plant preview** to stop. Previewing a point never attaches or moves the limb.
+
 ## Solvers
 
 - **Two Joint** is for arms and legs, and is only offered on a hand or foot. Hands and feet start on it.
