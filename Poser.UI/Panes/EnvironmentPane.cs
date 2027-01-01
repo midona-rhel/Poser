@@ -873,11 +873,18 @@ public sealed class EnvironmentPane
                         })),
                 help: "How brightly the constellations burn");
         });
-        form.PairRows();
-        form.Slider("Galaxy intensity", stars.GalaxyIntensity, 0f, 10f,
-            value => _values.SetStars(_reading.Stars with { GalaxyIntensity = value }),
-            help: "How brightly the galaxy band shows", onBegin: _values.Seal);
-        form.EndPair();
+        form.Cells(cells =>
+        {
+            cells.Cell("Galaxy intensity",
+                cell => cell.Slider("##env-galaxy-intensity", stars.GalaxyIntensity, 0f, 10f,
+                    value => _values.SetStars(_reading.Stars with { GalaxyIntensity = value }),
+                    onBegin: _values.Seal),
+                help: "How brightly the galaxy band shows");
+            cells.Cell("Moon brightness",
+                cell => cell.Slider("##env-moon-brightness", stars.MoonBrightness, 0f, 1f,
+                    value => _values.SetStars(_reading.Stars with { MoonBrightness = value })),
+                help: "How brightly the moon shines");
+        });
         form.Cells(cells =>
         {
             cells.Cell(
@@ -890,8 +897,6 @@ public sealed class EnvironmentPane
                             value, _reading.Stars.MoonColor.W),
                     })),
                 help: "The colour the moon draws in");
-            // The well edits RGB only, so the moon colour's own alpha keeps
-            // the cell beside it.
             cells.Cell(
                 "Moon alpha",
                 cell => cell.Slider(
@@ -902,12 +907,6 @@ public sealed class EnvironmentPane
                             _reading.Stars.MoonColor with { W = value },
                     })),
                 help: "How strongly the moon colour applies");
-            cells.Cell(
-                "Brightness",
-                cell => cell.Slider(
-                    "##env-moon-brightness", stars.MoonBrightness, 0f, 1f,
-                    value => _values.SetStars(_reading.Stars with { MoonBrightness = value })),
-                help: "How brightly the moon shines");
         });
     }
 
