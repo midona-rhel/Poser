@@ -281,7 +281,7 @@ internal sealed class QuickActions(ICameraControl cameras, UserNotices notices)
     internal static (string Label, TablerIcon? Icon) Presentation(string action) => action switch
     {
         KeybindRegistry.Dolly => ("Dolly cam", TablerIcon.Dolly),
-        KeybindRegistry.GeneratePhysics => ("Generate physics", TablerIcon.Cube),
+        KeybindRegistry.GeneratePhysics => ("Generate physics", TablerIcon.BodyColliders),
         KeybindRegistry.Center => ("Center camera", TablerIcon.Crosshair),
         KeybindRegistry.Portrait => ("Portrait", TablerIcon.Portrait),
         KeybindRegistry.Physics => ("Scene physics", TablerIcon.Atom),

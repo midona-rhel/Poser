@@ -733,21 +733,30 @@ public static class AppShellView
                 if (clicked >= 0) vm.OnWorldClassToggle?.Invoke(clicked);
             }
         }
-        // Reserve the largest group so changing selection never resizes the window.
-        var pos = Place(step * ActionContext.ActorTools.Count - theme.Spacing.Two * s)
-            + new Vector2(0, (row - side * s) / 2);
+        float toolWidth = MeasureButton("Reflections", ControlStyle.Workspace).X
+            + (theme.Controls.SmallIconSize + theme.Page.ActionGap) * s;
+        var pos = Place((toolWidth + gap * s) * ActionContext.ActorTools.Count - gap * s)
+            + new Vector2(0, (row - controlHeight * s) / 2);
         if (tools != null)
         {
             foreach (var id in tools.SelectionTools)
             {
                 if (!tools.Allows(id)) continue;
-                var (_, glyph) = QuickActions.Presentation(id);
-                var icon = id == KeybindRegistry.Playback && tools.Active(id) ? TablerIcon.PlayerPause : glyph!.Value;
+                var (label, glyph) = QuickActions.Presentation(id);
+                bool pause = id == KeybindRegistry.Playback && tools.Active(id);
+                label = id switch
+                {
+                    KeybindRegistry.Playback => pause ? "Pause" : "Play",
+                    KeybindRegistry.GeneratePhysics => "Colliders",
+                    KeybindRegistry.Center => "Center",
+                    _ => label,
+                };
+                var icon = pause ? TablerIcon.PlayerPause : glyph!.Value;
                 ImGui.SetCursorScreenPos(pos);
-                if (IconButton(icon, style: ControlStyle.Square(side), help: ToolHelp[id],
-                        id: "##tool-" + id, iconSize: theme.Controls.IconSize))
+                if (IconTextButton("##tool-" + id, Tabler.NameFor(icon), label,
+                        new Vector2(toolWidth / s, controlHeight), null, ToolHelp[id]))
                     vm.OnTool?.Invoke(id);
-                pos.X += step;
+                pos.X += toolWidth + gap * s;
             }
         }
         return new Vector2(widest + 2f * inset, top + row);
