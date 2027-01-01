@@ -199,7 +199,6 @@ public sealed class AppShellViewModel
     public Action<string>? OnTool;
     public Action? OnSearch;
     public Action? OnEnvironment;
-    public Func<bool>? EnvironmentOpen;
     public Action? OnShowScene;
     public Action? OnShowInspector;
     public Func<ContextMenuItem[]>? OpenWindowChoices;

@@ -83,24 +83,6 @@ public sealed class ShellSidebar
 
         // Search remains fixed above the scrolling tree.
         float treeTop = SidebarStyle.SearchTop + SidebarStyle.SearchHeight + SidebarStyle.TreeTop;
-        // Environment opens a workspace. It has no scene entity, context menu or drag target.
-        bool environment = vm.EnvironmentOpen?.Invoke() == true;
-        ImGui.SetCursorScreenPos(origin + new Vector2(inset, treeTop) * scale);
-        var props = new TreeRowProps
-        {
-            Icon = TablerIcon.Sun,
-            Selected = environment,
-            Marked = environment,
-            ShowSelectionStripe = true,
-            TrailingInset = theme.Scrollbar.GutterWidth,
-        };
-        if (TreeRow("##scene-environment", "Environment", props, new ControlStyle
-            {
-                Width = UiWidth.Fixed(width - inset),
-                Height = UiHeight.Fixed(SidebarStyle.RowHeight),
-            }) == TreeRowAction.Selected)
-            vm.OnEnvironment?.Invoke();
-        treeTop += SidebarStyle.RowHeight;
         float treeHeight = MathF.Max(1f, size.Y / scale - treeTop);
         ImGui.SetCursorScreenPos(origin + new Vector2(0f, treeTop * scale));
         ScrollRegion(TreeId, width, treeHeight, _drawTree);
