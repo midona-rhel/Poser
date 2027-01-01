@@ -69,7 +69,7 @@ public interface ICameraControl
 {
     CameraReading? Read(CameraId id);
     DollyFrame? CaptureDolly(CameraId id, Vector2 viewportPoint);
-    Outcome DollyZoom(CameraId id, float offset, DollyFrame? start = null);
+    Outcome DollyZoom(CameraId id, float offset, DollyFrame start);
     void Seal();
     Outcome Set<T>(CameraId id, EntityProperty<CameraId, T> property, T value);
     Outcome Update<T>(CameraId id, EntityProperty<CameraId, T> property, Func<T, T> change);
