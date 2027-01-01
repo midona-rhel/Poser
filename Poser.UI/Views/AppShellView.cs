@@ -415,19 +415,13 @@ public static class AppShellView
         vm.Retained.Sidebar.Draw(vm, min, new Vector2(max.X - min.X, top - min.Y));
         dl.AddRectFilled(new Vector2(min.X, top), new Vector2(max.X, top + s), U32(BorderSecondary));
 
-        float width = ((max.X - min.X) / s - 2f * inset - gap) * 0.5f;
+        float width = (max.X - min.X) / s - 2f * inset;
         var at = new Vector2(min.X + inset * s, top + gap * s);
         if (vm.OnLibrary is { } openLibrary)
         {
             ImGui.SetCursorScreenPos(at);
             IconTextButton("##sidebar-library", "layout-grid", "Library",
                 new Vector2(width, height), openLibrary, "Open the library");
-        }
-        if (vm.OnSettings is { } openSettings)
-        {
-            ImGui.SetCursorScreenPos(at + new Vector2((width + gap) * s, 0));
-            IconTextButton("##sidebar-settings", "settings", "Settings",
-                new Vector2(width, height), openSettings, "Open Poser settings");
         }
     }
 
@@ -590,7 +584,7 @@ public static class AppShellView
         }
         if (compact) return new Vector2(widest + 2f * inset, row);
 
-        var at = Place(step * (3 + (vm.ShowSpawn ? 1 : 0) + (vm.ShowProject ? 1 : 0)) - theme.Spacing.Two * s);
+        var at = Place(step * (4 + (vm.ShowSpawn ? 1 : 0) + (vm.ShowProject ? 1 : 0)) - theme.Spacing.Two * s);
         if (draw)
         {
             float x = at.X;
@@ -633,6 +627,9 @@ public static class AppShellView
                     help: "Open the scene project browser");
                 x += step;
             }
+            IconAt(new Vector2(x, y), TablerIcon.Settings, side, vm.OnSettings,
+                "##shell-settings", help: "Open Settings");
+            x += step;
             IconAt(new Vector2(x, y), TablerIcon.Menu2, side, vm.Retained.PressBurger,
                 "##shell-burger", help: "Open the Poser menu for files, layout and settings");
             if (vm.Retained.BurgerPressed)
