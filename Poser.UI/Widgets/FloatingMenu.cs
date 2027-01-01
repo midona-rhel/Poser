@@ -230,7 +230,7 @@ public static class FloatingMenu
 
         float widest = 0f;
         int actions = ActionCount(items);
-        float actionWidth = actions == 0 ? 0 : ActionSide * ActionColumns + 2 * ActiveTheme.Floating.MenuPadding;
+        float actionWidth = actions == 0 ? 0 : ActionWidth * ActionColumns + 2 * ActiveTheme.Floating.MenuPadding;
         for (int i = actions; i < items.Length; i++)
         {
             var item = items[i];
@@ -288,7 +288,8 @@ public static class FloatingMenu
     }
 
     internal const int ActionColumns = 4;
-    private static float ActionSide => 2 * ActiveTheme.Controls.ListRowHeight + ActiveTheme.Spacing.Four;
+    private static float ActionWidth => 2 * ActiveTheme.Controls.ListRowHeight + ActiveTheme.Spacing.Six;
+    private static float ActionHeight => 2 * ActiveTheme.Controls.ListRowHeight - ActiveTheme.Spacing.Two;
 
     private static float ActionX(float left, float width, int count, int index, float side) =>
         left + (width - count * side) / 2 + index * side;
@@ -296,7 +297,7 @@ public static class FloatingMenu
     private static float HeightFor(ContextMenuItem[] items, float s)
     {
         int actions = ActionCount(items);
-        float height = ActiveTheme.Floating.MenuPadding * 2f * s + (actions > 0 ? ActionSide * s : 0);
+        float height = ActiveTheme.Floating.MenuPadding * 2f * s + (actions > 0 ? ActionHeight * s : 0);
         for (int i = actions; i < items.Length; i++)
         {
             height += (items[i].IsSeparator
@@ -532,7 +533,7 @@ public static class FloatingMenu
             float y = min.Y + ActiveTheme.Floating.MenuPadding * scale;
             bool overDescendant = PointerWithinSubmenus(pointer, depth);
             int actions = ActionCount(items);
-            if (actions > 0) y += ActionSide * scale;
+            if (actions > 0) y += ActionHeight * scale;
             for (int i = actions; i < items.Length; i++)
             {
                 if (i > 0) y += ActiveTheme.Floating.MenuRowGap * scale;
@@ -711,7 +712,8 @@ public static class FloatingMenu
         float left = min.X + ActiveTheme.Floating.MenuPadding * s;
         float right = max.X - ActiveTheme.Floating.MenuPadding * s;
         int actions = ActionCount(items);
-        float cell = ActionSide * s;
+        float cell = ActionWidth * s;
+        float strip = ActionHeight * s;
         for (int i = 0; i < items.Length; i++)
         {
             if (i > 0 && i >= actions)
@@ -736,7 +738,7 @@ public static class FloatingMenu
 
             var rowMin = new Vector2(i < actions ? ActionX(left, right - left, actions, i, cell) : left, y);
             var rowMax = i < actions
-                ? rowMin + new Vector2(cell)
+                ? rowMin + new Vector2(cell, strip)
                 : new Vector2(right, y + ActiveTheme.Controls.ListRowHeight * s);
             bool hovered = false;
             if (interactive)
@@ -759,8 +761,12 @@ public static class FloatingMenu
                     : item.Disruptive ? ActiveTheme.Chrome.DisruptiveHover
                     : ActiveTheme.Chrome.SegmentSelected;
                 if (i < actions)
-                    dl.AddRectFilled(rowMin, rowMax, ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(fill)),
+                {
+                    var inset = new Vector2(ActiveTheme.Spacing.One * s);
+                    dl.AddRectFilled(rowMin + inset, rowMax - inset,
+                        ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(ActiveTheme.Chrome.SidebarHover)),
                         ActiveTheme.Radii.Medium * s);
+                }
                 else
                     TreeRowWidgets.DrawNavigationHighlight(rowMin, rowMax, fill,
                         selected: !item.Danger && !item.Disruptive);
@@ -779,12 +785,16 @@ public static class FloatingMenu
 
             if (i < actions)
             {
-                float side = (ActiveTheme.Controls.IconSize + ActiveTheme.Spacing.Four) * s;
-                var origin = rowMin + new Vector2((cell - side) / 2, ActiveTheme.Spacing.Eight * s);
+                float pad = ActiveTheme.Spacing.Three * s;
+                if (i > 0)
+                    dl.AddLine(rowMin + new Vector2(0, pad), rowMin + new Vector2(0, strip - pad),
+                        ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(ActiveTheme.FormSeparator)), s);
+                float side = ActiveTheme.Controls.IconSize * s;
+                var origin = rowMin + new Vector2((cell - side) / 2, pad);
                 TablerIconWidgets.IconIn(origin, origin + new Vector2(side), item.Icon, iconTint);
-                TextInBand(rowMin + new Vector2(0, cell / 2), new Vector2(cell, cell / 2),
+                TextInBand(rowMin + new Vector2(0, strip / 2), new Vector2(cell, strip / 2),
                     item.Label, new TextStyle { Size = ActiveTheme.Typography.CaptionSize, Color = text }, TextAlign.Center);
-                if (i + 1 == actions) y += cell;
+                if (i + 1 == actions) y += strip;
                 continue;
             }
 
