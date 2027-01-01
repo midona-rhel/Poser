@@ -30,5 +30,7 @@ public interface ISceneCreation
     SceneCreationResult CreateCollider(IkColliderShape shape);
     SceneCreationResult CreateWorldObject(string path);
     SceneCreationResult Duplicate(SelectionId source, bool withPose = false);
+    /// <summary>Returns the new entity's ID when it becomes available. If a pose
+    /// is required, wait until the actor's skeleton roots have published IDs.</summary>
     SelectionId? Resolve(SceneEntityHandle handle, bool requirePose = false);
 }
