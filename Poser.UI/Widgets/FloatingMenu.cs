@@ -387,13 +387,14 @@ public static class FloatingMenu
             | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoSavedSettings
             | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoBackground;
 
-        // Transparent full-viewport backdrop: swallows the outside
-        // press that closes the menu, exactly Picto's backdrop div.
+        // The backdrop catches clicks outside the menu. Focusing it while a row
+        // is pressed would cancel the click before the mouse button is released.
         if (State.Phase is Phase.Opening or Phase.Open)
         {
             ImGui.SetNextWindowPos(Vector2.Zero);
             ImGui.SetNextWindowSize(io.DisplaySize);
-            ImGui.SetNextWindowFocus();
+            if (!interactive)
+                ImGui.SetNextWindowFocus();
             ImGui.Begin("##floating-menu-backdrop",
                 hostFlags | ImGuiWindowFlags.NoFocusOnAppearing);
             ImGui.SetCursorScreenPos(Vector2.Zero);
