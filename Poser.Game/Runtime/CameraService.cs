@@ -6,8 +6,20 @@ using Poser.Application.Viewport;
 
 namespace Poser.Game;
 
-public class CameraService : ICameraProjection
+public class CameraService : ICameraProjection, IDisposable
 {
+    private readonly Cameras.SceneDepth _depth = new();
+
+    public SurfaceContact? SampleSurface(Vector2? pixel)
+    {
+        if (pixel is { } cursor && TryGetProjection(out var view))
+            return _depth.Preview(cursor / (view.Center * 2), view);
+        _depth.Dispose();
+        return null;
+    }
+
+    public void Dispose() => _depth.Dispose();
+
     public Vector2 DisplaySize => Dalamud.Bindings.ImGui.ImGui.GetIO().DisplaySize;
 
     public unsafe Matrix4x4 GetViewMatrix()

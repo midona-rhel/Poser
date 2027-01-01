@@ -39,6 +39,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
     private sealed record BendDrag(BendGuide Start, Controls.WorldGizmoProjection Projection,
         Vector3 Grab, Matrix4x4 Inverse);
     private BendDrag? _bendDrag;
+    private bool _sampling;
     private readonly Controls.ManipulationState _manipulation;
     private readonly Controls.BonePick _bonePick;
     private readonly FrameProfiler _profiler;
@@ -499,6 +500,11 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
     internal void PumpInteraction(bool hidden)
     {
         _bonePick.Pump(IsOpen && !hidden);
+        if (_presentation.PlantPreview is { } preview &&
+            (hidden || !IsOpen || _bonePick.Active || _selection.Primary?.Bone != preview ||
+             _presentation.PlantControlFrame < ImGui.GetFrameCount() - 1 || ImGui.IsKeyPressed(ImGuiKey.Escape)))
+            _presentation.PlantPreview = null;
+        if (_sampling && _presentation.PlantPreview == null) StopPreview();
         if (_bendDrag is { } drag)
         {
             bool cancel = hidden || !IsOpen || !_presentation.ShowLimbHandles
@@ -526,6 +532,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
 
     internal void EndSession()
     {
+        StopPreview();
         _bend = null;
         _bendDrag = null;
         _presentation.ShowLimbHandles = false;
@@ -580,6 +587,17 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
                 UpdateBonePick(null, pointerBlocked: true);
             _pressedAdoptTarget = null;
             _pressedGroupTarget = null;
+            return;
+        }
+
+        if (_presentation.PlantPreview is { } endpoint)
+        {
+            if (!pointerBlocked)
+            {
+                io.WantCaptureMouse = true;
+                ImGui.SetNextFrameWantCaptureMouse(true);
+                DrawPlantPreview(drawList, viewportPos, mousePos - viewportPos, endpoint);
+            }
             return;
         }
 
@@ -1956,6 +1974,45 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
             _selection.Toggle(id);
         else
             _selection.Select(id);
+    }
+
+    private void StopPreview()
+    {
+        _presentation.PlantPreview = null;
+        if (_sampling) _cameraService.SampleSurface(null);
+        _sampling = false;
+    }
+
+    private void DrawPlantPreview(ImDrawListPtr draw, Vector2 viewportPos, Vector2 pixel, BoneId endpoint)
+    {
+        if (_scene.Snapshot.FindActor(endpoint.Skeleton.Actor) is not { } actor) return;
+        foreach (var skeleton in actor.Skeletons)
+        {
+            if (skeleton.Id != endpoint.Skeleton) continue;
+            var cache = CacheFor(skeleton);
+            foreach (var limb in cache.LimbMarkers ??= IkCommands.LimbMarkers(skeleton.Bones))
+            {
+                if (skeleton.Bones[limb.End].Id != endpoint) continue;
+                if (_viewport.GetSkeletonModelMatrix(endpoint) is not { } model ||
+                    !Matrix4x4.Invert(model, out var inverse) ||
+                    _viewport.GetBoneModelTransform(skeleton.Bones[limb.Root].Id) is not { } root ||
+                    _viewport.GetBoneModelTransform(skeleton.Bones[limb.Bend].Id) is not { } joint ||
+                    _viewport.GetBoneModelTransform(endpoint) is not { } tip) return;
+                _sampling = true;
+                if (_cameraService.SampleSurface(pixel) is not { } hit) return;
+                bool reachable = hit.WithinReach(root.Position, joint.Position, tip.Position, inverse);
+                var color = reachable ? ActiveTheme.Accent : ActiveTheme.Warning;
+                var normal = hit.Normal;
+                var tangent = Vector3.Normalize(Vector3.Cross(normal,
+                    MathF.Abs(normal.Y) < .9f ? Vector3.UnitY : Vector3.UnitX));
+                float radius = hit.UnitsPerPixel * _gizmo.LimbHandleRadius * 2;
+                DrawWorldCircle(draw, viewportPos, hit.Point, tangent, Vector3.Cross(normal, tangent),
+                    radius, 2 * ImGuiHelpers.GlobalScale, color);
+                if (_cameraService.WorldToScreen(hit.Point, out var center))
+                    draw.AddCircleFilled(center + viewportPos, 2 * ImGuiHelpers.GlobalScale, ImGui.ColorConvertFloat4ToU32(color));
+                return;
+            }
+        }
     }
 
     private void SetSwivel(BoneId endpoint, float angle)

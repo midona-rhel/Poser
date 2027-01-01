@@ -247,6 +247,7 @@ public class GizmoOverlayWindow : Window
         DrawFreeCameraSpeed();
         DrawShellDragReadout();
 
+        if (_presentation.PlantPreview != null && _gesture == null) return;
         var targetType = GetGizmoTargetType();
 
         // A hidden handle also hides the selection's gizmo, bones and the root
