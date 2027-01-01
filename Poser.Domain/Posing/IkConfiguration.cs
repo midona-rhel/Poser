@@ -97,7 +97,7 @@ public sealed record IkChainConfig(
     {
         if (!float.IsFinite(CollisionRadius) || CollisionRadius is < 0 or > 5)
             return "Collision radius must be between 0 and 5 yalms.";
-        if (ParentDepth < 0 || ChildDepth < 0 || ParentDepth + ChildDepth > MaxDepth)
+        if (ParentDepth < 0 || ChildDepth < 0 || ParentDepth > MaxDepth - ChildDepth)
             return $"FABRIK parent and child depth must total at most {MaxDepth} links.";
         if (Fabrik?.Validate() is { } fabrikError) return fabrikError;
         if (ActorAnchor is { } anchor && !anchor.IsValid)

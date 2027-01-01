@@ -2,6 +2,7 @@ using System;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
+using Poser.Domain.Library;
 using static Poser.UI.Widgets.PopoverWidgets;
 using static Poser.UI.Widgets.ScrollRegionWidgets;
 using static Poser.UI.Widgets.TablerIconWidgets;
@@ -12,6 +13,14 @@ namespace Poser.UI.Widgets;
 
 public static class DropdownWidgets
 {
+    internal const float FileSortWidth = 110f;
+    private static readonly string[] FileSortOptions = ["A to Z", "Z to A", "Newest", "Oldest"];
+
+    internal static void FileSortDropdown(string id, LibraryBrowseSort sort, Action<int> onChange) =>
+        Dropdown(id, FileSortOptions, (int)sort, onChange,
+            ControlStyle.Workspace with { Width = UiWidth.Fixed(FileSortWidth) },
+            help: "Sort files");
+
     /// <summary>The dropdown scrolls after seven visible rows.</summary>
     private const int DropVisibleRows = 7;
 
@@ -70,7 +79,7 @@ public static class DropdownWidgets
         var trigger = Interactive.Reserve(
             Ids.Join(id, "_value"), new Vector2(totalWidth, height), disabled);
         bool valueHovered = trigger.Hovered;
-        if (trigger.Clicked)
+        if (trigger.Activated)
             OpenPopover(popupId);
         var valueMin = trigger.ScreenMin;
         var valueMax = trigger.ScreenMax;
@@ -149,16 +158,10 @@ public static class DropdownWidgets
                 AnchorMin = valueMin,
                 AnchorMax = valueMax + new Vector2(
                     0f, popupMetrics.AnchorGapCompensation),
-                Treatment = FloatingSurfaceTreatment.Unframed,
+                Treatment = FloatingSurfaceTreatment.Glass,
             },
             () =>
             {
-                var popupMin = ImGui.GetWindowPos();
-                var popupMax = popupMin + ImGui.GetWindowSize();
-                var popupDrawList = ImGui.GetWindowDrawList();
-                PaintDropdownSurface(popupDrawList, popupMin, popupMax);
-
-
                 float regionWidth = ImGui.GetContentRegionAvail().X / scale;
                 ScrollRegion(
                     Ids.Join(popupId, "-scroll"),
@@ -167,7 +170,6 @@ public static class DropdownWidgets
                     region =>
                     {
                         float optPad = theme.Spacing.Four * scale;
-                        float optRadius = theme.Radii.Medium * scale;
                         var spacing = ImGui.GetStyle().ItemSpacing;
                         ImGui.PushStyleVar(
                             ImGuiStyleVar.ItemSpacing,
@@ -177,18 +179,13 @@ public static class DropdownWidgets
                         {
                             bool isSelected = i == popupSelected;
                             var itemPos = ImGui.GetCursorScreenPos();
-                            bool scrolls = items.Length > visibleItems;
                             var hitSize = new Vector2(
-                                (scrolls ? region.ContentWidth : regionWidth) * scale,
+                                region.ContentWidth * scale,
                                 rowHeight);
-                            // The highlight stops where the rows stop: a margin
-                            // short of the scrollbar when there is one.
-                            var fillSize = hitSize;
-
                             ImGui.PushID(i);
                             var itemHit = Interactive.Reserve(
                                 "##item", hitSize, disabled: false);
-                            if (itemHit.Clicked)
+                            if (itemHit.Activated)
                             {
                                 if (popupSelected != i || reselectFires)
                                 {
@@ -198,10 +195,7 @@ public static class DropdownWidgets
                                 ImGui.CloseCurrentPopup();
                             }
                             bool itemHovered = itemHit.Hovered;
-
-                            if (isSelected || itemHovered)
-                                PaintDropdownRowFill(
-                                    popupDrawList, itemPos, fillSize, optRadius);
+                            TreeRowWidgets.DrawChoiceHighlight(itemPos, itemPos + hitSize, isSelected, itemHovered);
 
                             float optWidth = hitSize.X - optPad * 2f;
                             bool optClipped = false;
@@ -351,8 +345,8 @@ public static class DropdownWidgets
         var drawList = ImGui.GetWindowDrawList();
         float radius = theme.Radii.Control;
         float borderPx = 1f * scale;
-        var triggerFill = theme.Chrome.ControlHover;
-        var triggerBorder = theme.Border;
+        var triggerFill = !hit.Hovered ? theme.Chrome.ControlFill : theme.Chrome.ControlHover;
+        var triggerBorder = hit.Hovered ? theme.Accent : theme.Chrome.ControlBorder;
         var labelColor = theme.Text;
 
         if (disabled)
@@ -377,43 +371,6 @@ public static class DropdownWidgets
             BorderLeftColor = triggerBorder,
         });
         return new DropdownTriggerPaint(labelColor, ChevronOpacity);
-    }
-
-    /// <summary>The open list's colour: the closed box's hover colour mixed
-    /// onto the page colour. The list is fully opaque and looks like the box
-    /// grew taller.</summary>
-    private static Vector4 DropdownPopupFill(in Theme theme) =>
-        ColorEx.FlattenOver(theme.Chrome.ControlHover, theme.Surface);
-
-    /// <summary>Draws the popup background, border, and shadows using a display-wide
-    /// clip rectangle so the shadows can extend outside the popup.</summary>
-    private static void PaintDropdownSurface(
-        ImDrawListPtr drawList, Vector2 min, Vector2 max)
-    {
-        var theme = ActiveTheme;
-        var border = theme.Border;
-        drawList.PushClipRect(Vector2.Zero, ImGui.GetIO().DisplaySize, false);
-        BoxRenderer.Draw(drawList, min, max, new BoxStyle
-        {
-            BackgroundColor = DropdownPopupFill(theme),
-            BorderWidth = 1f,
-            BorderRadius = theme.Radii.Control,
-            BorderTopColor = border,
-            BorderRightColor = border,
-            BorderBottomColor = border,
-            BorderLeftColor = border,
-            BoxShadows = [theme.Shadows.Panel, theme.Shadows.PanelRing],
-        });
-        drawList.PopClipRect();
-    }
-
-    /// <summary>Paints one active or hovered option row.</summary>
-    private static void PaintDropdownRowFill(
-        ImDrawListPtr drawList, Vector2 pos, Vector2 fillSize, float radius)
-    {
-        uint rowFill = ImGui.ColorConvertFloat4ToU32(
-            ColorEx.ApplyAlpha(ActiveTheme.Chrome.WeakOverlay));
-        drawList.AddRectFilled(pos, pos + fillSize, rowFill, radius);
     }
 
     /// <summary>Pixel measurements for the open list.</summary>

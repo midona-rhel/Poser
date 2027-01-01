@@ -33,10 +33,20 @@ public sealed class ActorAppearanceControl(
     public IntegrationValue<Guid> SaveActorDesign(ActorId actor, string name) => integration.SaveActorDesign(actor, name);
 
     public IntegrationResult SetCollection(ActorId actor, Guid collection, string name) =>
-        history.Run(actor, "Set collection", () => integration.SetCollection(actor, collection, name));
+        ChangeCollection(actor, "Set collection", () => integration.SetCollection(actor, collection, name));
 
     public IntegrationResult ResetCollection(ActorId actor) =>
-        history.Run(actor, "Reset collection", () => integration.ResetCollection(actor));
+        integration.OverridesFor(actor).CollectionOwned
+            ? ChangeCollection(actor, "Reset collection", () => integration.ResetCollection(actor))
+            : IntegrationResult.Ok();
+
+    private IntegrationResult ChangeCollection(ActorId actor, string description, Func<IntegrationResult> change)
+    {
+        var assigned = history.Run(actor, description, change);
+        if (!assigned.Success) return assigned;
+        var redraw = integration.Redraw(actor);
+        return redraw.Success ? assigned : IntegrationResult.Fail($"The collection changed. {redraw.Detail}");
+    }
 
     public IntegrationResult ApplyDesign(ActorId actor, Guid design, string name) =>
         history.Run(actor, "Apply design", () => integration.ApplyDesign(actor, design, name));

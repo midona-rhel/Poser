@@ -3,17 +3,13 @@ using Dalamud.Plugin.Services;
 using Poser.Application.Lifecycle;
 using Poser.Domain.Operations;
 using Poser.Game.Posing;
-using Poser.Application.AutoSave;
 using Poser.Application.Events;
 using Poser.Game.Core;
 
 namespace Poser.Game;
 
-/// <summary>
-/// Observes GPose edges from <see cref="IFramework.Update"/> only. The
-/// framework's <see cref="IFramework.IsInFrameworkUpdateThread"/> contract is
-/// enforced before the synchronous capture-before-publish boundary.
-/// </summary>
+/// <summary>Observe GPose changes on the framework thread. Finish autosave cleanup
+/// and restore actors before publishing the state change that removes them.</summary>
 public class GPoseService : IGPoseService
 {
     private readonly IClientState _clientState;
@@ -55,9 +51,6 @@ public class GPoseService : IGPoseService
 
     private void OnFrameworkUpdate(IFramework framework)
     {
-        // The capture reads live scene state synchronously. Do not schedule or
-        // run it from another thread; the framework contract is the affinity
-        // boundary for this edge and its legacy event publication.
         if (!framework.IsInFrameworkUpdateThread)
         {
             _log.Error(
@@ -157,14 +150,14 @@ public class GPoseService : IGPoseService
             }
         }
 
-        var exit = _lifecycle.OnGposeExit();
         _sessionActive = false;
-        if (!exit.AlreadyHandled &&
-            (exit.Capture.Status == FinalCaptureStatus.Failure ||
-             exit.Capture.Persistence == AutoSaveTerminalStatus.RecoveryRequired))
+        try
         {
-            _log.Error(
-                $"GPose exit final capture failed: {exit.Capture.Detail ?? exit.Capture.PersistenceDetail ?? "unknown failure"}");
+            _lifecycle.OnGposeExit();
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, "Could not finish autosave cleanup when leaving GPose.");
         }
 
         // Separate from the state-change notification: actor-list subscribers

@@ -5,41 +5,22 @@ namespace Poser.Application.Tests.Settings;
 
 public sealed class ReleaseNotesStateTests
 {
-    [Theory]
-    [InlineData("0.9.9.0", true)]
-    [InlineData("0.9.10.0", false)]
-    public void Only_an_unseen_newer_version_opens(string? seen, bool expected)
-    {
-        var store = new MemoryStore();
-        store.Config.LastSeenReleaseVersion = seen;
-        var notes = new ReleaseNotesState(new ConfigurationService(store), new(0, 9, 10, 0));
-        Assert.Equal(expected, notes.IsOpen);
-        Assert.Equal(0, store.Saves);
-    }
-
     [Fact]
-    public void Failure_does_not_consume_the_version_and_can_retry()
+    public void Notes_are_remembered_only_after_a_successful_write()
     {
-        var store = new MemoryStore { Fail = true };
-        var notes = new ReleaseNotesState(new ConfigurationService(store), new(0, 9, 10, 0));
-        Assert.Throws<IOException>(notes.MarkPresented);
-        Assert.Null(store.Config.LastSeenReleaseVersion);
-        store.Fail = false;
+        using var file = new Files.StoreFixture("config.json");
+        using var settings = new ConfigurationService(new ConfigurationFileStore(file.Path));
+        var version = new Version(0, 9, 10, 0);
+        var notes = new ReleaseNotesState(settings, version);
+        Assert.True(notes.IsOpen);
+        File.Delete(file.Path);
+        Directory.CreateDirectory(file.Path);
         notes.MarkPresented();
-        Assert.Equal("0.9.10.0", store.Config.LastSeenReleaseVersion);
-    }
-
-    private sealed class MemoryStore : IConfigurationPersistence
-    {
-        // A stored config already has its install id, so starting Poser saves nothing.
-        public PoserConfiguration Config { get; } = new() { Library = { InstallId = Guid.NewGuid() } };
-        public int Saves;
-        public bool Fail;
-        public ConfigurationLoadResult Load() => new(Config);
-        public void Save(PoserConfiguration configuration)
-        {
-            if (Fail) throw new IOException("Storage unavailable");
-            Saves++;
-        }
+        Assert.Null(settings.Config.LastSeenReleaseVersion);
+        Directory.Delete(file.Path);
+        notes.Open();
+        notes.MarkPresented();
+        Assert.False(new ReleaseNotesState(settings, version).IsOpen);
+        Assert.True(new ReleaseNotesState(settings, new(0, 9, 11, 0)).IsOpen);
     }
 }

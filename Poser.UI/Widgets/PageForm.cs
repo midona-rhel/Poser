@@ -51,7 +51,16 @@ public static class PageForm
         public void Dispose() => State.Disclosure = _previous;
     }
     /// <summary>Thickness of the line between sections, before scaling.</summary>
-    private const float SectionRuleThickness = 1f;
+    internal const float SectionRuleThickness = 1f;
+
+    internal static bool IsSectionOpen(string key, bool fallback)
+    {
+        if (State.Disclosure is { } local)
+            return !local.TryGetValue(key, out var stored) || stored;
+        return State.ReadSectionOpen != null && State.WriteSectionOpen != null
+            ? State.ReadSectionOpen(key)
+            : fallback;
+    }
 
     /// <summary>Width of the space for a section's open/close arrow.</summary>
     private const float SectionChevronSlot = 24f;
@@ -88,9 +97,8 @@ public static class PageForm
         float? labelColumnWidth = null, bool halfRows = false, bool responsive = false)
     {
         float scale = ImGuiHelpers.GlobalScale;
-        float inset = ActiveTheme.Page.Inset * scale;
-        // The scrolling area already leaves space on the right, so only the left
-        // margin is added here.
+        // The Inspector supplies both margins. Other pages supply only the scrollbar margin.
+        float inset = InInspector ? 0f : ActiveTheme.Page.Inset * scale;
         float width = MathF.Max(0f, size.X - inset);
         if (!responsive)
             width = MathF.Min(width, ActiveTheme.Page.MaximumContentWidth * scale);
@@ -202,9 +210,7 @@ public static class PageForm
         private float _lineHeight;
         private bool _pendingFullLine;
 
-        /// <summary>The next row takes the whole line but draws only in the
-        /// left column. Set by <see cref="FormScope.FullLine"/>; the next row
-        /// uses it up.</summary>
+        // A row of cells occupies the full line even inside paired rows.
         internal bool NextFullLine;
         internal bool IsTwoTrack => _twoTrack;
 
@@ -344,9 +350,7 @@ public static class PageForm
             bool canDisclose = AllowDisclosure && allowDisclosure;
             bool remembered = canDisclose && State.ReadSectionOpen != null && State.WriteSectionOpen != null;
             if (searching || !canDisclose) open = true;
-            else if (State.Disclosure is { } local)
-                open = !local.TryGetValue(disclosureKey, out var stored) || stored;
-            else if (remembered) open = State.ReadSectionOpen!(disclosureKey);
+            else open = IsSectionOpen(disclosureKey, open);
 
             // Compact sections leave out the space above the header.
             if (!_dense)
@@ -421,11 +425,13 @@ public static class PageForm
 
         /// <summary>From here to the end of the section, rows go two per line,
         /// but only when the page is wide enough for two.</summary>
-        internal void BeginPairedRows()
+        internal void BeginPairedRows(float? minimumColumnWidth)
         {
             CloseLine();
-            float minimum = TwoTrackMinimum
-                + 2f * MathF.Max(0f, _labelWidth - ActiveTheme.Form.LabelColumnWidth);
+            var theme = ActiveTheme;
+            float minimum = minimumColumnWidth is { } column
+                ? 2f * column + theme.Page.ActionGap
+                : TwoTrackMinimum + 2f * MathF.Max(0f, _labelWidth - theme.Form.LabelColumnWidth);
             if (_width / _scale < minimum)
                 return;
             _twoTrack = true;
@@ -576,15 +582,12 @@ public static class PageForm
             _section = section;
         }
 
-        /// <summary>Inside paired rows, the next row takes the whole line,
-        /// with nothing beside it.</summary>
-        public void FullLine() => _page.NextFullLine = true;
-
         /// <summary>
         /// Requests two rows per line until EndPair or the next section. Narrow pages
         /// keep one column; TwoTrack reports which layout is active.
         /// </summary>
-        public void PairRows() => _page.BeginPairedRows();
+        /// <param name="minimumColumnWidth">Total width of each column, including its label, in logical pixels.</param>
+        public void PairRows(float? minimumColumnWidth = null) => _page.BeginPairedRows(minimumColumnWidth);
 
         /// <summary>Whether paired rows really sit two per line at this width.
         /// A caller that pairs rows from different cards uses this to order them.</summary>
@@ -750,7 +753,7 @@ public static class PageForm
 
         public void Switch(string label, bool value, Action<bool> onChange,
             string? help = null, bool disabled = false,
-            ControlStyle style = default)
+            ControlStyle style = default, Action? onRightClick = null)
         {
             string id = Id(label);
             float switchHeight = ControlSizing.Height(
@@ -758,7 +761,7 @@ public static class PageForm
             float logicalSwitchWidth = ActiveTheme.Controls.SwitchWidth
                 * (switchHeight / ActiveTheme.Controls.SwitchHeight);
             var row = _page.BeginRow(label, help,
-                trailingControlWidth: logicalSwitchWidth * 2f);
+                trailingControlWidth: logicalSwitchWidth);
             if (!row.Visible)
             {
                 _page.EndRow(row, id, help);
@@ -766,12 +769,14 @@ public static class PageForm
             }
             var controlStyle = InRegion(
                 style, row.ControlWidth / row.Scale, fillByDefault: false);
-            // Leave one switch-width between the toggle and the right edge.
+            // Align Inspector switches with the right edge of the other controls.
             float switchWidth = logicalSwitchWidth * row.Scale;
             ImGui.SetCursorScreenPos(new Vector2(
-                row.ControlOrigin.X + row.ControlWidth - switchWidth * 2f,
+                row.ControlOrigin.X + row.ControlWidth - switchWidth,
                 row.CenterControl(switchHeight).Y));
             SwitchWidgets.Switch(id, value, onChange, controlStyle, disabled);
+            if (onRightClick != null && !disabled && ImGui.IsItemClicked(ImGuiMouseButton.Right))
+                onRightClick();
             _page.EndRow(row, id, help);
         }
 
@@ -807,11 +812,10 @@ public static class PageForm
                 float actionGap = actionWidth > 0f
                     ? ActiveTheme.Page.ActionGap * row.Scale
                     : 0f;
-                // The toggle sits left of the buttons, with one toggle width
-                // of space between.
+                // The Inspector uses the standard action gap between the switch and buttons.
                 ImGui.SetCursorScreenPos(new Vector2(
                     row.ControlOrigin.X + row.ControlWidth
-                        - actionWidth - actionGap - switchWidth * 2f,
+                        - actionWidth - actionGap - switchWidth,
                     row.CenterControl(switchHeight).Y));
             }
             SwitchWidgets.Switch(id, value, onChange, controlStyle, disabled);
@@ -991,7 +995,7 @@ public static class PageForm
 
         public void Dropdown(string label, string[] items,
             int selected, Action<int> onChange, string? help = null,
-            bool disabled = false, ControlStyle style = default)
+            bool disabled = false, ControlStyle style = default, Action<ActionScope>? actions = null)
         {
             string id = Id(label);
             var row = _page.BeginRow(label, help);
@@ -1000,12 +1004,23 @@ public static class PageForm
                 _page.EndRow(row, id, help);
                 return;
             }
-            var controlStyle =
-                WorkspaceInRegion(style, row.ControlWidth / row.Scale);
+            ActionScope? buttons = null;
+            if (actions != null)
+            {
+                buttons = new ActionScope();
+                actions(buttons);
+            }
+            float actionWidth = buttons == null ? 0f : MeasureActions(buttons.Items, row.Scale, row.ControlWidth);
+            float gap = actionWidth > 0 ? ActiveTheme.Page.ActionGap * row.Scale : 0f;
+            float width = MathF.Max(1f, row.ControlWidth - actionWidth - gap);
+            var controlStyle = WorkspaceInRegion(style, width / row.Scale);
             ImGui.SetCursorScreenPos(row.CenterControl(ControlSizing.Height(
                 controlStyle.Height, ActiveTheme.Controls.WorkspaceHeight)));
             DropdownWidgets.Dropdown(id, items, selected, onChange,
                 controlStyle, disabled);
+            if (buttons != null && actionWidth > 0f)
+                DrawActions(buttons.Items, row.ControlOrigin.X + width + gap, actionWidth,
+                    row.Origin.Y, true, id, row.RowHeight);
             _page.EndRow(row, id, help);
         }
 
@@ -1055,6 +1070,13 @@ public static class PageForm
             bool disabled = false,
             ControlStyle style = default)
         {
+            // On narrow Inspector pages the picker and its actions each use a full row.
+            if (InInspector && actions != null)
+            {
+                Picker(label, value, select, help: help, disabled: disabled, style: style);
+                Actions(string.Empty, actions, alignRight: true);
+                return;
+            }
             string id = Id(label);
             var row = _page.BeginRow(label, help);
             if (!row.Visible)
@@ -1378,19 +1400,45 @@ public static class PageForm
                 ? UnlabelledId("actions", ref _actionRows)
                 : Id(label);
             var row = _page.BeginRow(label, help, paintLabel: labelContent == null);
-            if (!row.Visible)
+            if (row.Skipped || (!row.Visible && !InInspector))
             {
                 _page.EndRow(row, id, help);
                 return;
             }
-            labelContent?.Invoke(row);
+            if (row.Visible)
+                labelContent?.Invoke(row);
             var actions = new ActionScope();
             content(actions);
-            DrawActions(actions.Items,
-                fullWidth ? row.Origin.X : row.ControlOrigin.X,
-                fullWidth ? row.Width : row.ControlWidth,
-                row.Origin.Y, alignRight, id, row.RowHeight);
-            _page.EndRow(row, id, help);
+            float x = fullWidth ? row.Origin.X : row.ControlOrigin.X;
+            float width = fullWidth ? row.Width : row.ControlWidth;
+            int lines = 0;
+            void DrawLine(IReadOnlyList<ActionItem> items)
+            {
+                if (row.Visible)
+                    DrawActions(items, x, width, row.Origin.Y + lines * row.RowHeight * row.Scale,
+                        alignRight, id, row.RowHeight);
+                lines++;
+            }
+
+            // Measure offscreen rows too so scrolling never changes the height of the page.
+            if (InInspector && actions.Items.Count > 1 && VerbYieldFactor(actions.Items, row.Scale, width) < 1f)
+            {
+                var line = new List<ActionItem>();
+                foreach (var item in actions.Items)
+                {
+                    line.Add(item);
+                    if (line.Count < 2 || VerbYieldFactor(line, row.Scale, width) >= 1f)
+                        continue;
+                    line.RemoveAt(line.Count - 1);
+                    DrawLine(line);
+                    line.Clear();
+                    line.Add(item);
+                }
+                DrawLine(line);
+            }
+            else
+                DrawLine(actions.Items);
+            _page.EndRow(row, id, help, lines * row.RowHeight);
         }
 
         /// <summary>Draws color wells in equal tracks.</summary>
@@ -1464,13 +1512,12 @@ public static class PageForm
             _page.EndRow(row, id, help);
         }
 
-        /// <summary>A value that cannot be edited, alone on its row, at body
-        /// text size.</summary>
+        /// <summary>A read-only value on its own row. The default is body text.</summary>
         /// <param name="icon">A game texture that is already loaded, drawn in the
         /// icon space of the value's cell. 0 means no icon, and the value then
         /// takes the full width.</param>
         public void ReadOnly(string label, string value, string? help = null,
-            bool unavailable = false, nint icon = 0, bool mono = false)
+            bool unavailable = false, nint icon = 0, float? textSize = null)
         {
             string id = Id(label);
             var row = _page.BeginRow(label, help);
@@ -1479,9 +1526,10 @@ public static class PageForm
                 _page.EndRow(row, id, help);
                 return;
             }
-            float band = ActiveTheme.Controls.FormRowHeight * row.Scale;
-            float left = row.ControlOrigin.X;
-            float width = row.ControlWidth;
+            float band = _page.RowHeight * row.Scale;
+            float padding = ActiveTheme.Controls.InputPaddingX * row.Scale;
+            float left = row.ControlOrigin.X + padding;
+            float width = MathF.Max(0f, row.ControlWidth - padding);
             if (icon != 0)
             {
                 float side = ActiveTheme.Controls.IconSize * row.Scale;
@@ -1505,10 +1553,11 @@ public static class PageForm
                 value,
                 new TextStyle
                 {
-                    Size = ActiveTheme.Typography.BodySize,
+                    Size = textSize ?? ActiveTheme.Typography.BodySize,
                     Color = unavailable ? FormHintColor : FormValueColor,
-                    Family = mono ? FontFamily.Mono : default,
                 });
+            // A read-only value has no separate control to supply its own hover help.
+            RegisterHelp(id, row.ControlOrigin, row.ControlOrigin + new Vector2(row.ControlWidth, band), help);
             _page.EndRow(row, id, help);
         }
 
@@ -1523,7 +1572,7 @@ public static class PageForm
                 ? UnlabelledId("readonly-actions", ref _readOnlyActionRows)
                 : Id(label);
             var row = _page.BeginRow(label, help);
-            if (!row.Visible)
+            if (row.Skipped || (!row.Visible && !InInspector))
             {
                 _page.EndRow(row, controlId, help);
                 return;
@@ -1535,9 +1584,19 @@ public static class PageForm
             float gap = actions.Items.Count > 0
                 ? ActiveTheme.Page.ActionGap * row.Scale
                 : 0f;
+            float padding = ActiveTheme.Controls.InputPaddingX * row.Scale;
+            float room = row.ControlWidth - actionWidth - gap;
+            bool wrap = InInspector && actions.Items.Count > 0
+                && room < (ActiveTheme.Form.LabelColumnWidth * row.Scale + padding);
+            float height = wrap ? 2f * row.RowHeight : row.RowHeight;
+            if (!row.Visible)
+            {
+                _page.EndRow(row, controlId, help, height);
+                return;
+            }
             LabelInBand(
-                row.ControlOrigin,
-                new(MathF.Max(0f, row.ControlWidth - actionWidth - gap),
+                row.ControlOrigin + new Vector2(padding, 0f),
+                new(MathF.Max(0f, (wrap ? row.ControlWidth : room) - padding),
                     ActiveTheme.Controls.FormRowHeight * row.Scale),
                 value,
                 new TextStyle
@@ -1547,8 +1606,8 @@ public static class PageForm
                 });
             DrawActions(actions.Items,
                 row.ControlOrigin.X + row.ControlWidth - actionWidth,
-                actionWidth, row.Origin.Y, true, controlId, row.RowHeight);
-            _page.EndRow(row, controlId, help);
+                actionWidth, row.Origin.Y + (wrap ? row.RowHeight * row.Scale : 0f), true, controlId, row.RowHeight);
+            _page.EndRow(row, controlId, help, height);
         }
 
         /// <param name="warning">Uses the warning colour.</param>
@@ -1685,13 +1744,9 @@ public static class PageForm
                 _page.EndRow(row, id, help);
                 return;
             }
-            // Use the same gap between cells as Cells.
             float cellMargin = ActiveTheme.Spacing.Six * row.Scale;
             float half = (row.Width - cellMargin) * 0.5f;
-            float column = MathF.Min(half * FormCellLabelShare,
-                MathF.Max(row.LabelWidth, MathF.Max(
-                    MeasureText(leftLabel, ActiveTheme.Typography.LabelSize, FontWeight.Regular).X,
-                    MeasureText(rightLabel, ActiveTheme.Typography.LabelSize, FontWeight.Regular).X)));
+            float column = CellLabelWidth(row, half, 2);
             DrawHalf(in row, row.Origin.X, half, column, leftLabel, drawLeft);
             DrawHalf(
                 in row, row.Origin.X + half + cellMargin, half, column,
@@ -1732,12 +1787,15 @@ public static class PageForm
             // there is room for a label and a number field. Other pages put all
             // the cells on one line.
             int columns = fixedColumns is { } requested ? Math.Clamp(requested, 1, items.Count)
+                : InInspector
+                ? Math.Clamp((int)((row.Width + gap) / ((ActiveTheme.Form.LabelColumnWidth
+                    + ActiveTheme.Form.ValueColumnWidth + ActiveTheme.Page.ActionGap) * row.Scale + gap)), 1, items.Count)
                 : _page.Responsive
                 ? Math.Clamp((int)((row.Width + gap) / (TwoTrackMinimum / 2f * row.Scale + gap)), 1, items.Count)
                 : items.Count;
             float track =
                 (row.Width - gap * (columns - 1)) / columns;
-            float column = MathF.Min(row.LabelWidth, track * FormCellLabelShare);
+            float column = CellLabelWidth(row, track, columns);
             float bandHeight = ActiveTheme.Controls.FormRowHeight * row.Scale;
             for (int i = 0; i < items.Count; i++)
             {
@@ -1767,10 +1825,15 @@ public static class PageForm
                     cellHelp);
             }
             _page.EndRow(row, id, null,
-                _page.Responsive
+                _page.Responsive || InInspector
                     ? (items.Count + columns - 1) / columns * ActiveTheme.Controls.FormRowHeight
                     : null);
         }
+
+        // A label can change without moving any of the controls in its column.
+        private static float CellLabelWidth(in FormRowScope row, float track, int columns) =>
+            MathF.Min(track * FormCellLabelShare, columns > 1
+                ? InspectorStyle.PairedLabelWidth * row.Scale : row.LabelWidth);
 
         private static void DrawHalf(
             in FormRowScope row, float x, float span, float column, string label,
@@ -2037,14 +2100,25 @@ public static class PageForm
                         entry.Label,
                         ActiveTheme.Typography.CaptionSize,
                         FontWeight.Regular).X);
+            if (_items.Count == 1 && _row.HasLabel && _items[0].Label == _row.Label)
+            {
+                var only = _items[0];
+                ImGui.SetCursorScreenPos(_row.CenterControl(ActiveTheme.Controls.ColorWellSize));
+                ColorWellWidgets.ColorWell(Ids.Join(_id, "-", only.Label), only.Value ?? Vector4.Zero,
+                    only.OnChange, only.Style, rgbOnly: true, disabled: only.Value == null,
+                    help: only.UnavailableHelp, hdr: only.Hdr);
+                return 1;
+            }
+            float available = _row.HasLabel ? _row.ControlWidth : _row.Width;
+            float left = _row.HasLabel ? _row.ControlOrigin.X : _row.Origin.X;
             float widestGroup = widestLabel + gap
                 + ActiveTheme.Controls.ColorWellSize * _row.Scale;
             int columns = Math.Clamp(
-                (int)MathF.Floor(_row.ControlWidth / (widestGroup + gap)),
+                (int)MathF.Floor(available / (widestGroup + gap)),
                 1,
                 _items.Count);
             int rowCount = (_items.Count + columns - 1) / columns;
-            float trackWidth = _row.ControlWidth / columns;
+            float trackWidth = available / columns;
             for (int i = 0; i < _items.Count; i++)
             {
                 var item = _items[i];
@@ -2063,7 +2137,7 @@ public static class PageForm
                     side,
                     trackWidth / _row.Scale);
                 float groupWidth = widestLabel + gap + width * _row.Scale;
-                float trackX = _row.ControlOrigin.X
+                float trackX = left
                     + (i % columns) * trackWidth;
                 float groupX = trackX + MathF.Max(
                     0f, (trackWidth - groupWidth) * 0.5f);
@@ -2151,6 +2225,8 @@ public static class PageForm
             Action? onCommit = null)
         {
             float readoutWidth = ActiveTheme.Form.ValueColumnWidth * Scale;
+            if (Width < TwoTrackMinimum * Scale / 2f)
+                readoutWidth -= ActiveTheme.Spacing.Six * Scale;
             float track = MathF.Max(
                 1f,
                 Width - readoutWidth - ActiveTheme.Page.ActionGap * Scale);
@@ -2198,7 +2274,7 @@ public static class PageForm
                         displayed = Math.Clamp(next, minimum, maximum);
                         onChange(displayed);
                     },
-                    null,
+                    onCommit,
                     ActiveTheme.FormValue,
                     (maximum - minimum) / 300f,
                     format ?? "0.00",
@@ -2214,15 +2290,17 @@ public static class PageForm
 
         public void Switch(
             string id, bool value, Action<bool> onChange,
-            bool disabled = false, string? help = null)
+            bool disabled = false, string? help = null, Action? onRightClick = null)
         {
-            // Leave one switch-width between the toggle and the right edge.
+            // Align Inspector switches with the right edge of the other controls.
             float switchWidth =
                 ActiveTheme.Controls.SwitchWidth * Scale;
             var seat = Center(ActiveTheme.Controls.SwitchHeight);
             ImGui.SetCursorScreenPos(new Vector2(
-                Origin.X + Width - switchWidth * 2f, seat.Y));
+                Origin.X + Width - switchWidth, seat.Y));
             SwitchWidgets.Switch(id, value, onChange, Constrain(), disabled, help);
+            if (!disabled && onRightClick != null && ImGui.IsItemClicked(ImGuiMouseButton.Right))
+                onRightClick();
         }
 
         /// <summary>Draws a numeric value well.</summary>
@@ -2414,14 +2492,6 @@ public static class PageForm
     }
 
     /// <summary>
-    /// Natural text-button width, at least the theme's standard action width.
-    /// </summary>
-    private static float VerbFloor(string label, ControlStyle style) =>
-        MathF.Max(
-            ActiveTheme.Form.VerbWidth,
-            IntrinsicButtonWidth(label, style));
-
-    /// <summary>
     /// Shrinks content-sized text buttons equally when space is limited, down to
     /// 40% of their natural width. Icons and fixed widths do not shrink. This cannot
     /// guarantee that the group fits; callers still need enough room for those minima.
@@ -2453,7 +2523,7 @@ public static class PageForm
                     fixedPart += style.Width.Value * scale;
                     break;
                 default:
-                    text += VerbFloor(action.Label, style) * scale;
+                    text += IntrinsicButtonWidth(action.Label, style) * scale;
                     break;
             }
         }
@@ -2494,7 +2564,7 @@ public static class PageForm
                     committed += style.Width.Value * scale;
                     break;
                 default:
-                    committed += VerbFloor(
+                    committed += IntrinsicButtonWidth(
                         action.Label, style) * scale * yield_;
                     break;
             }
@@ -2555,7 +2625,7 @@ public static class PageForm
             {
                 UiWidthKind.Fill => fillWidth,
                 UiWidthKind.Fixed => style.Width.Value * scale,
-                _ => VerbFloor(action.Label, style) * scale * yield_,
+                _ => IntrinsicButtonWidth(action.Label, style) * scale * yield_,
             };
             ImGui.SetCursorScreenPos(new(
                 x,

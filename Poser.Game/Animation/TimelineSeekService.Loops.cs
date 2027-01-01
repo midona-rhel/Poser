@@ -14,37 +14,47 @@ namespace Poser.Game.Animation;
 /// <summary>Loops and owned layers: wraps with a crossfade, one-shots ended as the game would.</summary>
 public sealed unsafe partial class TimelineSeekService
 {
-    // ── Loop ──────────────────────────────────────────────────────────
+    // A layer can repeat without being selected, or be selected without repeating.
+    // Keep its end timing until both uses have released the native timeline.
+    private sealed class Layer
+    {
+        public ushort Loop;
+        public int ReplayWait;
+        public ushort? Owned; // Zero waits for the first live row after the intro.
+        public float Duration;
+        public (nint Root, (nint Node, uint Id) Identity, short Original) Lead;
+        public (nint Root, float Value, float Clock) Remaining;
+    }
 
-    /// <summary>Arms a loop for one layer: just before the slot timeline would
-    /// run out, it is wrapped back to its begin (the seek's wrap: clips stop and
-    /// restart, effects respawn). Unsupported or missed wraps can still need replay.</summary>
+    private readonly Dictionary<(ActorId Actor, int Slot), Layer> _layers = new();
+
+    private Layer Track((ActorId Actor, int Slot) key)
+    {
+        if (!_layers.TryGetValue(key, out var layer))
+            _layers.Add(key, layer = new Layer());
+        return layer;
+    }
+
     internal void SetLoop(ActorId actor, AnimationSlot slot, ushort timeline)
     {
-        _loops[(actor, (int)slot)] = timeline;
-        _replayWait[(actor, (int)slot)] = ReplayWaitTicks;
+        var layer = Track((actor, (int)slot));
+        layer.Loop = timeline;
+        layer.ReplayWait = ReplayWaitTicks;
     }
 
     internal void ClearLoop(ActorId actor, AnimationSlot slot)
     {
-        _replayWait.Remove((actor, (int)slot));
-        if (_loops.Remove((actor, (int)slot)))
-            _leadRestores.Add((actor, (int)slot));
+        if (_layers.TryGetValue((actor, (int)slot), out var layer))
+            layer.Loop = 0;
     }
 
     internal void ClearLoops(ActorId actor)
     {
-        List<(ActorId, int)>? gone = null;
-        foreach (var key in _loops.Keys)
-            if (key.Actor.Equals(actor))
-                (gone ??= new()).Add(key);
-        if (gone != null)
-            foreach (var key in gone)
-            {
-                _loops.Remove(key);
-                _replayWait.Remove(key);
-                _leadRestores.Add(key);
-            }
+        foreach (var slot in AnimationSlots.All)
+        {
+            ClearLoop(actor, slot);
+            _targets.Remove((actor, (int)slot));
+        }
     }
 
     // Wait this many ticks after arming or replaying a loop, so the frame or two
@@ -58,24 +68,25 @@ public sealed unsafe partial class TimelineSeekService
     /// </summary>
     private void ReplayDroppedLoops()
     {
-        if (LoopsSuspended || _loops.Count == 0)
+        if (LoopsSuspended || _layers.Count == 0)
             return;
-        foreach (var (key, timeline) in _loops)
+        foreach (var (key, layer) in _layers)
         {
-            if (key.Slot == (int)AnimationSlot.Base)
+            ushort timeline = layer.Loop;
+            if (timeline == 0 || key.Slot == (int)AnimationSlot.Base)
                 continue;
-            if (_replayWait.TryGetValue(key, out var wait) && wait > 0)
+            if (layer.ReplayWait > 0)
             {
-                _replayWait[key] = wait - 1;
+                layer.ReplayWait--;
                 continue;
             }
             var character = _native.Resolve(key.Actor, out _);
             if (character == null || character->Timeline.TimelineSequencer.TimelineIds[key.Slot] == timeline)
                 continue;
-            var replayed = _native.PlayTimeline(character, timeline);
+            var replayed = _native.PlayTimeline(key.Actor, character, timeline);
             if (!replayed.Success)
                 _log.Warning($"Animation: loop replay failed actor={key.Actor} slot={key.Slot} timeline={timeline}: {replayed.Detail}");
-            _replayWait[key] = ReplayWaitTicks;
+            layer.ReplayWait = ReplayWaitTicks;
         }
     }
 
@@ -98,10 +109,13 @@ public sealed unsafe partial class TimelineSeekService
     /// scrubbed (LayerEnded once it is gone).</summary>
     internal void SetOwned(ActorId actor, AnimationSlot slot, bool owned)
     {
-        if (owned)
-            _owned[(actor, (int)slot)] = 0;
-        else if (_owned.Remove((actor, (int)slot)))
-            _leadRestores.Add((actor, (int)slot));
+        // Replaying the same row can reuse the same native timeline.
+        var key = (actor, (int)slot);
+        _targets.Remove(key);
+        if (!owned && !_layers.ContainsKey(key)) return;
+        var layer = Track(key);
+        layer.Owned = owned ? (ushort)0 : null;
+        layer.Duration = 0;
     }
 
     /// <summary>An owned layer's animation is gone from its slot: the game ended
@@ -109,52 +123,17 @@ public sealed unsafe partial class TimelineSeekService
     /// thread, with the animation's length in seconds.</summary>
     internal event Action<ActorId, AnimationSlot, float>? LayerEnded;
 
-    /// <summary>
-    /// An owned layer's identity: the first live timeline after the play (an
-    /// emote's intro excluded) is its animation; once the slot runs anything else,
-    /// it ended. False while it isn't live (not yet, or no more).
-    /// </summary>
-    private bool TrackOwned(
-        (ActorId Actor, int Slot) key, Character* character,
-        FFXIVClientStructs.FFXIV.Client.Game.Control.ActionTimelineSequencer* sequencer, ushort live)
-    {
-        ushort id;
-        if (!_owned.TryGetValue(key, out id))
-            return false;
-        if (id == 0)
-        {
-            if (live == 0 || (key.Slot == 0 && IntroQueued(sequencer, live)))
-                return false;
-            if (_owned.ContainsKey(key))
-                _owned[key] = live;
-            id = live;
-        }
-        if (live == id)
-        {
-            // Read while it plays: until every clip has loaded, the reading is +0x40's
-            // padded length, not the animation's.
-            if (TimelineReading(character, (AnimationSlot)key.Slot) is { Duration: > 0f } reading)
-                _ownedLengths[key] = reading.Duration;
-            return true;
-        }
-        _owned.Remove(key);
-        _leads.Remove(key);
-        _remaining.Remove(key);
-        float seconds = _ownedLengths.Remove(key, out var last) ? last : 0f;
-        LayerEnded?.Invoke(key.Actor, (AnimationSlot)key.Slot, seconds);
-        return false;
-    }
-
     /// <summary>The countdown's per-tick decrease, from a plain tick only: a scrub or
     /// wrap moves the clock by far more (or backward), and its jump is no rate.</summary>
-    private float MeasureStep((ActorId Actor, int Slot) key, nint root, float remaining, float expected)
+    private static float MeasureStep(Layer layer, nint root, float remaining, float expected)
     {
         float clock = TimelineState.Of(root).Clock;
-        float step = _remaining.TryGetValue(key, out var last) && last.Root == root
+        var last = layer.Remaining;
+        float step = last.Root == root
             && Math.Abs(clock - last.Clock - expected) <= Math.Max(1f, expected)
             ? last.Value - remaining
             : 0f;
-        _remaining[key] = (root, remaining, clock);
+        layer.Remaining = (root, remaining, clock);
         return step;
     }
 
@@ -173,40 +152,54 @@ public sealed unsafe partial class TimelineSeekService
     /// counts in the clip's own units, so its decrease is measured per tick for
     /// the margin.
     /// </summary>
-    private void PumpLoops(KeyValuePair<(ActorId, int), float>[] scrubbed)
+    private void PumpLoops()
     {
-        RestoreLeads();
-        if (LoopsSuspended)
-            return;
-        List<((ActorId Actor, int Slot) Key, ushort Loop)> layers;
-        if (_loops.Count == 0 && _owned.Count == 0)
-            return;
-        layers = new List<((ActorId, int), ushort)>(_loops.Count + _owned.Count);
-        foreach (var (key, timeline) in _loops)
-            layers.Add((key, timeline));
-        foreach (var key in _owned.Keys)
-            if (!_loops.ContainsKey(key))
-                layers.Add((key, (ushort)0));
+        if (_layers.Count == 0) return;
         nint schedule = _engine.ScheduleManagement;
         float frames = schedule != 0 ? *(float*)(schedule + NativeFields.ScheduleManagement_FrameDelta) : 1f;
-        if (!(frames > 0f))
-            return;
-        foreach (var (key, loop) in layers)
+        foreach (var (key, layer) in _layers)
         {
-            if (Array.Exists(scrubbed, t => t.Key.Equals(key)))
+            ushort loop = layer.Loop;
+            if (loop == 0 && layer.Owned == null)
+            {
+                RestoreLead(key, layer);
+                _layers.Remove(key);
+                continue;
+            }
+            if (LoopsSuspended || !(frames > 0f) || _scrubbed.Contains(key))
                 continue;
             var character = _native.Resolve(key.Actor, out _);
             if (character == null || _restores.ContainsKey((nint)character))
                 continue;
             var sequencer = &character->Timeline.TimelineSequencer;
             ushort live = AnimationNativeState.RequestedId(sequencer, key.Slot);
-            bool owned = _owned.ContainsKey(key);
-            if (owned && !TrackOwned(key, character, sequencer, live))
+            if (layer.Owned == 0)
+            {
+                if (live == 0 || (key.Slot == 0 && IntroQueued(sequencer, live))) continue;
+                layer.Owned = live;
+            }
+            if (layer.Owned is { } id && live != id)
+            {
+                layer.Owned = null;
+                layer.Lead = default;
+                layer.Remaining = default;
+                if (loop == 0) _layers.Remove(key);
+                LayerEnded?.Invoke(key.Actor, (AnimationSlot)key.Slot, layer.Duration);
                 continue;
-            if (live == 0 || (loop != 0 && live != loop) || !Supports(character, key.Slot))
-                continue;
+            }
+            if (live == 0) continue;
             nint root = AnimationNativeState.SlotTimeline(sequencer, key.Slot);
-            short lead = HoldLead(key, root);
+            if (!Supports(character, TimelineState.Of(root))) continue;
+            float begin = TimelineState.Of(root).Begin;
+            float end = AnimationEnd(root, begin);
+            if (layer.Owned != null)
+            {
+                float duration = TimelineState.Of(root).ClampedAtEnd
+                    ? _engine.ClampedReading(root)?.Duration ?? 0f : (end - begin) / 30f;
+                if (duration > 0f) layer.Duration = duration;
+            }
+            if (loop != 0 && live != loop) continue;
+            short lead = HoldLead(layer, root);
             float speed = TimelineState.Of(root).Speed;
             if (loop == 0)
             {
@@ -222,7 +215,7 @@ public sealed unsafe partial class TimelineSeekService
                 if (speed > 0f)
                 {
                     float left = _engine.Remaining(root);
-                    float step = left >= 0f ? MeasureStep(key, root, left, frames * speed) : 0f;
+                    float step = left >= 0f ? MeasureStep(layer, root, left, frames * speed) : 0f;
                     release = left >= 0f && left - LoopLeadSteps * Math.Max(step, 0f) <= lead;
                 }
                 *(short*)(root + NativeFields.SchedulerTimeline_PreEndLead) = release ? lead : (short)-1;
@@ -230,14 +223,6 @@ public sealed unsafe partial class TimelineSeekService
             }
             if (!(speed > 0f))
                 continue;
-            float begin = TimelineState.Of(root).Begin, end = TimelineState.Of(root).End;
-            if (!(end > begin))
-                end = begin + TimelineState.Of(root).Length;
-            // +0x40 counts the TMB's padding: the timeline finishes when its last
-            // animation does, so the seam is that animation's end (as the scrub reads it).
-            var poseTree = _engine.Collect(root);
-            if (poseTree.PoseEnd > begin + 1f && !poseTree.PoseEndPending)
-                end = Math.Min(end, poseTree.PoseEnd);
             nint playInfo = TimelineSeekEngine.PlayInfo(root);
             // A lead of 0 (the switch at the very end) is no seam either: the lead only
             // says when the game switches, not how long it blends.
@@ -252,14 +237,14 @@ public sealed unsafe partial class TimelineSeekService
                 || _engine.Finalized(root);
             if (!atEnd && remaining >= 0f)
             {
-                float step = MeasureStep(key, root, remaining, frames * speed);
+                float step = MeasureStep(layer, root, remaining, frames * speed);
                 // A loop wraps at the seam the game would blend out at. No measured
                 // step yet: only once it is reached.
                 atEnd = remaining - LoopLeadSteps * Math.Max(step, 0f) <= lead;
             }
             if (!atEnd)
                 continue;
-            _remaining.Remove(key);
+            layer.Remaining = default;
             var work = new TimelineSeekWork();
             var refused = _engine.Seek((nint)character, root, begin, work, blendFrames: blend);
             if (refused != null)
@@ -276,13 +261,14 @@ public sealed unsafe partial class TimelineSeekService
 
     /// <summary>The layer's own lead, with the game's pre-end notify switched off
     /// on its timeline (once per slot timeline: a replay is a new one).</summary>
-    private short HoldLead((ActorId Actor, int Slot) key, nint root)
+    private static short HoldLead(Layer layer, nint root)
     {
-        if (_leads.TryGetValue(key, out var held) && held.Root == root
+        var held = layer.Lead;
+        if (held.Root == root
             && held.Identity == TimelineState.Of(root).Identity)
             return held.Original;
         short original = *(short*)(root + NativeFields.SchedulerTimeline_PreEndLead);
-        _leads[key] = (root, TimelineState.Of(root).Identity, original);
+        layer.Lead = (root, TimelineState.Of(root).Identity, original);
         if (original >= 0)
             *(short*)(root + NativeFields.SchedulerTimeline_PreEndLead) = -1;
         return original;
@@ -290,26 +276,15 @@ public sealed unsafe partial class TimelineSeekService
 
     /// <summary>Released layers get their timeline's own lead back, so it ends as
     /// the game would. Skipped once the slot runs another timeline.</summary>
-    private void RestoreLeads()
+    private void RestoreLead((ActorId Actor, int Slot) key, Layer layer)
     {
-        (ActorId Actor, int Slot)[] keys;
-        if (_leadRestores.Count == 0)
-            return;
-        keys = _leadRestores.ToArray();
-        _leadRestores.Clear();
-        foreach (var key in keys)
-        {
-            if (_loops.ContainsKey(key) || _owned.ContainsKey(key))
-                continue;
-            if (!_leads.Remove(key, out var held))
-                continue;
-            var character = _native.Resolve(key.Actor, out _);
-            if (character == null)
-                continue;
-            if (AnimationNativeState.SlotTimeline(&character->Timeline.TimelineSequencer, key.Slot) == held.Root
-                && TimelineState.Of(held.Root).Identity == held.Identity)
-                *(short*)(held.Root + NativeFields.SchedulerTimeline_PreEndLead) = held.Original;
-        }
+        var held = layer.Lead;
+        if (held.Root == 0) return;
+        var character = _native.Resolve(key.Actor, out _);
+        if (character != null &&
+            AnimationNativeState.SlotTimeline(&character->Timeline.TimelineSequencer, key.Slot) == held.Root &&
+            TimelineState.Of(held.Root).Identity == held.Identity)
+            *(short*)(held.Root + NativeFields.SchedulerTimeline_PreEndLead) = held.Original;
     }
 
     /// <summary>Slot 0 is still in an emote's intro: PlayActionTimeline queued its

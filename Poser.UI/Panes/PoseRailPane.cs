@@ -3,14 +3,11 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
 using Poser.UI.Controls;
-using Poser.UI.Views;
-
 using Poser.Application.Viewport;
 using Poser.Application.Presentation;
 using Poser.Domain.Identity;
 using Poser.UI.Widgets;
 using static Poser.UI.Widgets.ButtonWidgets;
-using static Poser.UI.Widgets.TablerIconWidgets;
 using static Poser.UI.Widgets.TextWidgets;
 using static Poser.UI.Widgets.Themes;
 using static Poser.UI.Widgets.ValueEdits;
@@ -31,15 +28,8 @@ public class PoseRailPane
     private readonly IOverlayControl _overlayValues;
     private OverlayId? _padOverlayId;
 
-    /// <summary>The group verbs, which stand only while more than one entity
-    /// is selected and take no height otherwise.</summary>
-    private readonly SelectionSection _selection;
 
-    // One ring drag through the inspector's rotation-gizmo projection: hit axis,
-    // frozen model-space rotation axis, frozen screen tangent at the grab
-    // point, accumulated tangent distance, and the TOTAL angle from drag
-    // start (every frame re-derives from this total — no frame feeds a
-    // result back as the next baseline).
+    // Measure the total rotation from the frame at the start of the drag.
     private int _dragAxis = -1;
     private Vector3 _dragAxisModel;
     private Vector2 _dragTangent;
@@ -47,36 +37,18 @@ public class PoseRailPane
     private float _dragDistance;
     private float _dragAngle;
     private RingHit? _hoverHit;
-    // Frame freeze for the complete drag; the rings are never recalculated
-    // from the moving bone until release. The DISPLAYED frame rotates by
-    // the accumulated drag angle about the frozen axis so the widget still
-    // animates — presentation derived from frozen state, not from the bone,
-    // so no frame feeds back into the interaction math.
     private Quaternion _dragFrame = Quaternion.Identity;
     private Vector3 _dragAxisWorld;
 
-    /// <summary>Brio's ring lock (<c>ImBrioGizmo</c>: right-click near a ring
-    /// locks that axis, right-click again releases it). A locked ring is the
-    /// only one the pointer can reach, so a rotation that has to stay on one
-    /// axis cannot be stolen by whichever ring crosses under the cursor. It
-    /// survives selection changes exactly as the tool choice does — it is a
-    /// statement about how the user is working, not about this bone.</summary>
+    // Right-clicking a ring restricts rotations to that axis until it is unlocked.
     private int _lockedAxis = RotationGizmoRings.NoLock;
     private Vector2 _joyAccumulated;
-    /// <summary>Below every orb, before the transform grid: enough that the
-    /// grid's legends sit under the inspector's bottom edge at its minimum
-    /// height, so a folded-small inspector ends on the orb.</summary>
-    private const float OrbBottomMargin = 32f;
 
-    private static Vector4 AxisX => ActiveTheme.Palette.AxisX;
-    private static Vector4 AxisY => ActiveTheme.Palette.AxisY;
-    private static Vector4 AxisZ => ActiveTheme.Palette.AxisZ;
 
     public PoseRailPane(
         PoseInspectorPane inspector,
         ICameraProjection camera,
         ICameraControl cameraValues,
-        SelectionSection selection,
         IOverlayControl overlayValues,
         ManipulationState manipulation)
     {
@@ -84,7 +56,6 @@ public class PoseRailPane
         _inspector = inspector;
         _camera = camera;
         _cameraValues = cameraValues;
-        _selection = selection;
         _overlayValues = overlayValues;
     }
 
@@ -93,215 +64,17 @@ public class PoseRailPane
         _inspector.RefreshSelection();
         float s = ImGuiHelpers.GlobalScale;
         var dl = ImGui.GetWindowDrawList();
-        var cursor = origin;
-        float width = size.X;
-
-        // The anonymous group rail rotates the full selection about its
-        // centroid in world axes.
-        if (_inspector.IsMultiEntitySelection)
+        _inspector.DrawInspector(origin, size, (position, diameter) =>
         {
-            var (multiWho, multiSub) = _inspector.MultiselectHeader();
-            TextAt(cursor, multiWho, new TextStyle
-            {
-                Size = ActiveTheme.Typography.BodySize,
-                Weight = FontWeight.Medium,
-                Color = ActiveTheme.Text,
-            });
-            if (multiSub.Length > 0)
-                TextAt(
-                    cursor + new Vector2(0f, 17f) * s, multiSub,
-                    new TextStyle
-                    {
-                        Size = ActiveTheme.Typography.CaptionSize,
-                        Color = ActiveTheme.TextMuted,
-                    });
-            cursor.Y += (multiSub.Length > 0 ? 36f : 22f) * s;
-
-            ImGui.SetCursorScreenPos(cursor);
-            if (Button("Move to camera",
-                    id: "rail-multi-camera",
-                    help: "Place the selection in front of the camera",
-                    style: ControlStyle.Workspace))
-                _inspector.MoveSelectionToCamera();
-            if (_inspector.CanGroupDeselect)
-            {
-                ImGui.SameLine(0f, 6f * s);
-                if (Button("Deselect", id: "rail-multi-deselect",
-                        help: "Drop the whole selection",
-                        style: ControlStyle.Workspace))
-                    _inspector.GroupDeselect();
-            }
-            cursor.Y += 36f * s;
-
-            cursor.Y += DrawRotationGizmo(dl, cursor, width, s);
-            // Group TRS follows the same gizmo and precision wells. The
-            // inspector owns the shared read model; this rail only lays it out.
-            _inspector.DrawRailSections(cursor, width);
-            return;
-        }
-
-        // Rail head: selected-bones summary + Linked count pill
-        var (who, sub, linked) = _inspector.RailHeader();
-        if (who.Length > 0)
-        {
-            TextAt(cursor, who, new TextStyle { Size = ActiveTheme.Typography.BodySize, Weight = FontWeight.Medium, Color = ActiveTheme.Text });
-            if (sub.Length > 0)
-                TextAt(cursor + new Vector2(0f, 17f) * s, sub, new TextStyle { Size = ActiveTheme.Typography.CaptionSize, Color = ActiveTheme.TextMuted, Family = FontFamily.Mono });
-
-            if (linked >= 2)
-            {
-                // pill: link icon + count, right-aligned (mockup .linked)
-                string count = linked.ToString();
-                var countStyle = new TextStyle
-                {
-                    Size = ActiveTheme.Typography.CaptionSize,
-                    Weight = FontWeight.Medium,
-                    Color = ActiveTheme.AccentHover,
-                };
-                float pillW = (16f + 8f + MeasureText(count, countStyle).X / s) * s;
-                var pmin = new Vector2(cursor.X + width - pillW, cursor.Y);
-                var pmax = pmin + new Vector2(pillW, 18f * s);
-                dl.AddRectFilled(
-                    pmin,
-                    pmax,
-                    ImGui.ColorConvertFloat4ToU32(
-                        ColorEx.ApplyAlpha(ActiveTheme.Chrome.AccentFill)),
-                    ActiveTheme.Radii.Surface * s);
-                ImGui.SetCursorScreenPos(pmin + new Vector2(5f, 3.5f) * s);
-                Icon(
-                    "link",
-                    11f,
-                    ActiveTheme.AccentHover);
-                TextInBand(
-                    pmin + new Vector2(19f, 0f) * s,
-                    new Vector2(pillW - 19f * s, 18f * s),
-                    count, countStyle,
-                    TextAlign.Start, besideIcon: true);
-                if (HoverHelp.HelpHovered(pmin, pmax))
-                    HoverHelp.Explain("rail-linked-pill", pmin, pmax,
-                        "Edits apply to all the bones counted here");
-            }
-            cursor.Y += (sub.Length > 0 ? 36f : 22f) * s;
-
-            // The verbs band is CONSTANT: every selection reserves the
-            // same two-verb row, and a verb that does not apply renders
-            // disabled with its reason — navigating between selection
-            // kinds must not reflow the rail (the standard).
-            ImGui.SetCursorScreenPos(cursor);
-            bool bone = !_inspector.IsCameraSelection &&
-                !_inspector.IsActorSelection &&
-                !_inspector.IsLightSelection &&
-                !_inspector.IsGazeSelection &&
-                !_inspector.IsOverlaySelection;
-            bool resetApplies = _inspector.IsCameraSelection
-                    ? _inspector.BallCamera() is { IsLocked: false }
-                    : _inspector.IsActorSelection || bone;
-            string resetLabel = bone ? "Reset bone" : "Reset transform";
-            string resetHelp = _inspector.IsCameraSelection
-                ? "Restore the camera's framing"
-                : _inspector.IsActorSelection
-                    ? "Restore position, rotation, and scale"
-                    : bone
-                        ? "Reset every selected bone"
-                        : "Nothing to reset here";
-            if (Button(resetLabel,
-                    id: "rail-reset",
-                    help: resetHelp,
-                    style: ControlStyle.Workspace,
-                    disabled: !resetApplies))
-            {
-                if (_inspector.IsCameraSelection)
-                    _inspector.ResetCameraTransform();
-                else if (_inspector.IsActorSelection)
-                    _inspector.ResetActorTransform();
-                else if (bone)
-                    _inspector.ResetSelectedBones();
-            }
-            ImGui.SameLine(0f, 6f * s);
-            if (Button("Select children", id: "rail-children",
-                    help: bone
-                        ? "Add descendant bones to the selection"
-                        : "Bones only",
-                    style: ControlStyle.Workspace,
-                    disabled: !bone))
-                _inspector.SelectChildren();
-            cursor.Y += 36f * s;
-        }
-        else
-        {
-            // The empty head keeps the populated head's TWO rows — the
-            // name seat and the sub seat, each a dash — so nothing
-            // restyles or reflows when a selection lands.
-            TextAt(cursor, "-", new TextStyle
-            {
-                Size = ActiveTheme.Typography.BodySize,
-                Weight = FontWeight.Medium,
-                Color = ActiveTheme.Text,
-            });
-            TextAt(
-                cursor + new Vector2(0f, 17f) * s, "-",
-                new TextStyle
-                {
-                    Size = ActiveTheme.Typography.CaptionSize,
-                    Color = ActiveTheme.TextMuted,
-                    Family = FontFamily.Mono,
-                });
-            cursor.Y += 36f * s;
-            // The verbs band stands even with nothing selected — the same
-            // two seats, disabled, so a selection appearing or leaving
-            // never reflows the rail. The gizmo below draws inert the
-            // same way.
-            ImGui.SetCursorScreenPos(cursor);
-            Button("Reset transform", id: "rail-reset",
-                help: "Nothing to reset here",
-                style: ControlStyle.Workspace, disabled: true);
-            ImGui.SameLine(0f, 6f * s);
-            Button("Select children", id: "rail-children",
-                help: "Bones only",
-                style: ControlStyle.Workspace, disabled: true);
-            cursor.Y += 36f * s;
-        }
-
-        // The group verbs come before the gizmo and before every section: they
-        // are about the WHOLE selection, and the surfaces under them are about
-        // the primary. Zero height while one entity is selected.
-        cursor.Y += _selection.Draw(cursor, width);
-
-        // A camera has no rotation for the rings to edit — its view is
-        // angle/pan, owned by the Camera tab — so it gets the joystick.
-        // An overlay is flat on the screen: its widget is the PAD, a
-        // one-to-one screen mover with a rotation ring.
-        if (_inspector.IsCameraSelection)
-            cursor.Y += DrawCameraJoystick(dl, cursor, width, s);
-        else if (_inspector.IsOverlaySelection)
-            cursor.Y += DrawOverlayPad(dl, cursor, width, s);
-        else
-            cursor.Y += DrawRotationGizmo(dl, cursor, width, s);
-
-        // relocated inspector sections (compact width)
-        _inspector.DrawRailSections(cursor, width);
+            if (!_inspector.IsMultiEntitySelection && _inspector.IsCameraSelection)
+                DrawCameraJoystick(dl, position, diameter, s);
+            else if (!_inspector.IsMultiEntitySelection && _inspector.IsOverlaySelection)
+                DrawOverlayPad(dl, position, diameter, s);
+            else
+                DrawRotationGizmo(dl, position, diameter, s);
+        }, _camera, _manipulation);
     }
 
-    /// <summary>
-    /// The compact rotation gizmo. It takes the same frame basis, ring
-    /// hit-testing, roll convention, and sensitivity policy as the in-world
-    /// gizmo, so red/green/blue here are the same real axes shown in the
-    /// world — but its own direction-only projection, which is why the
-    /// widget keeps one shape and radius while the world gizmo obeys
-    /// perspective.
-    /// Inspector presentation uses a dark plate, pastel
-    /// palette, subdued rear arcs, hover/active ring emphasis, wide outer
-    /// camera-roll ring. No cursor circle and no drag-origin dot are
-    /// drawn. Returns consumed height.
-    /// </summary>
-    // ── The camera joystick ──────────────────────────────────────────
-    // Same footprint as the rotation ball, so actor ↔ camera navigation
-    // never reflows the rail. The DISC is a joystick: grab anywhere
-    // (leniency by design), deflection pans the camera at a deliberate
-    // rate, and the knob springs home on release. The WHITE RING rolls
-    // the camera directly.
-
-    /// <summary>Full-deflection pan rate — a bit slowish on purpose.</summary>
     private const float JoystickRadiansPerSecond = 1.1f;
 
     private bool _joyRolling;
@@ -309,10 +82,10 @@ public class PoseRailPane
     private float _joyRollStartAngle;
     private float _joyRollStartValue;
 
-    private float DrawCameraJoystick(
+    private void DrawCameraJoystick(
         ImDrawListPtr dl, Vector2 cursor, float width, float s)
     {
-        float d = 158f * s;
+        float d = width;
         var center = new Vector2(cursor.X + width / 2f, cursor.Y + d / 2f);
         float ringRadius = d / 2f - 6f * s;
         float discRadius = ringRadius - 10f * s;
@@ -442,7 +215,6 @@ public class PoseRailPane
                 overRing ? "Roll the camera" : "Pan the camera");
         }
 
-        return d + OrbBottomMargin * s;
     }
 
     // ── The overlay pad ──────────────────────────────────────────────
@@ -451,10 +223,10 @@ public class PoseRailPane
 
     private Vector2 _padOffset;
 
-    private float DrawOverlayPad(
+    private void DrawOverlayPad(
         ImDrawListPtr dl, Vector2 cursor, float width, float s)
     {
-        float d = 158f * s;
+        float d = width;
         var center = new Vector2(cursor.X + width / 2f, cursor.Y + d / 2f);
         float ringRadius = d / 2f - 6f * s;
         float discRadius = ringRadius - 10f * s;
@@ -523,12 +295,11 @@ public class PoseRailPane
                 mouse - new Vector2(4f, 4f), mouse + new Vector2(4f, 4f),
                 "Move the overlay");
 
-        return d + OrbBottomMargin * s;
     }
 
-    private float DrawRotationGizmo(ImDrawListPtr dl, Vector2 cursor, float width, float s)
+    private void DrawRotationGizmo(ImDrawListPtr dl, Vector2 cursor, float width, float s)
     {
-        float d = 158f * s;
+        float d = width;
         var center = new Vector2(cursor.X + width / 2f, cursor.Y + d / 2f);
         float widgetRadius = d / 2f - 14f * s; // roll ring adds +8px outside
         float pickTolerance = 8f * s;
@@ -564,7 +335,7 @@ public class PoseRailPane
         var rings = RotationGizmoRings.Project(
             _camera, center, frameWorld, widgetRadius);
         if (!rings.Valid)
-            return d + OrbBottomMargin * s;
+            return;
 
         int hoverAxis = -1;
         _hoverHit = null;
@@ -576,11 +347,7 @@ public class PoseRailPane
             _hoverHit = hit;
         }
 
-        // Brio's right-click lock. Pressing on the locked ring releases it;
-        // pressing on any other reachable ring locks that one. Right-clicking
-        // off the rings clears the lock, because a lock the user cannot see a
-        // ring for is a gizmo that has stopped answering for no visible
-        // reason.
+        // Right-click outside the rings to release the axis lock.
         if (hovered && !active
             && ImGui.IsMouseClicked(ImGuiMouseButton.Right))
         {
@@ -650,6 +417,5 @@ public class PoseRailPane
                     : "right-click to lock this axis"));
         }
 
-        return d + OrbBottomMargin * s;
     }
 }

@@ -8,15 +8,6 @@ using Poser.Game.Entities;
 namespace Poser.Game.Services;
 
 /// <summary>
-/// How a registered batch of transitive actions ended: <paramref name="Executed"/>
-/// is true when an apply pass ran it, false when the interval ended without one
-/// (the skeleton left the update set, gpose ended, the skeleton was replaced).
-/// </summary>
-public readonly record struct TransitiveActionOutcome(
-    ISkeleton Skeleton,
-    bool Executed);
-
-/// <summary>
 /// One bone carrying stored IK configuration, with the bones its solver moves
 /// — the endpoint's declared joints and twists for Two Joint, or the parents
 /// CCD walks into at the configured depth.
@@ -52,16 +43,6 @@ public interface IBonePosingService : IDisposable
 
     /// <summary>Convert a displayed model-space target to the native pre-reparent apply frame.</summary>
     Transform ToApplySpace(IBone bone, Transform visible) => visible;
-
-    /// <summary>
-    /// Reset a bone to its original pose.
-    /// </summary>
-    void ResetBone(IBone bone);
-
-    /// <summary>
-    /// Reset all bones in a skeleton to their original poses.
-    /// </summary>
-    void ResetSkeleton(ISkeleton skeleton);
 
     /// <summary>
     /// Check if a bone has any pose modifications.
@@ -151,47 +132,12 @@ public interface IBonePosingService : IDisposable
     /// </summary>
     void RequestRawTransformRefresh(ISkeleton skeleton);
 
-    /// <summary>
-    /// Registers an action to run INSIDE the next apply pass, once per bone of
-    /// this slot skeleton, at the point where that bone's existing stacks have
-    /// been applied and its transform caches refreshed — Brio's
-    /// <c>SkeletonPosingCapability.RegisterTransitiveAction</c>.
-    ///
-    /// This is the only way to write an absolute value onto a bone whose
-    /// correct basis is the pass's own running state: the action sees
-    /// <see cref="IBone.LastRawTransform"/> already updated for this bone AND
-    /// for every parent the same pass has already written, and any stack it
-    /// appends is applied immediately, in that bone's turn, before the pass
-    /// moves on to its children.
-    ///
-    /// Registering also guarantees the skeleton is in the pass that consumes
-    /// the batch, even when it holds no stack and no armed chain. The batch is
-    /// dropped when the posing interval ends, whether or not a pass ran it;
-    /// <see cref="TransitiveActionsEnded"/> reports which.
-    /// </summary>
-    void RegisterTransitiveAction(
-        ISkeleton skeleton,
-        Action<IBone, BonePoseInfo> action);
-
-    /// <summary>
-    /// Raised once for every batch registered through
-    /// <see cref="RegisterTransitiveAction"/> when the posing interval that
-    /// owned it ends. Raised from the native skeleton hooks, NOT from the
-    /// framework thread: a handler may record and defer, nothing more.
-    /// </summary>
-    event Action<TransitiveActionOutcome>? TransitiveActionsEnded;
-
-    /// <summary>
-    /// Flips a bone's rotation (X = 180 - X, Y = -Y).
-    /// Used to mirror pose on a single bone.
-    /// </summary>
-    void FlipBone(IBone bone);
-
-    /// <summary>
-    /// Gets the mirror bone name for a given bone (swaps _l and _r suffixes).
-    /// Returns null if no mirror exists.
-    /// </summary>
-    string? GetMirrorBoneName(string boneName);
+    /// <summary>Runs after each bone's transforms are refreshed. A null action
+    /// requests just the refresh. Completion runs inside the hook and can only
+    /// record the result or queue work. Set byName only for actions that find
+    /// each bone by partial and name after a redraw.</summary>
+    void RegisterTransitiveAction(ISkeleton skeleton, Action<IBone, BonePoseInfo>? action,
+        Action<bool>? completed = null, bool byName = false);
 
     /// <summary>
     /// Linked bones (Anamnesis parity): posing one bone in a link set (both

@@ -181,8 +181,6 @@ internal sealed unsafe partial class IkChainRegistry
 
     public Poser.Domain.Posing.IkChainConfig? GetIkConfiguration(IBone bone)
     {
-        if (bone is VirtualBone)
-            return null;
         var definition = Poser.Domain.Posing.IkChains.ForEndpoint(bone.BoneName);
         if (definition == null && !IsCcdEligible(bone) && !HasFabrikChildren(bone))
             return null;
@@ -221,8 +219,6 @@ internal sealed unsafe partial class IkChainRegistry
 
     public string? SetIkConfiguration(IBone bone, Poser.Domain.Posing.IkChainConfig config)
     {
-        if (bone is VirtualBone)
-            return "Virtual bones cannot use IK.";
         if (config.Solver == IkSolver.Ccd && !IsCcdEligible(bone))
             return $"{bone.BoneName} has no parent in the same skeleton partial for CCD to bend.";
         var definition = Poser.Domain.Posing.IkChains.ForEndpoint(bone.BoneName);
@@ -484,8 +480,6 @@ internal sealed unsafe partial class IkChainRegistry
 
     public bool IsIkTwoJointAvailable(IBone bone)
     {
-        if (bone is VirtualBone)
-            return false;
         return ResolveChain(bone).TwoJointAvailable;
     }
 

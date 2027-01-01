@@ -50,14 +50,8 @@ public enum ScenePhase
     Cancelled,
 }
 
-/// <summary>One row of Last result: whether one entity came back. Something
-/// that did not come back, such as a missing parent or file, gets its own row
-/// with the reason; it is never left out without a word.
-///
-/// <para><see cref="Detail"/> says what happened and <see cref="Remedy"/> what
-/// to do about it. A row that did not come back always has both: the workflow
-/// fills the remedy in from <see cref="SceneOutcomeKinds.Remedy"/> when it
-/// publishes the result, so Last result and the log say the same.</para>
+/// <summary>The result for one entity. The workflow supplies a suggested action
+/// for each failed restore so the log can explain how to resolve it.
 ///
 /// <para>A row that came back with a detail came back with a caveat, such as a
 /// gobo the game no longer has, a changed MCDF or a model still loading. It is

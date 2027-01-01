@@ -75,8 +75,6 @@ public sealed class WorldRenderingService : IDisposable
 
     public bool IsPhysicsFrozen => _physics.IsFrozen;
 
-    /// <summary>Only the animation session calls this, and it remembers whether
-    /// the scene asked for the freeze.</summary>
     public Outcome SetPhysicsFrozen(bool frozen) => _physics.SetFrozen(frozen);
 
     private void OnGPoseStateChanged(GPoseStateChangedEvent evt)

@@ -57,7 +57,7 @@ public sealed class ResultValueJournalTests
         var history = new EditHistory();
         var target = new Target();
         Set(new ValueJournal(history), target, 8);
-        var undo = new UndoJournal(history, new Runner(history), _ => true, new Fixtures.NoticeLog());
+        var undo = new UndoJournal(UndoJournalTests.CreateRunner(history), _ => true, new Fixtures.NoticeLog());
         target.Reject = true;
         for (int i = 0; i < 3; i++)
         {
@@ -88,14 +88,14 @@ public sealed class ResultValueJournalTests
         Set(journal, earlier, 5);
         Set(journal, target, 8);
         var notices = new Fixtures.NoticeLog();
-        var undo = new UndoJournal(history, new Runner(history), _ => true, notices);
+        var undo = new UndoJournal(UndoJournalTests.CreateRunner(history), _ => true, notices);
         target.Reject = target.Permanent = true;
         var refused = undo.Undo();
         Assert.False(refused.Success);
         Assert.Equal("The game did not take the model.", refused.Detail);
-        Assert.Empty(notices);
+        Assert.Equal(refused.Detail, Assert.Single(notices));
         Assert.False(undo.Undo().Success);
-        Assert.Single(notices);
+        Assert.Equal(2, notices.Count);
         Assert.True(undo.Undo().Success);
         Assert.Equal(0, earlier.Value);
         Assert.Equal(8, target.Value);
@@ -121,20 +121,5 @@ public sealed class ResultValueJournalTests
         Assert.Same(top, history.PeekUndo());
         Assert.Same(undone, history.PeekRedo());
         Assert.Equal(7, target.Value);
-    }
-
-    private sealed class Runner(EditHistory history) : IUndoRunner
-    {
-        public GestureResult? RecoverPending() => null;
-        public HistoryRunResult Replay(JournalStep step, bool before, SelectionId? entity) =>
-            new(GestureResult.Fail("Deferred history replay is not supported by this runner."), false);
-        public HistoryRunResult Run(HistoryEntry entry, bool undo, SelectionId? entity)
-        {
-            var step = (JournalStep)entry;
-            if (!(undo ? step.Undo() : step.Redo()))
-                return new(GestureResult.Fail(step.FailureDetail?.Invoke() ?? "failed"), true);
-            if (undo) history.CommitUndo(step, entity); else history.CommitRedo(step, entity);
-            return new(GestureResult.Ok(), true);
-        }
     }
 }

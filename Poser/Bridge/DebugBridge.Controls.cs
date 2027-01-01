@@ -145,15 +145,20 @@ public sealed partial class DebugBridge
             if (field?.GetValue(null) is not EntityProperty property || field.FieldType.GetGenericArguments() is not [_, var type])
                 return Json(new { error = $"No light property is called {name}." });
             var text = query.GetValueOrDefault("value", "");
-            float[] Numbers() => text.Split(',').Select(p => float.Parse(p, CultureInfo.InvariantCulture)).ToArray();
-            object parsed = type == typeof(bool) ? text is "1" or "true"
-                : type == typeof(float) ? float.Parse(text, CultureInfo.InvariantCulture)
-                : type == typeof(Vector3) ? new Vector3(Numbers()[0], Numbers()[1], Numbers()[2])
-                : type == typeof(Vector2) ? new Vector2(Numbers()[0], Numbers()[1])
-                : type.IsEnum ? Enum.Parse(type, text, true)
-                : text;
-            var set = typeof(ILightControl).GetMethod(nameof(ILightControl.Set))!.MakeGenericMethod(type);
-            result = (Outcome)set.Invoke(control, new[] { light.Id, property, parsed })!;
+            if (property == LightProperties.Kind)
+                result = control.SetKind(light.Id, Enum.Parse<global::Poser.Domain.Scene.LightKind>(text, true));
+            else
+            {
+                float[] Numbers() => text.Split(',').Select(p => float.Parse(p, CultureInfo.InvariantCulture)).ToArray();
+                object parsed = type == typeof(bool) ? text is "1" or "true"
+                    : type == typeof(float) ? float.Parse(text, CultureInfo.InvariantCulture)
+                    : type == typeof(Vector3) ? new Vector3(Numbers()[0], Numbers()[1], Numbers()[2])
+                    : type == typeof(Vector2) ? new Vector2(Numbers()[0], Numbers()[1])
+                    : type.IsEnum ? Enum.Parse(type, text, true)
+                    : text;
+                var set = typeof(ILightControl).GetMethod(nameof(ILightControl.Set))!.MakeGenericMethod(type);
+                result = (Outcome)set.Invoke(control, new[] { light.Id, property, parsed })!;
+            }
             control.Seal();
         }
         return JsonSerializer.Serialize(new

@@ -13,25 +13,34 @@ namespace Poser.Application.Tests.Files;
 public sealed class SceneFileStoreTests
 {
     [Fact]
+    public void Saving_to_a_taken_name_leaves_the_existing_file_intact()
+    {
+        using var fixture = new StoreFixture("scene.xivs");
+        File.WriteAllText(fixture.Path, "existing file");
+        Assert.False(SceneFileStore.Write(ValidScene(), fixture.Path, createOnly: true).Succeeded);
+        Assert.Equal("existing file", File.ReadAllText(fixture.Path));
+    }
+
+    [Fact]
     public void A_complete_scene_round_trips_with_its_entity_relationships()
     {
-        using var fixture = new SceneFixture();
+        using var fixture = new StoreFixture("scene.xivs");
         var original = ValidScene();
         original.Actors[0].SpawnedKind = CompanionKind.Mount;
         original.Actors[0].AppearanceNotSaved = true;
 
-        var write = SceneFileStore.Default.Write(original, fixture.Path);
-        var read = SceneFileStore.Default.Read(fixture.Path);
+        var write = SceneFileStore.Write(original, fixture.Path);
+        var read = SceneFileStore.Read(fixture.Path);
 
         Assert.True(write.Succeeded, write.Failure?.Detail);
         Assert.True(read.Succeeded, read.Failure?.Detail);
         Assert.Equal(original.SceneId, read.Scene!.SceneId);
-        Assert.Equal(1, read.Scene.Actors.Count);
+        Assert.Single(read.Scene.Actors);
         Assert.Equal(CompanionKind.Mount, read.Scene.Actors[0].SpawnedKind);
         Assert.True(read.Scene.Actors[0].AppearanceNotSaved);
-        Assert.Equal(1, read.Scene.Props.Count);
-        Assert.Equal(1, read.Scene.Lights.Count);
-        Assert.Equal(1, read.Scene.Cameras.Count);
+        Assert.Single(read.Scene.Props);
+        Assert.Single(read.Scene.Lights);
+        Assert.Single(read.Scene.Cameras);
         Assert.Equal(original.Lights[0].Attachment!.ActorKey, read.Scene.Lights[0].Attachment!.ActorKey);
         Assert.Equal(original.Cameras[0].TargetActorKey, read.Scene.Cameras[0].TargetActorKey);
         Assert.Equal(original.Cameras[0].IsTargetLocked,
@@ -42,7 +51,7 @@ public sealed class SceneFileStoreTests
     [Fact]
     public void A_scene_saved_with_its_animation_round_trips_layers_and_bone_edits()
     {
-        using var fixture = new SceneFixture();
+        using var fixture = new StoreFixture("scene.xivs");
         var original = ValidScene();
         var actor = original.Actors[0];
         actor.Animation = new SceneAnimationState
@@ -67,8 +76,8 @@ public sealed class SceneFileStoreTests
             },
         };
 
-        Assert.True(SceneFileStore.Default.Write(original, fixture.Path).Succeeded);
-        var read = SceneFileStore.Default.Read(fixture.Path);
+        Assert.True(SceneFileStore.Write(original, fixture.Path).Succeeded);
+        var read = SceneFileStore.Read(fixture.Path);
 
         Assert.True(read.Succeeded, read.Failure?.Detail);
         var back = read.Scene!.Actors[0];
@@ -99,19 +108,19 @@ public sealed class SceneFileStoreTests
     [Fact]
     public void Optional_members_are_omitted_and_unknown_members_are_ignored()
     {
-        using var fixture = new SceneFixture();
+        using var fixture = new StoreFixture("scene.xivs");
         var scene = ValidScene();
         scene.World = null;
         scene.WorldObjects = null;
 
-        var json = JsonSerializer.Serialize(scene, SceneJsonOptionsAccessor.Options);
+        var json = JsonSerializer.Serialize(scene, SceneFile.JsonOptions);
         Assert.DoesNotContain("World\"", json, StringComparison.Ordinal);
         Assert.DoesNotContain("WorldObjects", json, StringComparison.Ordinal);
 
         var withUnknown = json.TrimEnd();
         withUnknown = withUnknown[..^1] + ",\"FutureMember\":true}";
         WriteContainer(fixture.Path, withUnknown);
-        var read = SceneFileStore.Default.Read(fixture.Path);
+        var read = SceneFileStore.Read(fixture.Path);
 
         Assert.True(read.Succeeded, read.Failure?.Detail);
         Assert.Null(read.Scene!.World);
@@ -134,24 +143,24 @@ public sealed class SceneFileStoreTests
     [Fact]
     public void Corrupt_and_future_scene_data_have_typed_rejections()
     {
-        using var fixture = new SceneFixture();
+        using var fixture = new StoreFixture("scene.xivs");
         WriteContainer(fixture.Path, "{ nope");
-        Assert.Equal(SceneStoreFailureKind.Json, SceneFileStore.Default.Read(fixture.Path).Failure!.Kind);
+        Assert.Equal(SceneStoreFailureKind.Json, SceneFileStore.Read(fixture.Path).Failure!.Kind);
 
-        var json = JsonSerializer.Serialize(ValidScene(), SceneJsonOptionsAccessor.Options);
+        var json = JsonSerializer.Serialize(ValidScene(), SceneFile.JsonOptions);
         json = json.Replace(
             $"\"FileVersion\": {SceneFile.CurrentVersion}",
             $"\"FileVersion\": {SceneFile.CurrentVersion + 1}",
             StringComparison.Ordinal);
         WriteContainer(fixture.Path, json);
-        var future = SceneFileStore.Default.Read(fixture.Path);
+        var future = SceneFileStore.Read(fixture.Path);
 
         Assert.False(future.Succeeded);
         Assert.Equal(SceneStoreFailureKind.FutureVersion, future.Failure!.Kind);
 
         // A bare JSON document is not a scene container.
-        File.WriteAllText(fixture.Path, JsonSerializer.Serialize(ValidScene(), SceneJsonOptionsAccessor.Options));
-        var bare = SceneFileStore.Default.Read(fixture.Path);
+        File.WriteAllText(fixture.Path, JsonSerializer.Serialize(ValidScene(), SceneFile.JsonOptions));
+        var bare = SceneFileStore.Read(fixture.Path);
         Assert.False(bare.Succeeded);
         Assert.Contains("container", bare.Failure!.Detail);
     }
@@ -159,39 +168,39 @@ public sealed class SceneFileStoreTests
     [Fact]
     public void Older_bom_prefixed_scenes_read_and_resave_at_the_current_version()
     {
-        using var fixture = new SceneFixture();
+        using var fixture = new StoreFixture("scene.xivs");
         var document = System.Text.Json.Nodes.JsonNode.Parse(
-            JsonSerializer.Serialize(ValidScene(), SceneJsonOptionsAccessor.Options))!;
+            JsonSerializer.Serialize(ValidScene(), SceneFile.JsonOptions))!;
         document["FileVersion"] = SceneFile.MinimumVersion;
         // A pre-#229 chain: carried opaquely, never validated or restored.
         document["Actors"]![0]!["Fabrik"] = System.Text.Json.Nodes.JsonNode.Parse(
             """[{"Slot":"Character","Endpoint":"j_te_r","Config":{"Solver":"NotASolver"}}]""");
         WriteContainer(fixture.Path, "\uFEFF" + document.ToJsonString());
 
-        var read = SceneFileStore.Default.Read(fixture.Path);
+        var read = SceneFileStore.Read(fixture.Path);
         Assert.True(read.Succeeded, read.Failure?.Detail);
         Assert.Equal(SceneFile.MinimumVersion, read.Scene!.FileVersion);
         Assert.NotNull(read.Scene.Actors[0].Fabrik);
 
-        Assert.True(SceneFileStore.Default.Write(read.Scene, fixture.Path).Succeeded);
-        Assert.Equal(SceneFile.CurrentVersion, SceneFileStore.Default.Read(fixture.Path).Scene!.FileVersion);
+        Assert.True(SceneFileStore.Write(read.Scene, fixture.Path).Succeeded);
+        Assert.Equal(SceneFile.CurrentVersion, SceneFileStore.Read(fixture.Path).Scene!.FileVersion);
     }
 
     [Fact]
     public void Bare_json_light_and_camera_entries_read_as_one_entity_entries()
     {
-        using var fixture = new SceneFixture();
+        using var fixture = new StoreFixture("scene.xivs");
         var lightPath = Path.Combine(fixture.Root, "old" + SceneFile.LightEntryExtension);
         var cameraPath = Path.Combine(fixture.Root, "old" + SceneFile.CameraEntryExtension);
         var light = ValidScene().Lights[0].Light!;
         light.CameraAnchor = new PlacementAnchorData { Position = new Vector3(1, 2, 3) };
-        File.WriteAllText(lightPath, JsonSerializer.Serialize(light, SceneJsonOptionsAccessor.Options));
+        File.WriteAllText(lightPath, JsonSerializer.Serialize(light, SceneFile.JsonOptions));
         File.WriteAllText(cameraPath, JsonSerializer.Serialize(
             new CameraFile { Name = "Saved view", Kind = CameraKind.Free },
-            SceneJsonOptionsAccessor.Options));
+            SceneFile.JsonOptions));
 
-        var lightRead = SceneFileStore.Default.Read(lightPath);
-        var cameraRead = SceneFileStore.Default.Read(cameraPath);
+        var lightRead = SceneFileStore.Read(lightPath);
+        var cameraRead = SceneFileStore.Read(cameraPath);
 
         Assert.True(lightRead.Succeeded, lightRead.Failure?.Detail);
         Assert.Equal("Key light", Assert.Single(lightRead.Scene!.Lights).Light!.Name);
@@ -203,30 +212,51 @@ public sealed class SceneFileStoreTests
     }
 
     [Fact]
-    public void A_scene_write_failure_preserves_an_existing_destination()
+    public void Saving_preserves_the_original_on_creation_or_package_failure_then_retries()
     {
-        using var fixture = new SceneFixture();
-        File.WriteAllText(fixture.Path, "old scene");
-        var store = new SceneFileStore(new FailingSceneFileSystem());
+        using var fixture = new StoreFixture("scene.xivs");
+        File.WriteAllText(fixture.Path, "original");
+        var scene = ValidScene();
+        // An existing file cannot be used as the folder for the temporary scene.
+        var blocked = SceneFileStore.Write(scene, Path.Combine(fixture.Path, "scene.xivs"));
+        Assert.Equal(SceneStoreFailureKind.TemporaryCreate, blocked.Failure!.Kind);
+        Assert.Equal("original", File.ReadAllText(fixture.Path));
 
-        var result = store.Write(ValidScene(), fixture.Path);
+        string source = Path.Combine(fixture.Root, "appearance.mcdf");
+        File.WriteAllText(source, "abc");
+        string digest = FileDigest.TryHashFile(source)!;
+        scene.Actors[0].Mcdf = new SceneActorMcdf
+        {
+            PackageSourcePath = source, PackageBytes = 3, ContentHash = digest,
+            PackageEntry = SceneFileStore.AppearanceEntry(digest),
+        };
 
-        Assert.False(result.Succeeded);
-        Assert.Equal(SceneStoreFailureKind.TemporaryCreate, result.Failure!.Kind);
-        Assert.Equal("old scene", File.ReadAllText(fixture.Path));
+        foreach (var changed in new[] { "ab", "xyz", "abcd" })
+        {
+            File.WriteAllText(source, changed);
+            var result = SceneFileStore.Write(scene, fixture.Path);
+            Assert.False(result.Succeeded, changed);
+            Assert.Equal("original", File.ReadAllText(fixture.Path));
+        }
+
+        File.WriteAllText(source, "abc");
+        var saved = SceneFileStore.Write(scene, fixture.Path);
+        Assert.True(saved.Succeeded, saved.Failure?.Detail);
+        using var embedded = SceneFileStore.OpenAppearance(fixture.Path, SceneFileStore.AppearanceEntry(digest)).Stream;
+        Assert.Equal(digest, FileDigest.Sha256Hex(embedded!));
     }
 
     [Fact]
     public void Validation_rejects_broken_identity_relationships_without_touching_disk()
     {
-        using var fixture = new SceneFixture();
+        using var fixture = new StoreFixture("scene.xivs");
         File.WriteAllText(fixture.Path, "old scene");
         var scene = ValidScene();
         scene.SceneId = Guid.Empty;
         scene.Lights[0].Attachment!.ActorKey = Guid.NewGuid();
 
         var validation = SceneFileValidation.Validate(scene);
-        var write = SceneFileStore.Default.Write(scene, fixture.Path);
+        var write = SceneFileStore.Write(scene, fixture.Path);
 
         Assert.False(validation.Succeeded);
         Assert.Equal(SceneFileValidationFailureKind.Identity,
@@ -240,7 +270,7 @@ public sealed class SceneFileStoreTests
     {
         // The game has no light or prop cap; a 53-light capture used to be
         // refused whole by an arbitrary 50.
-        using var fixture = new SceneFixture();
+        using var fixture = new StoreFixture("scene.xivs");
         var scene = ValidScene();
         var light = scene.Lights[0].Light!;
         for (int i = 1; i < 53; i++)
@@ -261,8 +291,8 @@ public sealed class SceneFileStoreTests
                 Transform = prop.Transform,
             });
 
-        var write = SceneFileStore.Default.Write(scene, fixture.Path);
-        var read = SceneFileStore.Default.Read(fixture.Path);
+        var write = SceneFileStore.Write(scene, fixture.Path);
+        var read = SceneFileStore.Read(fixture.Path);
 
         Assert.True(write.Succeeded, write.Failure?.Detail);
         Assert.True(read.Succeeded, read.Failure?.Detail);
@@ -276,7 +306,7 @@ public sealed class SceneFileStoreTests
     public void An_oversized_scene_document_is_still_refused()
     {
         // The size cap, not entity counts, is what bounds a hostile file.
-        using var fixture = new SceneFixture();
+        using var fixture = new StoreFixture("scene.xivs");
         Directory.CreateDirectory(fixture.Root);
         using (var file = File.Create(fixture.Path))
         using (var archive = new System.IO.Compression.ZipArchive(
@@ -284,7 +314,7 @@ public sealed class SceneFileStoreTests
         using (var entry = archive.CreateEntry(SceneFileStore.DocumentEntry).Open())
             entry.Write(new byte[SceneFileLimits.MaxDocumentBytes + 1]);
 
-        var read = SceneFileStore.Default.Read(fixture.Path);
+        var read = SceneFileStore.Read(fixture.Path);
 
         Assert.False(read.Succeeded);
         Assert.Equal(SceneStoreFailureKind.SizeLimit, read.Failure!.Kind);
@@ -297,6 +327,13 @@ public sealed class SceneFileStoreTests
     {
         var scene = ValidScene();
         scene.Description = new string('d', 400);
+        scene.Actors.Add(null!);
+        scene.Props.Add(new SceneProp { Key = Guid.NewGuid(), Name = "Object", Transform = null! });
+        scene.Parents = [new SceneParentLink
+        {
+            Child = new() { Kind = SceneStructureKind.Prop, Key = scene.Props[0].Key },
+            Target = new() { Kind = SceneStructureKind.Actor, Key = scene.Actors[0].Key },
+        }];
         scene.Lights.Add(new SceneLight
         {
             Key = Guid.NewGuid(),
@@ -305,7 +342,7 @@ public sealed class SceneFileStoreTests
         scene.WorldObjects = [new SceneWorldObject { Key = Guid.NewGuid(), Path = "bg/fast.avfx", VfxSpeed = float.PositiveInfinity }];
         scene.Actors[0].Mcdf = new SceneActorMcdf
         {
-            FileName = "lead.mcdf",
+            FileName = "Actor 1.mcdf",
             ContentHash = new string('A', 64),
             PackageEntry = SceneFileStore.DocumentEntry,
         };
@@ -315,9 +352,12 @@ public sealed class SceneFileStoreTests
 
         Assert.True(load.Succeeded);
         Assert.Equal(
-            new[] { SceneOutcomeKind.CharacterFile, SceneOutcomeKind.WorldObject, SceneOutcomeKind.Light },
+            new[] { SceneOutcomeKind.Actor, SceneOutcomeKind.CharacterFile, SceneOutcomeKind.Object,
+                SceneOutcomeKind.WorldObject, SceneOutcomeKind.Light },
             refusals.Select(refusal => refusal.Kind).ToArray());
-        Assert.Equal("Lead", refusals[0].Name);
+        Assert.Equal("Actor 1", refusals[1].Name);
+        Assert.Single(scene.Props);
+        Assert.Single(scene.Parents);
         Assert.Single(scene.Actors);
         Assert.Null(scene.Actors[0].Mcdf);
         Assert.Single(scene.Lights);
@@ -344,7 +384,7 @@ public sealed class SceneFileStoreTests
                 new SceneActor
                 {
                     Key = actorKey,
-                    Name = "Lead",
+                    Name = "Actor 1",
                     HasCompanionSlot = true,
                     CompanionKind = CompanionKind.Companion,
                     CompanionId = 12,
@@ -406,7 +446,7 @@ public sealed class SceneFileStoreTests
                     IsDefault = true,
                     Camera = new CameraFile { Name = "GPose Camera", Kind = CameraKind.Game, Zoom = 2.5f },
                     TargetActorKey = actorKey,
-                    TargetActorName = "Lead",
+                    TargetActorName = "Actor 1",
                     TargetOffset = new Vector3(0, 0.5f, 0),
                     IsTargetLocked = true,
                 },
@@ -424,42 +464,4 @@ public sealed class SceneFileStoreTests
             },
         };
     }
-}
-
-internal static class SceneJsonOptionsAccessor
-{
-    public static System.Text.Json.JsonSerializerOptions Options => SceneFile.JsonOptions;
-}
-
-internal sealed class SceneFixture : IDisposable
-{
-    public string Root { get; } = System.IO.Path.Combine(
-        System.IO.Path.GetTempPath(), "poser-scene-store-tests", Guid.NewGuid().ToString("N"));
-    public string Path => System.IO.Path.Combine(Root, "scene" + SceneFile.Extension);
-
-    public SceneFixture() => Directory.CreateDirectory(Root);
-
-    public void Dispose()
-    {
-        try
-        {
-            if (Directory.Exists(Root))
-                Directory.Delete(Root, recursive: true);
-        }
-        catch
-        {
-        }
-    }
-}
-
-internal sealed class FailingSceneFileSystem : IAtomicFileSystem
-{
-    public Stream OpenRead(string path) => File.OpenRead(path);
-    public Stream CreateNew(string path) => throw new IOException("injected scene write failure");
-    public void CreateDirectory(string path) => Directory.CreateDirectory(path);
-    public void FlushToDisk(Stream stream) => ((FileStream)stream).Flush(flushToDisk: true);
-    public bool Exists(string path) => File.Exists(path);
-    public void Replace(string source, string destination, string backup) => File.Replace(source, destination, backup);
-    public void Move(string source, string destination) => File.Move(source, destination);
-    public void Delete(string path) => File.Delete(path);
 }

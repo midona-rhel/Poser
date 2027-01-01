@@ -13,16 +13,16 @@ namespace Poser.UI.Widgets;
 public static class TreeRowWidgets
 {
     /// <summary>The indent one level costs.</summary>
-    private const float TreeIndent = 20f;
+    private const float TreeIndent = 26f;
 
     /// <summary>Depth one's trunk position.</summary>
-    private const float TreeRootTrunk = 24f;
+    private const float TreeRootTrunk = TreeRootSlot + TreeIconSide * 0.5f;
 
     /// <summary>A nested label's distance from its own trunk.</summary>
-    private const float TreeLabelOffset = 14f;
+    private const float TreeLabelOffset = TreeIndent - TreeIconSide * 0.5f;
 
     /// <summary>The root row's disclosure slot, left of the icon.</summary>
-    private const float TreeRootSlot = 16f;
+    private const float TreeRootSlot = 24f;
 
     /// <summary>Label inset for rows without a disclosure or icon.</summary>
     private const float TreeBareLabelPad = 6f;
@@ -32,12 +32,9 @@ public static class TreeRowWidgets
 
     private const float TreeChevronCenter = 8f;
 
-    /// <summary>The pill clears the branch arm by this much, so connector ink
-    /// never runs under a selection.</summary>
-    private const float TreePillClearance = 10f;
 
     /// <summary>A root pill's horizontal inset.</summary>
-    private const float TreeRootPillInset = 1f;
+    private const float TreeRootPillInset = -4f;
 
     private const float TreeIconSide = 16f;
 
@@ -52,6 +49,35 @@ public static class TreeRowWidgets
 
     /// <summary>Extends free trunk ends to the neighboring row.</summary>
     private const float TreeGuideDrop = 2f;
+
+    internal static void DrawChoiceHighlight(Vector2 min, Vector2 max, bool selected, bool hovered)
+    {
+        if (selected || hovered)
+            DrawNavigationHighlight(min, max,
+                selected ? ActiveTheme.Chrome.SegmentSelected : ActiveTheme.Chrome.WeakOverlay, selected);
+    }
+
+    internal static void DrawNavigationHighlight(Vector2 min, Vector2 max, Vector4 fill,
+        bool selected, float opacity = 1f, Vector4? border = null)
+    {
+        float scale = ImGuiHelpers.GlobalScale;
+        var dl = ImGui.GetWindowDrawList();
+        BoxRenderer.Draw(dl, min, max - new Vector2(0, scale), new BoxStyle
+        {
+            BackgroundColor = fill,
+            BorderRadius = TreePillRadius,
+            BorderWidth = border is null ? 0f : 1f,
+            BorderTopColor = border,
+            BorderRightColor = border,
+            BorderBottomColor = border,
+            BorderLeftColor = border,
+        });
+        if (selected)
+            dl.AddRectFilled(min + new Vector2(0, scale),
+                new Vector2(min.X + SidebarStyle.SelectionStripe * scale, max.Y - 2f * scale),
+                ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(ActiveTheme.Accent.Fade(opacity))),
+                SidebarStyle.SelectionStripe * scale * 0.5f, ImDrawFlags.RoundCornersAll);
+    }
 
     private const float TreePillRadius = 5f;
 
@@ -159,27 +185,16 @@ public static class TreeRowWidgets
         float pillOpacity = highlight[0].Scalar;
         if (fill.W > 0f && pillOpacity > 0f)
         {
-            // Nested pills clear their connector and stop at the content edge.
-            float inset = (depth == 0
-                ? TreeRootPillInset
-                : TreeTrunkX(depth) + TreePillClearance) * scale;
+            // Root and child selections leave the same space before the disclosure arrow.
+            float inset = (depth == 0 ? TreeRootPillInset
+                : TreeTrunkX(depth) - TreeChevronCenter - theme.Spacing.Two + TreeRootPillInset) * scale;
             var border = props.DropTarget
                 ? theme.Chrome.AccentFillBorder.Fade(pillOpacity)
                 : (Vector4?)null;
-            BoxRenderer.Draw(
-                dl,
+            DrawNavigationHighlight(
                 new Vector2(hit.ScreenMin.X + inset, hit.ScreenMin.Y),
-                new Vector2(contentRight, hit.ScreenMax.Y - scale),
-                new BoxStyle
-                {
-                    BackgroundColor = fill.Fade(pillOpacity),
-                    BorderRadius = TreePillRadius,
-                    BorderWidth = border is null ? 0f : 1f,
-                    BorderTopColor = border,
-                    BorderRightColor = border,
-                    BorderBottomColor = border,
-                    BorderLeftColor = border,
-                });
+                new Vector2(contentRight, hit.ScreenMax.Y), fill.Fade(pillOpacity),
+                props.ShowSelectionStripe && props.Selected, pillOpacity, border);
         }
 
 
@@ -192,7 +207,7 @@ public static class TreeRowWidgets
         if (discloses)
         {
             float chevronLeft = depth == 0
-                ? 0f
+                ? theme.Spacing.Two
                 : TreeTrunkX(depth) - TreeChevronCenter;
             var chevronMin = new Vector2(
                 hit.ScreenMin.X + chevronLeft * scale, hit.ScreenMin.Y);
@@ -234,10 +249,8 @@ public static class TreeRowWidgets
         if (!props.HideIcon && hasMark)
         {
             float side = TreeIconSide * scale;
-            // Nested marks center on their children's trunk.
-            if (depth > 0)
-                x = hit.ScreenMin.X
-                    + (TreeTrunkX(depth + 1) - TreeIconSide * 0.5f) * scale;
+            // Every child guide runs through the centre of its parent's icon.
+            x = hit.ScreenMin.X + (TreeTrunkX(depth + 1) - TreeIconSide * 0.5f) * scale;
             var markMin = theme.Optical.Snap(new Vector2(
                 x, hit.ScreenMin.Y + (height - side) * 0.5f));
             var markMax = markMin + new Vector2(side);

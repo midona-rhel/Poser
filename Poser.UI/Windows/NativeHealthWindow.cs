@@ -58,11 +58,10 @@ public sealed class NativeHealthWindow : Window
     {
         Size = new Vector2(DesignWidth, DesignHeight);
         SizeCondition = ImGuiCond.Always;
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
+        Widgets.FloatingSurface.PushPanelStyle();
     }
 
-    public override void PostDraw() => ImGui.PopStyleVar(2);
+    public override void PostDraw() => Widgets.FloatingSurface.PopPanelStyle();
 
     public override void Draw()
     {
@@ -127,7 +126,7 @@ public sealed class NativeHealthWindow : Window
             ? $"{Count(NativeHealthState.Ok)} ok   {Count(NativeHealthState.Missing)} missing   "
                 + $"{Count(NativeHealthState.Moved)} moved   {Count(NativeHealthState.Off)} off   "
                 + $"{Count(NativeHealthState.Unchecked)} not checkable"
-            : "Checking…";
+            : _report.Error == null ? "Checking…" : "Check failed. See the log for details.";
     }
 
     private void DrawBody(WindowFrameRect body)
@@ -153,7 +152,7 @@ public sealed class NativeHealthWindow : Window
 
         var noteStyle = new TextStyle { Size = theme.Typography.CaptionSize, Color = theme.TextMuted };
         float noteY = left.Y + TotalsHeight * s;
-        string checkedAt = _report is { Complete: true } report ? report.CheckedAt.ToString("HH:mm:ss") : "…";
+        string checkedAt = _report is { } report && report.CheckedAt != default ? report.CheckedAt.ToString("HH:mm:ss") : "…";
         TextAt(new Vector2(left.X, noteY),
             $"Checked at {checkedAt}. Hooks are live: off means made but not running (its feature is idle).",
             noteStyle);
@@ -237,7 +236,7 @@ public sealed class NativeHealthWindow : Window
         }
 
         if (_rows.Length == 0)
-            TextAt(new Vector2(x, y + theme.Spacing.Two * s), "Checking…",
+            TextAt(new Vector2(x, y + theme.Spacing.Two * s), _totals,
                 new TextStyle { Size = theme.Typography.LabelSize, Color = theme.FormHint });
 
         ImGui.SetCursorScreenPos(new Vector2(origin.X, y));

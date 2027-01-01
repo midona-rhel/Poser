@@ -7,11 +7,6 @@ namespace Poser.Application.Scene;
 /// time.</summary>
 public interface ISceneWorkflow
 {
-    /// <summary>The total size of the MCDFs applied to the actors in the scene
-    /// now, which a save with appearance files packs as they are. Actors whose
-    /// look would be exported are not counted.</summary>
-    long EstimatedAppearanceBytes { get; }
-
     /// <summary>The running or last save or load: its step, and once it has
     /// ended, its result.</summary>
     SceneProgress? Progress { get; }

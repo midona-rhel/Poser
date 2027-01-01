@@ -5,6 +5,20 @@ using Poser.Domain.Scene;
 
 namespace Poser.Application.Gaze;
 
+public static class GazePoints
+{
+    public static GazeTargetType Target(this GazePart part) => part switch
+    {
+        GazePart.Eyes => GazeTargetType.Eyes,
+        GazePart.Head => GazeTargetType.Head,
+        GazePart.Body => GazeTargetType.Body,
+        _ => GazeTargetType.None,
+    };
+
+    public static bool Includes(this GazeTargetType parts, GazePart part) =>
+        part == GazePart.Anchor || (parts & part.Target()) != 0;
+}
+
 public readonly record struct GazeSettings(
     GazeTargetMode Mode, GazeTargetType TargetType,
     Vector3 Position, Vector3 EyesPosition, Vector3 HeadPosition, Vector3 BodyPosition,

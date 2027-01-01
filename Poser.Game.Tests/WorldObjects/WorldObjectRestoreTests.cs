@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
-using System.Reflection;
+using NSubstitute;
+using Poser.Application.Scene;
+using Poser.Application.Selection;
 using Dalamud.Plugin.Services;
 using Poser.Application.Transforms;
 using Poser.Domain.Identity;
@@ -12,7 +14,6 @@ using Poser.Application.Presentation;
 using Poser.Game.Presentation;
 using Poser.Game.Scene;
 using Poser.Game.WorldObjects;
-
 using Poser.Domain.Scene;
 using Poser.Application.Events;
 using Poser.Game.Core;
@@ -30,30 +31,18 @@ public sealed class WorldObjectRestoreTests
     [Fact]
     public void Edits_replay_after_acquisition_and_release_restore_new_wrappers()
     {
-        var world = new World();
-        var history = new EditHistory();
-        var ids = new Dictionary<AdoptedWorldObject, TransformTargetId>();
-        TransformTargetId? Target(object instance)
-        {
-            var handle = (AdoptedWorldObject)instance;
-            if (!handle.IsValid) return null;
-            if (!ids.TryGetValue(handle, out var id))
-                ids[handle] = id = TransformTargetId.ForWorldObject(WorldObjectId.New());
-            return id;
-        }
-        // Uses the real world-object service, undo steps and value journal. The
-        // scene refreshes during the release and the take-over themselves.
-        var lifecycle = new SceneLifecycleHistory(history, null!, null!, null!, null!, null!,
-            new WorldObjectReleaseRestore(world.Service), worldObjectTarget: Target);
+        var world = new HistoryWorld();
+        var history = world.History;
+        var lifecycle = world.Lifecycle;
         var objectId = WorldObjectId.New();
         AdoptedWorldObject? bound = null;
         var values = new EntityValues<WorldObjectId>(new ValueJournal(history), new HandleValuePort<WorldObjectId, IWorldObject>(
             exact => exact == objectId ? bound : null, SelectionId.ForWorldObject, o => o.IsValid, lifecycle,
             SceneObjectAccessors.WorldObjects(), "Gone"), "Gone");
-        world.Events.Subscribe<WorldObjectListChangedEvent>(_ =>
-            history.Reconcile(id => ids.Any(pair => pair.Value == id && pair.Key.IsValid)));
+        world.Events.Subscribe<SceneBindingsChangedEvent>(_ =>
+            history.Reconcile(id => world.Ids.Any(pair => pair.Value == id && pair.Key.IsValid)));
         var original = (AdoptedWorldObject)lifecycle.AdoptWorldObject(world.Objects.Add("bg/tree.mdl", Placed))!;
-        var target = Target(original)!.Value;
+        var target = world.Target(original)!.Value;
         original.Transform = Moved;
         TransformTargetState State(Transform value) =>
             new(target, new PoseTransform(value.Position, value.Rotation, value.Scale), new BonePose(), true);
@@ -61,61 +50,35 @@ public sealed class WorldObjectRestoreTests
         bound = original;
         Assert.True(values.Set(objectId, WorldObjectProperties.Visible, false).Success);
 
-        void Step(bool undo)
-        {
-            var entry = (undo ? history.PeekUndo() : history.PeekRedo())!;
-            Assert.NotNull(entry);
-            switch (entry)
-            {
-                case SceneLifecyclePatch patch:
-                    Assert.True(undo ? patch.Undo() : patch.Redo());
-                    break;
-                case JournalStep patch:
-                    Assert.True(undo ? patch.Undo() : patch.Redo());
-                    break;
-                case TransformPatch patch:
-                    foreach (var state in undo ? patch.Before : patch.After)
-                    {
-                        var current = Assert.Single(ids, pair => pair.Value == state.Target && pair.Key.IsValid).Key;
-                        current.Transform = Transform.FromPose(state.Transform);
-                    }
-                    break;
-                default:
-                    throw new InvalidOperationException("Unexpected history entry.");
-            }
-            if (undo) history.CommitUndo(entry);
-            else history.CommitRedo(entry);
-        }
-
         for (int cycle = 0; cycle < 2; cycle++)
         {
-            Step(true);
+            Assert.True(world.Journal.Undo().Success);
             Assert.True(Assert.Single(world.Service.Adopted).Visible);
-            Step(true);
+            Assert.True(world.Journal.Undo().Success);
             Assert.Equal(Placed, Assert.Single(world.Service.Adopted).Transform);
-            Step(true);
+            Assert.True(world.Journal.Undo().Success);
             Assert.Empty(world.Service.Adopted);
-            Step(false);
+            Assert.True(world.Journal.Redo().Success);
             Assert.NotSame(original, Assert.Single(world.Service.Adopted));
-            Step(false);
+            Assert.True(world.Journal.Redo().Success);
             Assert.Equal(Moved, Assert.Single(world.Service.Adopted).Transform);
-            Step(false);
+            Assert.True(world.Journal.Redo().Success);
             Assert.False(Assert.Single(world.Service.Adopted).Visible);
         }
 
         Assert.True(lifecycle.ReleaseWorldObject(Assert.Single(world.Service.Adopted)));
-        Step(true);
+        Assert.True(world.Journal.Undo().Success);
         Assert.Equal(Moved, Assert.Single(world.Service.Adopted).Transform);
         Assert.False(Assert.Single(world.Service.Adopted).Visible);
-        Step(true);
+        Assert.True(world.Journal.Undo().Success);
         Assert.True(Assert.Single(world.Service.Adopted).Visible);
-        Step(true);
+        Assert.True(world.Journal.Undo().Success);
         Assert.Equal(Placed, Assert.Single(world.Service.Adopted).Transform);
-        Step(false);
-        Step(false);
-        Step(false);
+        Assert.True(world.Journal.Redo().Success);
+        Assert.True(world.Journal.Redo().Success);
+        Assert.True(world.Journal.Redo().Success);
         Assert.Empty(world.Service.Adopted);
-        Step(true);
+        Assert.True(world.Journal.Undo().Success);
         Assert.Equal(Moved, Assert.Single(world.Service.Adopted).Transform);
         Assert.False(Assert.Single(world.Service.Adopted).Visible);
     }
@@ -124,7 +87,6 @@ public sealed class WorldObjectRestoreTests
     public void Furniture_lifecycle_restores_stain_tint_lights_placement_and_opacity()
     {
         var world = new World();
-        var lifecycle = new WorldObjectReleaseRestore(world.Service);
         var furniture = world.Service.Spawn(FurnitureCatalog.PathFor(1, true), Placed, true, out _)!;
         Assert.True(furniture.IsFurniture);
         furniture.Transform = Moved;
@@ -136,13 +98,13 @@ public sealed class WorldObjectRestoreTests
         FurnitureLightState[] lights = [new("/0", false), new("/1/0", true)];
         furniture.FurnitureLights = lights;
         Assert.Equal(.4f, world.Objects.OpacityOf(furniture.Address));
-        var state = lifecycle.Read(furniture);
+        var state = WorldObjectState.Read(furniture);
         for (int i = 0; i < 2; i++)
         {
-            lifecycle.Release(furniture);
-            furniture = (AdoptedWorldObject)lifecycle.Spawn(state.Path, state.Placement, state.Visible)!;
-            lifecycle.Apply(furniture, state);
-            var read = lifecycle.Read(furniture);
+            Assert.True(world.Service.Release(furniture));
+            furniture = world.Service.Spawn(state.Path, state.Placement, state.Visible, out _)!;
+            state.Apply(furniture);
+            var read = WorldObjectState.Read(furniture);
             Assert.Equal(lights, read.FurnitureLights);
             Assert.Equal(state with { Address = furniture.Address, FurnitureLights = read.FurnitureLights }, read);
             Assert.Equal((byte)42, world.Objects.LastFurnitureStain);
@@ -182,18 +144,30 @@ public sealed class WorldObjectRestoreTests
         var elsewhere = world.Objects.Add("bg/tree.mdl", Moved);
         for (int load = 0; load < 2; load++)
         {
-            var restored = world.Service.RestoreBorrowed("bg/tree.mdl", Placed.Position, Moved, false, out var detail);
+            var restored = world.Service.BorrowForLoad("bg/tree.mdl", Placed.Position, out bool reused, out var detail);
+            Assert.Equal(load == 0, reused);
             Assert.Null(detail);
             Assert.Equal(address, restored!.Address);
             Assert.False(restored.Spawned);
+            restored.Transform = Moved;
+            restored.Visible = false;
             Assert.False(world.Objects.VisibleOf(address));
             Assert.True(world.Objects.VisibleOf(elsewhere));
-            Assert.Same(restored, world.Service.RestoreBorrowed("bg/tree.mdl", Placed.Position, Moved, false, out _));
+            Assert.Same(restored, world.Service.BorrowForLoad("bg/tree.mdl", Placed.Position, out reused, out _));
+            Assert.True(reused);
+            var neighbour = Placed;
+            neighbour.Position += Vector3.UnitX;
+            var near = world.Objects.Add("bg/tree.mdl", neighbour);
+            var other = world.Service.BorrowForLoad("bg/tree.mdl", neighbour.Position, out reused, out _);
+            Assert.False(reused);
+            Assert.Equal(near, other!.Address);
+            Assert.True(world.Service.Release(other));
+            world.Objects.Kill(near);
             Assert.True(world.Service.Release(restored));
             Assert.Equal(Placed, world.Objects.PlacementOf(address));
             Assert.True(world.Objects.VisibleOf(address));
         }
-        Assert.Null(world.Service.RestoreBorrowed("bg/missing.mdl", Placed.Position, Moved, false, out var missing));
+        Assert.Null(world.Service.BorrowForLoad("bg/missing.mdl", Placed.Position, out _, out var missing));
         Assert.NotNull(missing);
         Assert.Empty(world.Service.Adopted);
     }
@@ -210,6 +184,8 @@ public sealed class WorldObjectRestoreTests
         adopted.Transform = Moved;
         adopted.Visible = false;
         adopted.Opacity = .276f;
+        adopted.Tint = Vector3.UnitX;
+        Assert.Equal(Vector3.UnitX, world.Objects.LastBgTint);
 
         if (gposeExit) world.Events.Publish(new GPoseStateChangedEvent(false));
         else Assert.True(world.Service.Release(adopted));
@@ -218,6 +194,7 @@ public sealed class WorldObjectRestoreTests
         Assert.True(world.Objects.VisibleOf(address));
         Assert.True(world.Objects.TryReadOpacity(address, out var opacity));
         Assert.Equal(.65f, opacity);
+        Assert.Null(world.Objects.LastBgTint);
         Assert.True(world.Objects.IsAlive(address));
         Assert.False(adopted.IsValid);
         Assert.False(world.Service.Release(adopted));
@@ -253,6 +230,10 @@ public sealed class WorldObjectRestoreTests
         var address = world.Objects.Add("vfx/fire.avfx", Placed, isVfx: true);
         var adopted = world.Service.Adopt(address)!;
         world.Objects.Replace(address, "vfx/new-fire.avfx", Moved, isVfx: true);
+        world.Objects.GraphComplete = false;
+        Assert.False(world.Service.Release(adopted));
+        Assert.Same(adopted, Assert.Single(world.Service.Adopted));
+        world.Objects.GraphComplete = true;
 
         adopted.Transform = Placed;
         Assert.Equal(Moved, world.Objects.PlacementOf(address));
@@ -296,82 +277,52 @@ public sealed class WorldObjectRestoreTests
         Assert.Equal(new[] { fresh }, world.Objects.LiveAddresses);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async System.Threading.Tasks.Task Invalidated_respawn_keeps_original_and_cleans_pending_body(bool cancelToken)
-    {
-        var world = new World();
-        var spawned = world.Service.Spawn("bg/old.mdl", Placed, true, out _)!;
-        var original = spawned.Address;
-        using var cancellation = new System.Threading.CancellationTokenSource();
-        bool current = true;
-        world.Objects.BgReady = false;
-        var operation = spawned.Respawn("bg/new.mdl", () => current, cancellation.Token);
-        var fresh = world.Objects.LastSpawned;
-        Assert.False(operation.IsCompleted);
-        if (cancelToken) cancellation.Cancel(); else current = false;
-        world.Objects.BgReady = true;
-        world.Service.PumpRespawns(DateTime.UtcNow);
-        Assert.False((await operation).Success);
-        Assert.Equal(original, spawned.Address);
-        Assert.Equal("bg/old.mdl", spawned.Path);
-        Assert.DoesNotContain(original, world.Objects.Destroyed);
-        Assert.Contains(fresh, world.Objects.Destroyed);
-        Assert.Equal(new[] { original }, world.Objects.LiveAddresses);
-        Assert.True((await spawned.Respawn("bg/next.mdl")).Success);
-    }
-
     [Fact]
-    public async System.Threading.Tasks.Task Respawn_rechecks_validity_at_commit_boundary()
+    public async Task Interrupted_respawn_keeps_the_original_and_only_discards_its_own_replacement()
     {
-        var world = new World();
-        var spawned = world.Service.Spawn("bg/old.mdl", Placed, true, out _)!;
-        var original = spawned.Address;
-        int checks = 0;
-        // Admission and the first Advance guard pass; the last reversible
-        // point refuses the replacement.
-        var result = await spawned.Respawn("bg/new.mdl", () => ++checks < 3);
-        Assert.False(result.Success);
-        Assert.Equal(3, checks);
-        Assert.Equal(original, spawned.Address);
-        Assert.DoesNotContain(original, world.Objects.Destroyed);
-        Assert.Equal(new[] { original }, world.Objects.LiveAddresses);
-    }
-
-    [Fact]
-    public async System.Threading.Tasks.Task Respawn_loading_timeout_rolls_back_and_retains_failed_cleanup()
-    {
-        var world = new World();
-        var spawned = world.Service.Spawn("bg/old.mdl", Placed, true, out _)!;
-        var original = spawned.Address;
-        world.Objects.BgReady = false;
-        var operation = spawned.Respawn("bg/new.mdl");
-        world.Objects.FailFreshDestroy = true;
-        world.Service.PumpRespawns(DateTime.UtcNow.AddSeconds(16));
-        Assert.False((await operation).Success);
-        Assert.Equal(original, spawned.Address);
-        world.Objects.FailFreshDestroy = false;
-        world.Service.ReleaseAll();
-        Assert.Empty(world.Objects.LiveAddresses);
-    }
-
-    [Fact]
-    public async System.Threading.Tasks.Task Respawn_pending_address_reuse_does_not_touch_replacement()
-    {
-        var world = new World();
-        var spawned = world.Service.Spawn("bg/old.mdl", Placed, true, out _)!;
-        var original = spawned.Address;
-        world.Objects.BgReady = false;
-        var operation = spawned.Respawn("bg/new.mdl");
-        var fresh = world.Objects.LastSpawned;
-        world.Objects.Replace(fresh, "bg/unrelated.mdl", Moved);
-        world.Objects.BgReady = true;
-        world.Service.PumpRespawns(DateTime.UtcNow);
-        Assert.False((await operation).Success);
-        Assert.Equal(original, spawned.Address);
-        Assert.Equal(Moved, world.Objects.PlacementOf(fresh));
-        Assert.DoesNotContain(fresh, world.Objects.Destroyed);
+        foreach (var reason in new[] { "cancel", "stale", "before commit", "timeout", "replaced" })
+        {
+            var world = new World();
+            var spawned = world.Service.Spawn("bg/old.mdl", Placed, true, out _)!;
+            var original = spawned.Address;
+            using var cancellation = new CancellationTokenSource();
+            bool current = true;
+            world.Objects.BgReady = false;
+            var operation = spawned.Respawn("bg/new.mdl", () => current, cancellation.Token);
+            var fresh = world.Objects.LastSpawned;
+            Assert.False(operation.IsCompleted);
+            switch (reason)
+            {
+                case "cancel": cancellation.Cancel(); break;
+                case "stale": current = false; break;
+                case "before commit": world.Objects.OnPlacement = () => current = false; break;
+                case "timeout": world.Objects.FailFreshDestroy = true; break;
+                case "replaced": world.Objects.Replace(fresh, "bg/unrelated.mdl", Moved); break;
+            }
+            world.Objects.BgReady = true;
+            world.Service.PumpRespawns(DateTime.UtcNow.AddSeconds(reason == "timeout" ? 16 : 0));
+            Assert.False((await operation).Success);
+            Assert.Equal(original, spawned.Address);
+            Assert.Equal("bg/old.mdl", spawned.Path);
+            Assert.DoesNotContain(original, world.Objects.Destroyed);
+            if (reason == "replaced")
+            {
+                Assert.Equal(Moved, world.Objects.PlacementOf(fresh));
+                Assert.DoesNotContain(fresh, world.Objects.Destroyed);
+            }
+            else if (reason == "timeout")
+            {
+                world.Objects.FailFreshDestroy = false;
+                world.Service.ReleaseAll();
+                Assert.Empty(world.Objects.LiveAddresses);
+            }
+            else
+            {
+                Assert.Contains(fresh, world.Objects.Destroyed);
+                Assert.Equal(new[] { original }, world.Objects.LiveAddresses);
+                Assert.True((await spawned.Respawn("bg/next.mdl")).Success);
+            }
+        }
     }
 
     [Fact]
@@ -410,17 +361,104 @@ public sealed class WorldObjectRestoreTests
         world.Service.Dispose();
     }
 
-    private sealed class World
+    [Fact]
+    public void Undoing_acquisition_restores_map_placement_and_redo_restores_the_authored_object()
+    {
+        var world = new HistoryWorld();
+        var address = world.Objects.Add("bg/tree.mdl", Placed);
+        var claim = (AdoptedWorldObject)world.Lifecycle.AdoptWorldObject(address)!;
+        claim.Transform = Moved;
+        claim.Visible = false;
+
+        Assert.True(world.Lifecycle.ReleaseWorldObject(claim));
+        Assert.Empty(world.Service.Adopted);
+        Assert.Equal(Placed, world.Objects.PlacementOf(address));
+        var release = world.History.PeekUndo();
+        world.Objects.OpacityReadable = false;
+        Assert.False(world.Journal.Undo().Success);
+        Assert.Same(release, world.History.PeekUndo());
+        world.Objects.OpacityReadable = true;
+        Assert.True(world.Journal.Undo().Success);
+        var restored = Assert.Single(world.Service.Adopted);
+        Assert.Equal(Moved, restored.Transform);
+        Assert.False(restored.Visible);
+        Assert.True(world.Journal.Undo().Success);
+        Assert.Empty(world.Service.Adopted);
+        Assert.Equal(Placed, world.Objects.PlacementOf(address));
+        Assert.True(world.Journal.Redo().Success);
+        Assert.Equal(Moved, Assert.Single(world.Service.Adopted).Transform);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Missing_or_replaced_scenery_drops_its_history_and_keeps_unrelated_undo(bool reused)
+    {
+        var world = new HistoryWorld();
+        var earlier = new JournalStep("Earlier edit", () => true, () => true);
+        world.History.Append(earlier);
+        var address = world.Objects.Add("bg/tree.mdl", Placed);
+        var claim = world.Lifecycle.AdoptWorldObject(address)!;
+        var state = new TransformTargetState(world.Target(claim)!.Value, PoseTransform.Identity, new BonePose(), false);
+        world.History.Append(new TransformPatch("Move object", [state], [state]));
+        Assert.True(world.Lifecycle.ReleaseWorldObject(claim));
+        if (reused) world.Objects.Replace(address, "bg/tree.mdl", Moved);
+        else world.Objects.Kill(address);
+
+        var release = world.History.PeekUndo();
+        world.Objects.GraphComplete = false;
+        Assert.False(world.Journal.Undo().Success);
+        Assert.Same(release, world.History.PeekUndo());
+        world.Objects.GraphComplete = true;
+        Assert.False(world.Journal.Undo().Success);
+        Assert.Empty(world.Service.Adopted);
+        if (reused) Assert.Equal(Moved, world.Objects.PlacementOf(address));
+        Assert.Same(earlier, world.History.PeekUndo());
+        Assert.True(world.Journal.Undo().Success);
+        Assert.False(world.History.CanUndo);
+    }
+
+    private class World
     {
         public FakeWorldObjects Objects { get; } = new();
-        public FakeEventBus Events { get; } = new();
+        public EventBus Events { get; } = new(null!);
         public WorldObjectService Service { get; }
 
-        public World() =>
-            Service = new WorldObjectService(
-                Objects,
-                Events,
-                DispatchProxy.Create<IPluginLog, SilentLog>());
+
+        public World() => Service = new WorldObjectService(Objects, Events, Substitute.For<IPluginLog>());
+    }
+
+    private sealed class HistoryWorld : World
+    {
+        public EditHistory History { get; } = new();
+        public Dictionary<AdoptedWorldObject, TransformTargetId> Ids { get; } = new();
+        public SceneLifecycleHistory Lifecycle { get; }
+        public UndoJournal Journal { get; }
+
+        public TransformTargetId? Target(object instance)
+        {
+            var handle = (AdoptedWorldObject)instance;
+            if (!handle.IsValid) return null;
+            if (!Ids.TryGetValue(handle, out var id))
+                Ids[handle] = id = TransformTargetId.ForWorldObject(WorldObjectId.New());
+            return id;
+        }
+
+        public HistoryWorld()
+        {
+            Lifecycle = new SceneLifecycleHistory(History, null!, null!, null!, null!, null!,
+                Service, worldObjectTarget: Target);
+            var runtime = Substitute.For<ITransformRuntimePort>();
+            runtime.Restore(Arg.Any<TransformTargetState>()).Returns(call =>
+            {
+                var state = call.Arg<TransformTargetState>();
+                var current = Ids.Single(pair => pair.Value == state.Target && pair.Key.IsValid).Key;
+                current.Transform = Transform.FromPose(state.Transform);
+                return TransformPortResult.Ok(state);
+            });
+            var gestures = new TransformGestureService(new SceneSession(new CurrentSelection()), runtime, History);
+            Journal = new UndoJournal(gestures, _ => true, Substitute.For<IUserNotices>());
+        }
     }
 
     /// <summary>
@@ -457,12 +495,13 @@ public sealed class WorldObjectRestoreTests
         public IReadOnlyCollection<nint> LiveAddresses => _nodes.Keys;
         public nint LastSpawned { get; private set; }
 
+        public bool GraphComplete { get; set; } = true;
         public bool IsAvailable => true;
 
         public bool TryReadIncarnation(
             nint address, out WorldObjectIncarnation incarnation)
         {
-            if (!_nodes.ContainsKey(address))
+            if (!GraphComplete || !_nodes.ContainsKey(address))
             {
                 incarnation = default;
                 return false;
@@ -481,17 +520,13 @@ public sealed class WorldObjectRestoreTests
                 node.Speed = speed;
         }
 
-        public bool TrySetVfxSpeed(nint address, float speed)
-        {
-            SetVfxSpeed(address, speed);
-            return true;
-        }
-
         public void WriteVfxTint(
             nint address, System.Numerics.Vector3 tint) { }
-        public bool WriteBgTint(nint address, System.Numerics.Vector3? tint)
+        public bool WriteBgTint(nint address, Vector3? tint, ref uint? initialStain)
         {
             if (FailBgTint) return false;
+            if (tint == null) Assert.Equal(0x1080ff00u, initialStain);
+            initialStain ??= 0x1080ff00u;
             LastBgTint = tint;
             return true;
         }
@@ -508,16 +543,6 @@ public sealed class WorldObjectRestoreTests
         {
             if (_nodes.TryGetValue(address, out var node))
                 node.Playback = VfxPlaybackState.Paused;
-        }
-        public bool TryPauseVfx(nint address)
-        {
-            PauseVfx(address);
-            return true;
-        }
-        public bool TryResumeVfx(nint address, float speed)
-        {
-            ResumeVfx(address, speed);
-            return true;
         }
         public void ResumeVfx(nint address, float speed)
         {
@@ -584,10 +609,11 @@ public sealed class WorldObjectRestoreTests
             if (_nodes.TryGetValue(address, out var node)) node.Opacity = opacity;
         }
 
+        public bool OpacityReadable = true;
         public bool TryReadOpacity(nint address, out float opacity)
         {
             opacity = _nodes.TryGetValue(address, out var node) ? node.Opacity : 1f;
-            return node != null;
+            return node != null && OpacityReadable;
         }
 
         private nint SpawnNode(string path, in Transform placement)
@@ -735,25 +761,14 @@ public sealed class WorldObjectRestoreTests
             return false;
         }
 
+        public Action? OnPlacement;
         public void Write(nint address, in Transform placement)
         {
             if (!_nodes.TryGetValue(address, out var node))
                 return;
             node.Placement = placement;
             Writes++;
-        }
-
-        public void WriteVfxTransform(
-            nint address, in Transform placement)
-        {
-            Write(address, placement);
-        }
-
-        public bool TryWriteVfxTransform(
-            nint address, in Transform placement)
-        {
-            WriteVfxTransform(address, placement);
-            return true;
+            OnPlacement?.Invoke();
         }
 
         public bool TryReadFlags(nint address, out byte flags)
@@ -803,45 +818,6 @@ public sealed class WorldObjectRestoreTests
             public float Speed = 1f;
             public float Opacity = 1f;
             public byte Outline = WorldObjectOutline.None;
-        }
-    }
-
-    private sealed class FakeEventBus : IEventBus
-    {
-        private readonly Dictionary<Type, List<Delegate>> _handlers = new();
-
-        public void Dispose() { }
-
-        public void Subscribe<T>(Action<T> handler) where T : IEvent
-        {
-            if (!_handlers.TryGetValue(typeof(T), out var list))
-                _handlers[typeof(T)] = list = new();
-            list.Add(handler);
-        }
-
-        public void Unsubscribe<T>(Action<T> handler) where T : IEvent
-        {
-            if (_handlers.TryGetValue(typeof(T), out var list))
-                list.Remove(handler);
-        }
-
-        public void Publish<T>(T evt) where T : IEvent
-        {
-            if (_handlers.TryGetValue(typeof(T), out var list))
-                foreach (var handler in list.ToArray())
-                    ((Action<T>)handler)(evt);
-        }
-    }
-
-    private class SilentLog : DispatchProxy
-    {
-        protected override object? Invoke(
-            MethodInfo? targetMethod, object?[]? args)
-        {
-            if (targetMethod?.ReturnType is { IsValueType: true } type &&
-                type != typeof(void))
-                return Activator.CreateInstance(type);
-            return null;
         }
     }
 }

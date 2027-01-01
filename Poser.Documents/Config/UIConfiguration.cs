@@ -14,11 +14,8 @@ public enum UITheme
 
 public class UIConfiguration
 {
-    /// <summary>The least fill Poser's windows are drawn with. Below half,
-    /// text on a window no longer reads over a bright scene. The Window
-    /// opacity slider starts here, and a lower value in an edited or older
-    /// settings file is raised to it.</summary>
-    public const float MinimumFillOpacity = 0.5f;
+    /// <summary>The Window opacity slider and saved settings share this lower limit.</summary>
+    public const float MinimumFillOpacity = 0.25f;
 
     private float _fillOpacity = 1f;
     public UITheme Theme { get; set; } = UITheme.Dark;
@@ -31,7 +28,6 @@ public class UIConfiguration
     public bool BackdropBlur { get; set; } = true;
     private static float ClampFillOpacity(float value) =>
         float.IsFinite(value) ? Math.Clamp(value, MinimumFillOpacity, 1f) : 1f;
-    public bool DetachedShell { get; set; }
     public bool HideHandlesByDefault { get; set; }
 
     public System.Collections.Generic.Dictionary<string, bool> SectionDisclosure { get; set; } = new();
@@ -54,10 +50,6 @@ public class UIConfiguration
     /// running game.</summary>
     public bool ShowNativeCheck { get; set; }
 
-    /// <summary>Which panel the inspector shows: 0 the selected target,
-    /// 1 the environment, 2 the scene. Selecting any entity snaps back
-    /// to the target panel.</summary>
-    public int InspectorMode { get; set; }
 
 
     /// <summary>Hide the windows while a gizmo drag is held (#77) — the
@@ -72,9 +64,6 @@ public class UIConfiguration
     /// Scale or Universal, by the tool enum's name.</summary>
     public string LastTransformTool { get; set; } = "Rotate";
 
-    /// <summary>The inspector rail lives in its own window — the third
-    /// split, beside the detached shell.</summary>
-    public bool SplitInspector { get; set; }
 
     /// <summary>The dependent option: the world gizmo's chrome hides with
     /// the shell — the drag's own sweep and readout never do.</summary>
@@ -90,6 +79,10 @@ public class UIConfiguration
     /// </summary>
     public System.Collections.Generic.Dictionary<string, string> Keybinds { get; set; } = new();
     public System.Collections.Generic.Dictionary<string, KeybindSlots> Bindings { get; set; } = new();
+    /// <summary>Each digit in a submenu path is a direction clockwise from the top, starting at zero.</summary>
+    public System.Collections.Generic.Dictionary<string, string[]> RadialSubmenus { get; set; } = new();
+    public string[] RadialActions { get; set; } = [.. KeybindRegistry.DefaultWheel];
+
     public void MigrateKeybindsToSlots()
     {
         foreach (var (action, chord) in Keybinds)

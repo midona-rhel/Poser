@@ -88,9 +88,7 @@ public class Poser : IDalamudPlugin
         FloatingSurface.ConfigureEffects(
             configuration.Config.UI.FillOpacity,
             configuration.Config.UI.BackdropBlur);
-        // Every feature registered its own startables; this is the one place
-        // they run, in StartStage order, before any UI draws.
-        Startables.StartAll(_serviceProvider, log);
+        _serviceProvider.StartServices();
         // The other polarity's fonts warm on a second atlas, so the atlas
         // the UI draws with is never rebuilt once it is up: the rebuild's
         // landing frame was the one frame the whole UI went missing.

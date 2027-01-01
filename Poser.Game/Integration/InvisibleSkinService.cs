@@ -52,6 +52,8 @@ public sealed class InvisibleSkinService : IClothingOnlyRuntimePort
 
     public void Reconcile(Func<ActorId, bool> isCurrent)
     {
+        _port.RetryCleanup();
+        if (_appliedBodies.Count == 0) return;
         foreach (var actor in new List<ActorId>(_appliedBodies.Keys))
             if (!isCurrent(actor))
                 _appliedBodies.Remove(actor);

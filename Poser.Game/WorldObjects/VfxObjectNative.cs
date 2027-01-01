@@ -38,7 +38,7 @@ internal sealed unsafe class VfxObjectNative
     private readonly VfxPathClaims _vfxClaims = new();
     private readonly VfxOwnedAllocationLedger _vfxOwnership = new();
     private readonly IPluginLog _log;
-    private readonly WorldNodeResolver _resolver;
+    private readonly WorldGraphWalker _resolver;
     private readonly object _handledLock;
     private readonly Func<nint, WorldObjectIncarnation?, bool> _destroyNative;
     private readonly bool _vfxReady;
@@ -52,7 +52,7 @@ internal sealed unsafe class VfxObjectNative
         ISigScanner sigScanner,
         IGameInteropProvider gameInterop,
         IPluginLog log,
-        WorldNodeResolver resolver,
+        WorldGraphWalker resolver,
         object handledLock,
         Func<nint, WorldObjectIncarnation?, bool> destroyNative)
     {

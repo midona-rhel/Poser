@@ -23,20 +23,25 @@ public sealed class EditHistory
     /// <summary>Records a command such as deleting a group as one undo step.
     /// Finishes pending edits first. The callback must complete its changes
     /// before returning so they belong to this batch.</summary>
-    public void RecordLifecycleBatch(string description, Action removals)
+    public SceneLifecyclePatch? RecordLifecycleBatch(string description, Action action, SceneLifecyclePatch? preceding = null)
     {
-        ArgumentNullException.ThrowIfNull(removals);
+        ArgumentNullException.ThrowIfNull(action);
         if (_batch is not null)
             throw new InvalidOperationException("A lifecycle batch is already recording.");
         Appending?.Invoke();
         BeforeAppend?.Invoke();
         var batch = new LifecycleHistoryBatch(description);
+        // A group can finish binding after its members. Only join consecutive edits.
+        if (preceding != null && ReferenceEquals(PeekUndo(), preceding) && batch.TryAdd(preceding))
+            _undo.RemoveAt(_undo.Count - 1);
         _batch = batch;
-        try { removals(); }
+        SceneLifecyclePatch? recorded = null;
+        try { action(); }
         finally
         {
-            if (ReferenceEquals(_batch, batch)) FlushBatch();
+            if (ReferenceEquals(_batch, batch)) recorded = FlushBatch();
         }
+        return recorded;
     }
 
     /// <summary>Adds a step that runs first on redo and last on undo, such as
@@ -48,11 +53,13 @@ public sealed class EditHistory
         batch.AddPrologue(entry);
     }
 
-    private void FlushBatch()
+    private SceneLifecyclePatch? FlushBatch()
     {
         var batch = _batch;
         _batch = null;
-        if (batch?.Build() is { } entry) Append(entry);
+        var entry = batch?.Build();
+        if (entry != null) Append(entry);
+        return entry;
     }
 
     /// <summary>Keeps an entity's edits after deletion and connects them to

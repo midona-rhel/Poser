@@ -19,7 +19,6 @@ internal sealed class SvgIconTextureCache(
     Func<byte[], int, int, (nint Handle, IDisposable? Keepalive)> uploader)
 {
     private const int MaxEntries = 1024;
-    private const int MaxStartupJobs = 172;
     private const uint White = 0xFFFFFFFFu;
 
     private const int PaintBudget = 6;
@@ -57,8 +56,9 @@ internal sealed class SvgIconTextureCache(
     private readonly int[] _sweepTicks = new int[MaxEntries];
     private readonly ulong[] _sweepKeys = new ulong[MaxEntries];
 
-    private readonly ulong[] _seen = new ulong[64];
-    private int _seenAt;
+    // Queue stable sizes after a second draw. A resize can produce a new size every frame.
+    private HashSet<ulong> _previousMisses = new();
+    private HashSet<ulong> _misses = new();
 
     private bool _startupStarted;
     private int _startupRemaining;
@@ -67,7 +67,6 @@ internal sealed class SvgIconTextureCache(
     private bool _startupSignatureSet;
     private Theme _startupTheme;
     private float _startupScale;
-    private float _startupStyleAlpha;
     private float _startupLibraryFallbackSide;
 
     private static readonly TablerIcon[] ShellIcons =
@@ -103,6 +102,7 @@ internal sealed class SvgIconTextureCache(
         TablerIcon.WindowMaximize,
         TablerIcon.WindowMinimize,
         TablerIcon.DeviceIpadX,
+        TablerIcon.LayoutGrid,
         TablerIcon.LayoutPanel,
         TablerIcon.LayoutSidebarLeft,
         TablerIcon.BrowserX,
@@ -147,10 +147,6 @@ internal sealed class SvgIconTextureCache(
         TablerIcon.Lock,
         TablerIcon.LockOpen,
         TablerIcon.Video,
-    ];
-
-    private static readonly TablerIcon[] SidebarWorldClassIcons =
-    [
         TablerIcon.Bulb,
         TablerIcon.Plant,
         TablerIcon.Fire,
@@ -252,31 +248,28 @@ internal sealed class SvgIconTextureCache(
     {
         var theme = ActiveTheme;
         float scale = ImGuiHelpers.GlobalScale;
-        float styleAlpha = ImGui.GetStyle().Alpha;
         float libraryFallbackSide = LibraryFallbackSide(
             libraryIconSize, theme, scale);
         if (!MatchesStartupSignature(
-                theme, scale, styleAlpha, libraryFallbackSide))
-            StartStartupWarm(theme, scale, styleAlpha, libraryFallbackSide);
+                theme, scale, libraryFallbackSide))
+            StartStartupWarm(theme, scale, libraryFallbackSide);
         BeginFrame();
         if (!_completed.IsEmpty)
             Integrate(ref _uploads);
     }
 
     private bool MatchesStartupSignature(
-        Theme theme, float scale, float styleAlpha,
+        Theme theme, float scale,
         float libraryFallbackSide) =>
         _startupSignatureSet
         && _startupTheme.Equals(theme)
         && BitConverter.SingleToUInt32Bits(_startupScale)
             == BitConverter.SingleToUInt32Bits(scale)
-        && BitConverter.SingleToUInt32Bits(_startupStyleAlpha)
-            == BitConverter.SingleToUInt32Bits(styleAlpha)
         && BitConverter.SingleToUInt32Bits(_startupLibraryFallbackSide)
             == BitConverter.SingleToUInt32Bits(libraryFallbackSide);
 
     private void StartStartupWarm(
-        Theme theme, float scale, float styleAlpha,
+        Theme theme, float scale,
         float libraryFallbackSide)
     {
         _startupStarted = true;
@@ -285,194 +278,76 @@ internal sealed class SvgIconTextureCache(
         _startupSignatureSet = true;
         _startupTheme = theme;
         _startupScale = scale;
-        _startupStyleAlpha = styleAlpha;
         _startupLibraryFallbackSide = libraryFallbackSide;
-        float shellSide = 16f * scale;
-        foreach (var icon in ShellIcons)
-            QueueStartup(
-                Tabler.Get(icon), shellSide, theme.Text, false, 1.5f,
-                0.8f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get("chevron-down"), shellSide, theme.Text, false, 1.5f,
-            0.8f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get("chevron-up"), shellSide, theme.Text, false, 1.5f,
-            0.8f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get(TablerIcon.ArrowBackUp), shellSide, theme.Text, true,
-            1.5f, 0.8f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get(TablerIcon.ArrowBackUp), shellSide, theme.Text, false,
-            1.5f, 0.2f, Vector4.Zero, styleAlpha);
-        // The first-open miss list, measured in game (issue #31): every key
-        // below showed as a warm miss on a fresh session's first pass over
-        // the burger menu, the library tabs and a context menu. Exact
-        // parameters, because the cache keys exactly.
-        foreach (var name in new[] { "menu-2" })
-            QueueStartup(
-                Tabler.Get(name), shellSide, theme.Text, false, 1.5f,
-                1f, Vector4.Zero, styleAlpha);
-        foreach (var name in new[] { "settings", "library" })
-            QueueStartup(
-                Tabler.Get(name), shellSide, theme.Text, false, null,
-                1f, Vector4.Zero, styleAlpha);
-        foreach (var name in new[]
-            { "search", "selector", "crosshair", "eye" })
-            QueueStartup(
-                Tabler.Get(name), 14f * scale, theme.Text, false, null,
-                1f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get("chevron-right"), 13f * scale, theme.Text, false,
-            null, 1f, Vector4.Zero, styleAlpha);
-        foreach (var name in new[] { "plus", "x" })
-            QueueStartup(
-                Tabler.Get(name),
-                name == "plus" ? 14f * scale : shellSide,
-                theme.Text, false, 1.5f, 0.8f, Vector4.Zero, styleAlpha);
+        float shell = 16f * scale;
+        float small = theme.Controls.SmallIconSize * scale;
+        float menu = theme.Controls.IconSize * scale;
+        var text = theme.Text;
+        var muted = theme.TextMuted;
+
+        // Warm the same sizes and tints used by each control. Window opacity is applied at draw time.
+        void Warm(TablerIcon[] icons, float side, Vector4 color, float? stroke = null, float opacity = 1f)
+        {
+            foreach (var icon in icons)
+                QueueStartup(Tabler.Get(icon), side, color, stroke, opacity);
+        }
+
+        Warm(ShellIcons, shell, text, 1.5f, 0.8f);
+        foreach (var name in new[] { "chevron-down", "chevron-up", "x" })
+            QueueStartup(Tabler.Get(name), shell, text, 1.5f, 0.8f);
+        QueueStartup(Tabler.Get("plus"), 14f * scale, text, 1.5f, 0.8f);
         foreach (var name in new[] { "refresh", "lock-open" })
-            QueueStartup(
-                Tabler.Get(name), shellSide, theme.Text, false, 1.5f,
-                0.2f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get("bulb"), 32f * scale, theme.Text, false, null,
-            1f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get(TablerIcon.ArrowBackUp), shellSide, theme.Text, true,
-            1.5f, 0.2f, Vector4.Zero, styleAlpha);
-        float segmentSide = theme.Controls.SmallIconSize * scale;
-        var segmentTint = theme.Text with { W = 0.72f };
-        foreach (var icon in ShellSegmentIcons)
-            QueueStartup(
-                Tabler.Get(icon), segmentSide, segmentTint, false, null,
-                1f, Vector4.Zero, styleAlpha);
-        foreach (var icon in ShellSegmentIcons)
-            QueueStartup(
-                Tabler.Get(icon), segmentSide, theme.Text, false, null,
-                1f, Vector4.Zero, styleAlpha);
+            QueueStartup(Tabler.Get(name), shell, text, 1.5f, 0.2f);
+        var undo = Tabler.Get(TablerIcon.ArrowBackUp);
+        QueueStartup(undo, shell, text, 1.5f, 0.8f, flipX: true);
+        QueueStartup(undo, shell, text, 1.5f, 0.2f);
+        QueueStartup(undo, shell, text, 1.5f, 0.2f, flipX: true);
+        QueueStartup(Tabler.Get("menu-2"), shell, text, 1.5f);
+        QueueStartup(Tabler.Get("settings"), shell, text);
+        QueueStartup(Tabler.Get("library"), shell, text);
+        foreach (var name in new[] { "search", "selector", "crosshair", "eye" })
+            QueueStartup(Tabler.Get(name), 14f * scale, text);
+        QueueStartup(Tabler.Get("chevron-right"), 13f * scale, text);
+        QueueStartup(Tabler.Get("bulb"), 32f * scale, text);
 
-        float menuSide = theme.Controls.IconSize * scale;
-        var menuTint = theme.Chrome.Text.Fade(0.8f);
-        foreach (var icon in ContextMenuIcons)
-            QueueStartup(
-                Tabler.Get(icon), menuSide, menuTint, false, null,
-                1f, Vector4.Zero, styleAlpha);
-        foreach (var icon in ContextMenuIcons)
-            QueueStartup(
-                Tabler.Get(icon), menuSide,
-                theme.Chrome.Text.Fade(
-                    theme.Chrome.DisabledOpacity * 0.8f),
-                false, null, 1f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get(TablerIcon.Trash), menuSide,
-            theme.Chrome.Danger.Fade(0.8f), false, null,
-            1f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get(TablerIcon.Refresh), menuSide,
-            theme.Chrome.Danger.Fade(0.8f), false, null,
-            1f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get(TablerIcon.Trash), menuSide,
-            theme.Chrome.Danger.Fade(
-                theme.Chrome.DisabledOpacity * 0.8f), false, null,
-            1f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get(TablerIcon.Refresh), menuSide,
-            theme.Chrome.Danger.Fade(
-                theme.Chrome.DisabledOpacity * 0.8f), false, null,
-            1f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get(TablerIcon.ChevronRight), menuSide * 0.8f, menuTint,
-            false, null, 1f, Vector4.Zero, styleAlpha);
+        var segment = text with { W = 0.72f };
+        Warm(ShellSegmentIcons, small, segment);
+        Warm(ShellSegmentIcons, small, text);
+        foreach (float opacity in new[] { 0.8f, theme.Chrome.DisabledOpacity * 0.8f })
+        {
+            Warm(ContextMenuIcons, menu, theme.Chrome.Text.Fade(opacity));
+            Warm([TablerIcon.Trash, TablerIcon.Refresh], menu, theme.Chrome.Danger.Fade(opacity));
+        }
+        QueueStartup(Tabler.Get(TablerIcon.ChevronRight), menu * 0.8f, theme.Chrome.Text.Fade(0.8f));
+        Warm(SpawnPortalRowIcons, menu, text);
+        Warm(SpawnPortalTabIcons, 14f * scale, segment);
+        Warm(SpawnPortalTabIcons, 14f * scale, text);
+        Warm([TablerIcon.PlayerPause, TablerIcon.Pin], shell, text, 1.5f, 0.8f);
 
-        // The spawn portal's cold-open set: rows draw through IconIn
-        // (theme text, default stroke), the tab strip at its measured
-        // 14px in both segment tints, the header buttons like ShellIcons.
-        float portalRowSide = theme.Controls.IconSize * scale;
-        foreach (var icon in SpawnPortalRowIcons)
-            QueueStartup(
-                Tabler.Get(icon), portalRowSide, theme.Text, false, null,
-                1f, Vector4.Zero, styleAlpha);
-        float portalTabSide = 14f * scale;
-        foreach (var icon in SpawnPortalTabIcons)
+        Warm(LibraryIcons, small, text);
+        Warm([TablerIcon.Star, TablerIcon.ChevronRight, TablerIcon.ChevronDown], small, muted);
+        Warm([TablerIcon.Star, TablerIcon.AlertTriangle], small, theme.Warning);
+        QueueStartup(Tabler.Get("search"), small, muted.Fade(0.6f));
+        Warm(LibraryFallbackIcons, libraryFallbackSide, muted);
+        float filter = theme.Controls.ShellIconAction * scale * theme.Controls.IconContentScale;
+        QueueStartup(Tabler.Get(TablerIcon.LayersUnion), filter, theme.Accent);
+        QueueStartup(Tabler.Get(TablerIcon.LayersUnion), filter, text);
+        foreach (var (_, icon, _, _) in LibraryWindow.KindToggles)
         {
-            QueueStartup(
-                Tabler.Get(icon), portalTabSide, segmentTint, false, null,
-                1f, Vector4.Zero, styleAlpha);
-            QueueStartup(
-                Tabler.Get(icon), portalTabSide, theme.Text, false, null,
-                1f, Vector4.Zero, styleAlpha);
+            var doc = Tabler.Get(icon);
+            QueueStartup(doc, filter, theme.Accent);
+            QueueStartup(doc, filter, text);
+            QueueStartup(doc, filter, text.Fade(0.45f));
+            QueueStartup(doc, libraryFallbackSide, muted);
         }
-        foreach (var icon in new[]
-            { TablerIcon.PlayerPause, TablerIcon.Pin })
-            QueueStartup(
-                Tabler.Get(icon), shellSide, theme.Text, false, 1.5f,
-                0.8f, Vector4.Zero, styleAlpha);
 
-        float librarySide = theme.Controls.SmallIconSize * scale;
-        foreach (var icon in LibraryIcons)
-            QueueStartup(
-                Tabler.Get(icon), librarySide, theme.Text, false, null,
-                1f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get(TablerIcon.Star), librarySide, theme.TextMuted, false,
-            null, 1f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get(TablerIcon.ChevronRight), librarySide,
-            theme.TextMuted, false, null, 1f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get(TablerIcon.ChevronDown), librarySide,
-            theme.TextMuted, false, null, 1f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get(TablerIcon.Star), librarySide, theme.Warning, false,
-            null, 1f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get(TablerIcon.AlertTriangle), librarySide, theme.Warning,
-            false, null, 1f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get("search"), librarySide,
-            theme.TextMuted.Fade(0.6f), false, null,
-            1f, Vector4.Zero, styleAlpha);
-        foreach (var icon in LibraryFallbackIcons)
-            QueueStartup(
-                Tabler.Get(icon), libraryFallbackSide, theme.TextDim, false, null,
-                1f, Vector4.Zero, styleAlpha);
-        float sidebarSide = theme.Controls.SwitchHeight
-            * theme.Controls.IconContentScale * scale;
-        foreach (var icon in SidebarActionIcons)
-        {
-            QueueStartup(
-                Tabler.Get(icon), sidebarSide, theme.Text, false, null,
-                1f, Vector4.Zero, styleAlpha);
-            QueueStartup(
-                Tabler.Get(icon), sidebarSide, theme.Text.Fade(0.45f), false,
-                null, 1f, Vector4.Zero, styleAlpha);
-        }
-        foreach (var icon in SidebarWorldClassIcons)
-        {
-            QueueStartup(
-                Tabler.Get(icon), sidebarSide, theme.Text, false, null,
-                1f, Vector4.Zero, styleAlpha);
-            QueueStartup(
-                Tabler.Get(icon), sidebarSide, theme.Text.Fade(0.45f), false,
-                null, 1f, Vector4.Zero, styleAlpha);
-        }
-        QueueStartup(
-            Tabler.Get(TablerIcon.Plus), sidebarSide, theme.Text, false, 1.5f,
-            0.8f, Vector4.Zero, styleAlpha);
-        float treeSide = 16f * scale;
-        foreach (var icon in SidebarTreeIcons)
-            QueueStartup(
-                Tabler.Get(icon), treeSide, theme.Text.Fade(0.85f), false,
-                null, 1f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get("eye"), treeSide, theme.Text.Fade(0.85f), false,
-            null, 1f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get("head"), treeSide, theme.Text.Fade(0.85f), false,
-            null, 1f, Vector4.Zero, styleAlpha);
-        QueueStartup(
-            Tabler.Get("body"), treeSide, theme.Text.Fade(0.85f), false,
-            null, 1f, Vector4.Zero, styleAlpha);
+        float sidebar = theme.Controls.SwitchHeight * theme.Controls.IconContentScale * scale;
+        Warm(SidebarActionIcons, sidebar, text);
+        Warm(SidebarActionIcons, sidebar, text.Fade(0.45f));
+        QueueStartup(Tabler.Get(TablerIcon.Plus), sidebar, text, 1.5f, 0.8f);
+        Warm(SidebarTreeIcons, shell, text.Fade(0.85f));
+        foreach (var name in new[] { "eye", "head", "body" })
+            QueueStartup(Tabler.Get(name), shell, text.Fade(0.85f));
     }
 
     private static float LibraryFallbackSide(
@@ -484,22 +359,13 @@ internal sealed class SvgIconTextureCache(
         return MathF.Max(bucket, MathF.Floor(boxSide * 0.4f / bucket) * bucket);
     }
 
-    private void QueueStartup(
-        SvgDocument? doc,
-        float side,
-        Vector4 tint,
-        bool flipX,
-        float? strokeWidth,
-        float groupOpacity,
-        Vector4 groupBackground,
-        float styleAlpha)
+    private void QueueStartup(SvgDocument? doc, float side, Vector4 tint, float? strokeWidth = null,
+        float groupOpacity = 1f, bool flipX = false)
     {
-        if (doc is null || _startupRemaining >= MaxStartupJobs)
+        if (doc is null)
             return;
         var size = new Vector2(side);
-        ulong key = Key(
-            doc, Vector2.Zero, size, tint, flipX, strokeWidth,
-            groupOpacity, groupBackground, styleAlpha);
+        ulong key = Key(KeyVariant(doc, tint, flipX, strokeWidth, groupOpacity, Vector4.Zero), size);
         if (_cache.ContainsKey(key) || !_pending.Add(key))
             return;
         _startupRemaining++;
@@ -513,8 +379,6 @@ internal sealed class SvgIconTextureCache(
             FlipX = flipX,
             StrokeWidth = strokeWidth,
             GroupOpacity = groupOpacity,
-            GroupBackground = groupBackground,
-            StyleAlpha = styleAlpha,
             Startup = true,
             StartupGeneration = _startupGeneration,
         });
@@ -533,7 +397,6 @@ internal sealed class SvgIconTextureCache(
         public float GroupOpacity;
         public Vector4 GroupBackground;
 
-        public float StyleAlpha;
 
         public bool Startup;
         public int StartupGeneration;
@@ -578,7 +441,7 @@ internal sealed class SvgIconTextureCache(
         {
             job.Bakeable = job.Doc.TryResolveMask(
                 Vector2.Zero, job.Size, job.Tint, job.FlipX, job.StrokeWidth,
-                job.GroupOpacity, job.GroupBackground, job.StyleAlpha,
+                job.GroupOpacity, job.GroupBackground, 1f,
                 out var baked);
             job.Baked = baked;
         }
@@ -650,8 +513,8 @@ internal sealed class SvgIconTextureCache(
             entry.Keepalive?.Dispose();
         _cache.Clear();
         _lastGood.Clear();
-        Array.Clear(_seen);
-        _seenAt = 0;
+        _previousMisses.Clear();
+        _misses.Clear();
 
         _generation++;
         while (_inbox.TryDequeue(out _)) { }
@@ -700,10 +563,7 @@ internal sealed class SvgIconTextureCache(
     private const double SyncPaintBudgetMs = 3.0;
     private double _syncPaintMs;
 
-    /// <summary>Only small glyphs paint synchronously: a menu icon bakes in
-    /// under a millisecond, a 120px library tile does not — the profiler
-    /// attributed 25–99ms spikes to exactly that. Large icons keep the
-    /// async path and briefly show their tile without a glyph.</summary>
+    /// <summary>Large icons always use the worker.</summary>
     private const float SyncPaintMaxSide = 40f;
     private int _syncPaints;
 
@@ -714,6 +574,8 @@ internal sealed class SvgIconTextureCache(
         if (frame == _frame)
             return;
         _frame = frame;
+        (_previousMisses, _misses) = (_misses, _previousMisses);
+        _misses.Clear();
         _paints = 0;
         _uploads = 0;
         _syncPaints = 0;
@@ -729,7 +591,8 @@ internal sealed class SvgIconTextureCache(
         bool flipX,
         float? strokeWidth,
         float groupOpacity,
-        Vector4 groupBackground)
+        Vector4 groupBackground,
+        bool defer)
     {
         float styleAlpha = ImGui.GetStyle().Alpha;
         // Apply fade to the quad so cached textures remain reusable across
@@ -738,12 +601,10 @@ internal sealed class SvgIconTextureCache(
             ? White
             : ImGui.ColorConvertFloat4ToU32(
                 new Vector4(1f, 1f, 1f, styleAlpha));
-        ulong key = Key(
-            doc, min, max, tint, flipX, strokeWidth,
-            groupOpacity, groupBackground, styleAlpha);
         ulong variant = KeyVariant(
             doc, tint, flipX, strokeWidth,
-            groupOpacity, groupBackground, styleAlpha);
+            groupOpacity, groupBackground);
+        ulong key = Key(variant, max - min);
         var floor = new Vector2(MathF.Floor(min.X), MathF.Floor(min.Y));
         _drawTick++;
 
@@ -759,7 +620,7 @@ internal sealed class SvgIconTextureCache(
             slot.LastDraw = _drawTick;
             entry = slot;
         }
-        else if (_syncPaints < SyncPaintBudget
+        else if (!defer && _syncPaints < SyncPaintBudget
             && _syncPaintMs < SyncPaintBudgetMs
             && !_pending.Contains(key)
             && (max - min).Y <= SyncPaintMaxSide)
@@ -795,7 +656,7 @@ internal sealed class SvgIconTextureCache(
         }
         else
         {
-            if (Repeated(key) && _pending.Add(key))
+            if ((defer || !_misses.Add(key) || _previousMisses.Contains(key)) && _pending.Add(key))
             {
                 // Queue uncached variants outside the synchronous frame budget.
                 _inbox.Enqueue(new RasterJob
@@ -810,7 +671,6 @@ internal sealed class SvgIconTextureCache(
                     GroupOpacity = groupOpacity,
                     GroupBackground = groupBackground,
                     // Baked at FULL alpha; the fade rides the quad tint.
-                    StyleAlpha = 1f,
                 });
                 Pump();
             }
@@ -836,7 +696,7 @@ internal sealed class SvgIconTextureCache(
                     return true;
                 }
             }
-            if (_paints < PaintBudget)
+            if (!defer && _paints < PaintBudget)
             {
                 _paints++;
                 return false;
@@ -861,24 +721,13 @@ internal sealed class SvgIconTextureCache(
         return true;
     }
 
-    private bool Repeated(ulong key)
-    {
-        foreach (ulong seen in _seen)
-            if (seen == key)
-                return true;
-        _seen[_seenAt] = key;
-        _seenAt = (_seenAt + 1) % _seen.Length;
-        return false;
-    }
-
     private static ulong KeyVariant(
         SvgDocument doc,
         Vector4? tint,
         bool flipX,
         float? strokeWidth,
         float groupOpacity,
-        Vector4 background,
-        float styleAlpha)
+        Vector4 background)
     {
         ulong hash = Mix(FnvOffset, (uint)doc.CacheId);
         hash = Mix(hash, flipX ? 1u : 0u);
@@ -890,41 +739,15 @@ internal sealed class SvgIconTextureCache(
             hash = Mix(hash, color);
         hash = Mix(hash, Bits(groupOpacity));
         hash = Mix(hash, background);
-        // Style alpha is a draw-time quad tint and is excluded from cache keys.
-        _ = styleAlpha;
         return hash;
     }
 
     private const ulong FnvOffset = 14695981039346656037UL;
     private const ulong FnvPrime = 1099511628211UL;
 
-    private static ulong Key(
-        SvgDocument doc,
-        Vector2 min,
-        Vector2 max,
-        Vector4? tint,
-        bool flipX,
-        float? strokeWidth,
-        float groupOpacity,
-        Vector4 background,
-        float styleAlpha)
-    {
-        ulong hash = Mix(FnvOffset, (uint)doc.CacheId);
-        hash = Mix(hash, Bits(max.X - min.X));
-        hash = Mix(hash, Bits(max.Y - min.Y));
-        hash = Mix(hash, flipX ? 1u : 0u);
-        hash = Mix(
-            hash,
-            strokeWidth.HasValue ? Bits(strokeWidth.Value) : 0xFFFFFFFFu);
-        hash = Mix(hash, tint.HasValue ? 1u : 0u);
-        if (tint is { } color)
-            hash = Mix(hash, color);
-        hash = Mix(hash, Bits(groupOpacity));
-        hash = Mix(hash, background);
-        // See KeyVariant: style alpha never keys.
-        _ = styleAlpha;
-        return hash;
-    }
+    // Window positions can introduce subpixel rounding differences.
+    private static ulong Key(ulong variant, Vector2 size) =>
+        Mix(Mix(variant, (uint)MathF.Round(size.X * 64f)), (uint)MathF.Round(size.Y * 64f));
 
     private static ulong Mix(ulong hash, uint value) =>
         (hash ^ value) * FnvPrime;

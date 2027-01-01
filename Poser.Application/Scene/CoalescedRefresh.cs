@@ -9,24 +9,16 @@ namespace Poser.Application.Scene;
 /// </summary>
 public sealed class CoalescedRefresh
 {
-    private bool _pending;
+    private int _pending;
     private volatile bool _stopped;
 
-    public void Request()
-    {
-        if (!_stopped)
-            _pending = true;
-    }
+    public void Request() => Interlocked.Exchange(ref _pending, 1);
 
-    /// <summary>Runs one pass when work is pending. A request made during the
-    /// pass waits for the next drain.</summary>
-    public void Drain(Action refresh)
-    {
-        if (!_pending || _stopped) return;
-        _pending = false;
-        refresh();
-    }
+    /// <summary>Take the request before reading bindings so changes discovered during
+    /// that read will trigger another pass on the next frame.</summary>
+    public bool TryTake() => !_stopped && Volatile.Read(ref _pending) != 0
+        && Interlocked.Exchange(ref _pending, 0) != 0;
 
-    public void Cancel() => _pending = false;
-    public void Stop() { _stopped = true; Cancel(); }
+    public void Cancel() => Interlocked.Exchange(ref _pending, 0);
+    public void Stop() => _stopped = true;
 }

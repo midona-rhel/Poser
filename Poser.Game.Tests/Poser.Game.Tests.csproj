@@ -81,7 +81,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Poser.Game\Poser.Game.csproj" />
-    <Compile Include="..\Poser.Application.Tests\Fixtures\MemoryConfigurationPersistence.cs" Link="Fixtures\MemoryConfigurationPersistence.cs" />
+    <Compile Include="..\Poser.Application.Tests\Files\StoreFixture.cs" Link="Files\StoreFixture.cs" />
   </ItemGroup>
 
   <ItemGroup>

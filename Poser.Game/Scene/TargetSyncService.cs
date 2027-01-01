@@ -54,8 +54,12 @@ public sealed class TargetSyncService : IDisposable
 
     private void OnFrameworkUpdate(IFramework framework)
     {
-        // Read live every tick: the toggles are user-editable in Settings and
-        // caching them would strand the sync on the value seen at startup.
+        if (!_gpose.IsGPosing)
+        {
+            _lastPrimaryActor = null;
+            _lastTargetAddress = 0;
+            return;
+        }
         var config = _config.Config;
 
         // Selection -> game target runs FIRST (Brio's order), so that on a
@@ -64,8 +68,7 @@ public sealed class TargetSyncService : IDisposable
         var primary = CurrentPrimaryActor();
         if (primary is { } actorId &&
             actorId != _lastPrimaryActor &&
-            config.SelectionChangesGPoseTarget &&
-            _gpose.IsGPosing)
+            config.SelectionChangesGPoseTarget)
         {
             var resolved = _bindings.Resolve(actorId);
             if (resolved.Success)

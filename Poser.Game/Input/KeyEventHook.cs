@@ -1,10 +1,10 @@
 using System;
 using Dalamud.Game;
-using Dalamud.Game.ClientState.Keys;
 using Dalamud.Hooking;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using Poser.Application.Input;
+using Poser.Domain.Preferences;
 
 namespace Poser.Game.Input;
 
@@ -31,7 +31,7 @@ public sealed unsafe class KeyEventHook : IKeyEvents, IDisposable
 
     public event KeyEventHandler? KeyEvent;
 
-    public bool Available => _hook != null;
+    public bool Available { get; private set; }
 
     public KeyEventHook(ISigScanner sigScanner, IGameInteropProvider hooks, IPluginLog log)
     {
@@ -41,16 +41,21 @@ public sealed unsafe class KeyEventHook : IKeyEvents, IDisposable
             _hook = hooks.HookFromAddress<InputNotificationDelegate>(
                 sigScanner.ScanText(InputNotificationSignature), InputNotificationDetour);
             _hook.Enable();
+            Available = true;
         }
         catch (Exception ex)
         {
+            _hook?.Dispose();
             _log.Warning($"KeyEventHook: input notification unavailable, chords are polled: {ex.Message}");
         }
     }
 
     public void Dispose()
     {
-        _hook?.Dispose();
+        if (!Available)
+            return;
+        Available = false;
+        _hook!.Dispose();
     }
 
     private void InputNotificationDetour(nint hWnd, uint message, nint wParam, nint lParam)
@@ -59,12 +64,12 @@ public sealed unsafe class KeyEventHook : IKeyEvents, IDisposable
         {
             if (DecodeKeyMessage(message, lParam) is { } kind
                 && KeyEvent is { } handlers
-                && !TextInputActive())
+                && (kind == KeyEventKind.Released || !TextInputActive()))
             {
-                var key = (VirtualKey)(int)wParam;
+                var key = (KeyCode)(int)wParam;
                 bool handled = false;
                 foreach (KeyEventHandler handler in handlers.GetInvocationList())
-                    handled |= handler((Poser.Domain.Preferences.KeyCode)key, kind);
+                    handled |= handler(key, kind);
                 if (handled)
                     return;
             }

@@ -307,65 +307,59 @@ public sealed unsafe partial class PresentationRuntimePort : IDisposable
         RebuildTintIndex();
     }
 
-    /// <summary>
-    /// Every frame: writes Poser's values again to the current models, then
-    /// replaces the tint hook's set. Missing actors or models are skipped until they are back.
-    /// </summary>
+    private readonly List<KeyValuePair<ActorId, Owned>> _colorOwners = new();
+    private readonly HashSet<nint> _tintBases = new();
+
     private void EnforceOwned(IFramework framework)
     {
         if (_owned.Count == 0)
             return;
 
-        var rebuilt = new HashSet<nint>();
-        foreach (var (actor, owned) in _owned.ToArray())
+        // A provider can release an actor during a color write.
+        foreach (var pair in _owned)
+            if (pair.Value.Colors.Count != 0 && !pair.Value.ColorsSuspended)
+                _colorOwners.Add(pair);
+        try
         {
-            EnforceColors(actor, owned);
-            if (_colorsDisposed) return;
-            if (!_owned.TryGetValue(actor, out var currentOwned) || !ReferenceEquals(currentOwned, owned)) continue;
+            foreach (var (actor, owned) in _colorOwners)
+                if (_owned.TryGetValue(actor, out var current) && current == owned)
+                    EnforceColors(actor, owned);
+        }
+        finally
+        {
+            _colorOwners.Clear();
+        }
+        RebuildTintIndex(enforce: true);
+    }
+
+    private void RebuildTintIndex(bool enforce = false)
+    {
+        _tintBases.Clear();
+        foreach (var (actor, owned) in _owned)
+        {
+            if (owned.Tints.Count == 0 && !(enforce && owned.Wetness.HasValue))
+                continue;
             var character = Resolve(actor, out _);
             if (character == null)
                 continue;
-
-
             foreach (var (model, tint) in owned.Tints)
             {
                 var characterBase = BaseFor(character, model);
                 if (characterBase == null)
                     continue;
-                characterBase->Tint = tint;
-                rebuilt.Add((nint)characterBase);
+                if (enforce)
+                    characterBase->Tint = tint;
+                _tintBases.Add((nint)characterBase);
             }
-
-            if (owned.Wetness is { } wetness)
+            if (enforce && owned.Wetness is { } wetness)
             {
                 var mainBase = BaseFor(character, PresentationModel.Character);
                 if (mainBase != null)
                     WriteWetness(mainBase, wetness);
             }
         }
-
-        // Assign the new set last, so the tint hook never reads one half built.
-        _ownedTintBases = rebuilt;
-    }
-
-    private void RebuildTintIndex()
-    {
-        var rebuilt = new HashSet<nint>();
-        foreach (var (actor, owned) in _owned)
-        {
-            if (owned.Tints.Count == 0)
-                continue;
-            var character = Resolve(actor, out _);
-            if (character == null)
-                continue;
-            foreach (var model in owned.Tints.Keys)
-            {
-                var characterBase = BaseFor(character, model);
-                if (characterBase != null)
-                    rebuilt.Add((nint)characterBase);
-            }
-        }
-        _ownedTintBases = rebuilt;
+        if (!_tintBases.SetEquals(_ownedTintBases))
+            _ownedTintBases = new(_tintBases);
     }
 
     public void Dispose()

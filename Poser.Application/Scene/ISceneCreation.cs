@@ -30,9 +30,7 @@ public interface ISceneCreation
     SceneCreationResult CreateCollider(IkColliderShape shape);
     SceneCreationResult CreateWorldObject(string path);
     SceneCreationResult Duplicate(SelectionId source, bool withPose = false);
-    IReadOnlyDictionary<SelectionId, SceneCreationResult> DuplicateMany(IReadOnlyList<SelectionId> sources, bool withPose = false);
-    /// <summary>The new entity's id once it is in the scene, or null while the
-    /// game is still making it. With <paramref name="requirePose"/>, an actor
-    /// is returned only once its pose can be read and written.</summary>
+    /// <summary>Returns the new entity's ID when it becomes available. If a pose
+    /// is required, wait until the actor's skeleton roots have published IDs.</summary>
     SelectionId? Resolve(SceneEntityHandle handle, bool requirePose = false);
 }

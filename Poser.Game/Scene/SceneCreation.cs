@@ -18,7 +18,7 @@ namespace Poser.Game.Scene;
 
 /// <summary>Adds new things to the scene, and duplicates, the same way whether they come
 /// from the sidebar, the spawn search or the library.</summary>
-public sealed class SceneCreation : ISceneCreation
+internal sealed class SceneCreation : ISceneCreation
 {
     private readonly IFramework _framework;
     private readonly ISessionGenerationSource _sessions;
@@ -41,7 +41,7 @@ public sealed class SceneCreation : ISceneCreation
         IActorManager actors, IActorSpawnService spawn, ISceneLifecycleHistory lifecycle,
         IEntityBindings bindings, ISkeletonService skeletons, IPlacementAnchorSource anchors, Application.Settings.ConfigurationService configuration, IVirtualCameraService cameras, ILightingService lighting, IOverlayNodeService overlays,
         Application.Integration.IntegrationSelectors integration, IPluginLog log,
-        TransformParenting parenting)
+        TransformParenting parenting, SceneRuntimeHandles handles)
     {
         _framework = framework;
         _sessions = sessions;
@@ -58,7 +58,7 @@ public sealed class SceneCreation : ISceneCreation
         _integration = integration;
         _log = log;
         _parenting = parenting;
-        _handles = new(() => sessions.ActiveSessionGeneration);
+        _handles = handles;
     }
 
     private bool CanCreate => _framework.IsInFrameworkUpdateThread && _sessions.ActiveSessionGeneration.HasValue;
@@ -168,21 +168,7 @@ public sealed class SceneCreation : ISceneCreation
     }
 
     public SceneCreationResult Duplicate(SelectionId source, bool withPose = false) =>
-        DuplicateMany([source], withPose)[source];
-
-    public IReadOnlyDictionary<SelectionId, SceneCreationResult> DuplicateMany(
-        IReadOnlyList<SelectionId> sources, bool withPose = false)
-    {
-        var results = new Dictionary<SelectionId, SceneCreationResult>();
-        if (!CanCreate)
-        {
-            foreach (var source in sources) results[source] = new(null, "Duplication requires an active GPose session.");
-            return results;
-        }
-        foreach (var source in sources)
-            results[source] = DuplicateInPlace(source, withPose);
-        return results;
-    }
+        CanCreate ? DuplicateInPlace(source, withPose) : new(null, "Duplication requires an active GPose session.");
 
     private SceneCreationResult DuplicateInPlace(SelectionId source, bool withPose)
     {
@@ -241,9 +227,9 @@ public sealed class SceneCreation : ISceneCreation
             return clone;
         }
         string name = Application.Settings.ConfigurationService.StripObjectIndex(source.Name);
-        if (!withPose || _skeletons.GetSkeleton(source) is null)
-            return _lifecycle.SpawnActor($"Duplicate actor '{name}'", Clone, source: source);
-        return _lifecycle.SpawnActorWithPose($"Duplicate actor '{name}' with pose", Clone, source);
+        bool posed = withPose && _skeletons.GetSkeleton(source) != null;
+        return _lifecycle.SpawnActor($"Duplicate actor '{name}'" + (posed ? " with pose" : ""),
+            Clone, source, withPose: posed);
     }
 
     private SceneCreationResult Track(SceneEntityKind kind, object? entity) => entity is null
@@ -254,8 +240,7 @@ public sealed class SceneCreation : ISceneCreation
         if (!_framework.IsInFrameworkUpdateThread) return null;
         return _handles.Resolve(handle) switch
         {
-            // A pose can be read and written only once every skeleton slot's
-            // bones have ids, which they get on a later frame than the skeleton.
+            // The skeleton can appear before its root bones have IDs for pose capture.
             IActor actor when _actors.IsAvailable(actor)
                 && (!requirePose || ActorPoseReadiness.IsReady(_skeletons.GetSkeletons(actor), _bindings))
                 && _bindings.GetActorId(actor) is { } id => SelectionId.ForActor(id),

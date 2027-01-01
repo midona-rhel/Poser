@@ -1,4 +1,5 @@
 using System;
+using Poser.Application.Integration;
 using Poser.Application.Transforms;
 using Poser.Domain.Actors;
 using Poser.Domain.Identity;
@@ -21,11 +22,12 @@ public sealed class WorldActorSession
     private readonly ActorPresentationSession? _presentation;
     private readonly Func<IActor, ActorId?>? _actorId;
     private readonly Func<IActor, bool> _rollback;
+    private readonly IntegrationSelectors? _integration;
 
     public WorldActorSession(WorldActorDiscovery discovery, EditHistory history, IActorSpawnService spawns,
-        SceneLifecycleHistory lifecycle, ActorPresentationSession presentation, IEntityBindings bindings, IActorManager actors)
+        SceneLifecycleHistory lifecycle, ActorPresentationSession presentation, IEntityBindings bindings, IActorManager actors, IntegrationSelectors integration)
         : this(discovery, history, spawns.RemoveActorFromScene, lifecycle.ActorStatePort, presentation, bindings.GetActorId,
-            actor => !actors.IsAdopted(actor) || spawns.RemoveActorFromScene(actor)) { }
+            actor => !actors.IsAdopted(actor) || spawns.RemoveActorFromScene(actor)) => _integration = integration;
 
     internal WorldActorSession(WorldActorDiscovery discovery, EditHistory history, Func<IActor, bool> release,
         IActorRemoveRestore? state = null, ActorPresentationSession? presentation = null, Func<IActor, ActorId?>? actorId = null,
@@ -64,9 +66,18 @@ public sealed class WorldActorSession
                     () => _actorId?.Invoke(acquired) is { } current ? SelectionId.ForActor(current) : null,
                     () => _history.Append(new JournalStep("Add actor from the world",
                         claim.Release, () => claim.Acquire().Success)),
-                    () => _discovery.ReleaseObservation(observation, acquired, _rollback, requireGPose: false));
+                    () => _discovery.ReleaseObservation(observation, acquired,
+                        live => RestoreAppearance(_actorId?.Invoke(live)) && _rollback(live), requireGPose: false));
         }
         return result;
+    }
+
+    private bool RestoreAppearance(ActorId? actor)
+    {
+        if (_integration == null || actor is not { } id) return true;
+        var reset = _integration.ResetActor(id, requireLive: true);
+        if (!reset.Success) _state?.Note(reset.Detail ?? "Actor appearance reset failed.");
+        return reset.Success;
     }
 
     internal bool Release(IActor actor)
@@ -130,6 +141,7 @@ public sealed class WorldActorSession
         private bool ReleaseCurrent(IActor live)
         {
             var id = owner._actorId?.Invoke(live);
+            if (id == null && owner._integration != null) return false;
             var presentation = id is { } bound ? owner._presentation?.OverridesFor(bound) : null;
             // The entry keeps its authored snapshot, not a freshly reacquired
             // body's temporary animation while an undo restore is pending.
@@ -142,7 +154,7 @@ public sealed class WorldActorSession
             }
             if (id is { } current && owner._presentation?.ResetActor(current).Success == false)
                 return false;
-            if (owner._release(live))
+            if (owner.RestoreAppearance(id) && owner._release(live))
                 return true;
             if (id is { } stillBound)
                 owner._presentation?.RestoreOverrides(stillBound, presentation);

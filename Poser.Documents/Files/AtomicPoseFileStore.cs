@@ -209,6 +209,15 @@ public sealed class AtomicPoseFileStore
     public PoseFileReadOutcome Read(string path) =>
         ReadFile(path, PoseFile.JsonOptions);
 
+    public PoseFileReadOutcome ReadForEdit(string path, out string? hash)
+    {
+        string? digest = null;
+        var read = ReadFile(path, PoseFile.JsonOptions, bytes =>
+            digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)));
+        hash = digest;
+        return read;
+    }
+
     /// <summary>
     /// Reads and fully validates a bounded pose document, returning only its
     /// metadata. This is the shared seam for indexing and thumbnail probes;
@@ -224,7 +233,7 @@ public sealed class AtomicPoseFileStore
             : PoseFileMetadataReadOutcome.Failed(read.Failure!);
     }
 
-    private PoseFileReadOutcome ReadFile(string path, JsonSerializerOptions options)
+    private PoseFileReadOutcome ReadFile(string path, JsonSerializerOptions options, Action<byte[]>? observed = null)
     {
         try
         {
@@ -255,6 +264,7 @@ public sealed class AtomicPoseFileStore
                     "The pose file changed while it was being read.",
                     path);
             }
+            observed?.Invoke(bytes);
             return Decode(bytes, path, options);
         }
         catch (Exception ex)
@@ -266,7 +276,9 @@ public sealed class AtomicPoseFileStore
         }
     }
 
-    public PoseFileReadOutcome Parse(string json)
+    public PoseFileReadOutcome Parse(string json) => Parse(json, null);
+
+    internal PoseFileReadOutcome Parse(string json, JsonSerializerOptions? clipboardOptions)
     {
         if (json is null)
         {
@@ -285,7 +297,7 @@ public sealed class AtomicPoseFileStore
                     $"The pose JSON is {byteCount} bytes " +
                     $"(limit {PoseFileLimits.MaxFileBytes}).");
             }
-            return Decode(Encoding.UTF8.GetBytes(json), path: null, PoseFile.JsonOptions);
+            return Decode(Encoding.UTF8.GetBytes(json), path: null, PoseFile.JsonOptions, clipboardOptions);
         }
         catch (Exception ex)
         {
@@ -295,7 +307,8 @@ public sealed class AtomicPoseFileStore
         }
     }
 
-    public PoseFileWriteOutcome Write(PoseFile pose, string destination)
+    public PoseFileWriteOutcome Write(PoseFile pose, string destination, string? expectedDigest = null,
+        bool createOnly = false)
     {
         var validation = PoseFileValidation.Validate(pose);
         if (!validation.Succeeded)
@@ -336,6 +349,8 @@ public sealed class AtomicPoseFileStore
         var written = AtomicFile.Write(_fileSystem, destination, bytes, new AtomicWriteOptions
         {
             Subject = "pose",
+            ExpectedDigest = expectedDigest,
+            Overwrite = !createOnly,
             KeepTemporaryOnFailure = true,
             VerifyTemporary = temporary => Read(temporary) is { Succeeded: false } reopened
                 ? $"Reopening the atomic pose temp failed: {reopened.Failure!.Detail}"
@@ -377,7 +392,7 @@ public sealed class AtomicPoseFileStore
     private static PoseFileReadOutcome Decode(
         ReadOnlySpan<byte> bytes,
         string? path,
-        JsonSerializerOptions options)
+        JsonSerializerOptions options, JsonSerializerOptions? clipboardOptions = null)
     {
         try
         {
@@ -386,7 +401,13 @@ public sealed class AtomicPoseFileStore
             if (!preflight.Succeeded)
                 return ValidationReadFailure(preflight.Failure!, path);
 
-            var pose = JsonSerializer.Deserialize<PoseFile>(bytes, options);
+            PoseFile? pose;
+            try { pose = JsonSerializer.Deserialize<PoseFile>(bytes, options); }
+            catch (JsonException) when (clipboardOptions != null)
+            {
+                // Brio writes vectors as objects on the clipboard. Both shapes use the same limits.
+                pose = JsonSerializer.Deserialize<PoseFile>(bytes, clipboardOptions);
+            }
             var validation = PoseFileValidation.Validate(pose);
             if (!validation.Succeeded)
                 return ValidationReadFailure(validation.Failure!, path);

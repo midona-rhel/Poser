@@ -37,8 +37,9 @@ public sealed class IdleModPackageTests
         var body = new PapAnimationDocument(Pap(("cbem_pose03_1", 2, false), ("cbep_e_pose03_1", 0, false)));
         var face = new PapAnimationDocument(Pap(("cfxf_comeon", 3, true), ("cfxf_smile", 1, true)));
         Assert.Throws<InvalidDataException>(() => IdlePapBuilder.BuildClip(face, new byte[8], 70));
-        var files = IdlePapBuilder.Files("c1301", "f0002", body, body, face,
-            new byte[8], new byte[8], new byte[8], new byte[8]);
+        IdleModFile[] files = [
+            .. IdlePapBuilder.BodyFiles("c1301", 1, body, body, face.FaceClip.Name, new byte[8], new byte[8], 45, 70),
+            .. IdlePapBuilder.FaceFiles("c1301", 1, "f0002", face, new byte[8], new byte[8], 45, 70)];
         Assert.All(files, file => Assert.Equal(0, Assert.Single(new PapAnimationDocument(file.Bytes).Clips).BindingIndex));
         Assert.Equal("cbem_pose03_1", new PapAnimationDocument(files[0].Bytes).Clips[0].Name);
         Assert.True(new PapAnimationDocument(files[2].Bytes).Clips[0].IsFace);
@@ -53,8 +54,9 @@ public sealed class IdleModPackageTests
         // A chosen slot and durations apply to body and face together.
         var faceBytes = Pap();
         BinaryPrimitives.WriteInt32LittleEndian(faceBytes.AsSpan(62), 1);
-        files = IdlePapBuilder.Files("c0101", "f0002", new(Pap()), new(Pap()), new(faceBytes),
-            new byte[8], new byte[8], new byte[8], new byte[8], 4, 90, 120);
+        files = [
+            .. IdlePapBuilder.BodyFiles("c0101", 4, new(Pap()), new(Pap()), face.FaceClip.Name, new byte[8], new byte[8], 90, 120),
+            .. IdlePapBuilder.FaceFiles("c0101", 4, "f0002", new(faceBytes), new byte[8], new byte[8], 90, 120)];
         Assert.All(files, file => Assert.Contains("pose04_", file.GamePath));
         Assert.Equal(new[] { 90, 120, 90, 120 }, files.Select(f => new PapAnimationDocument(f.Bytes).DurationFrames));
     }

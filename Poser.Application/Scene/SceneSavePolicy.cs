@@ -1,4 +1,3 @@
-using Poser.Application.Scene;
 using System.Collections.Generic;
 using Poser.Documents.Files;
 
@@ -11,6 +10,13 @@ namespace Poser.Application.Scene;
 /// </summary>
 public static class SceneSavePolicy
 {
+    internal static void CopyMapObjects(SceneFile scene)
+    {
+        if (scene.WorldObjects == null) return;
+        foreach (var item in scene.WorldObjects)
+            item.Spawned = true;
+    }
+
     /// <summary>Applies category and appearance options. Returns the number of
     /// requested appearance packages removed because they were not portable,
     /// so the caller can report a partial save.</summary>
@@ -36,32 +42,26 @@ public static class SceneSavePolicy
             scene.Overlays = null;
         if (!options.IncludeWorldObjects)
             scene.WorldObjects = null;
+        else if (options.OnlyEntityKeys != null)
+            CopyMapObjects(scene);
 
         int excluded = 0;
         int unsealed = 0;
         foreach (var actor in scene.Actors)
         {
-            if (actor.Mcdf is not { } appearance)
-                continue;
-            if (!options.IncludeModdedAppearance)
+            if (options.IncludeModdedAppearance && actor.Mcdf is { IsPortable: true })
             {
-                actor.Mcdf = null;
-                excluded++;
+                actor.AppearanceNotSaved = false;
                 continue;
             }
-            if (appearance.IsPortable)
-                continue;
-            // Remove the file reference when its appearance package could not be built.
-            actor.Mcdf = null;
-            unsealed++;
-        }
 
-        // Update each actor's appearance status after filtering the packages.
-        foreach (var actor in scene.Actors)
-        {
-            if (actor.Mcdf is not null)
-                actor.AppearanceNotSaved = false;
-            else if (actor.AppearanceNotSaved)
+            // Sealing tries every included actor. A failed fresh export leaves no reference.
+            if (options.IncludeModdedAppearance)
+                unsealed++;
+            else if (actor.Mcdf != null)
+                excluded++;
+            actor.Mcdf = null;
+            if (actor.AppearanceNotSaved)
                 notes.Add(AppearanceNotSavedNote(actor.Name));
         }
 
@@ -69,16 +69,6 @@ public static class SceneSavePolicy
             notes.Add("Modded appearance was not saved.");
         else if (excluded > 1)
             notes.Add($"Modded appearance was not saved for {excluded} actors.");
-
-        if (unsealed == 1)
-            notes.Add(
-                "One actor's appearance could not be packaged, so the scene "
-                + "saved without it rather than recording where the mods were.");
-        else if (unsealed > 1)
-            notes.Add(
-                $"{unsealed} actors' appearance could not be packaged, so the "
-                + "scene saved without it rather than recording where the mods "
-                + "were.");
 
         return unsealed;
     }

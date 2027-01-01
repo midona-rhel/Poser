@@ -113,33 +113,28 @@ public sealed class CompanionSection
             EntryName,
             _entryKey,
             Known(current) is { } entry ? RowKey(entry) : null,
-            LoadStatus(),
-            Options(),
+            options: Options(),
             // Opened from a context menu: the click IS the initiating
             // control, so the surface spawns where the user clicked.
             anchor: ImGui.GetMousePos());
         return true;
     }
 
-    private string? LoadStatus() =>
-        _catalog.IsLoaded ? null : _catalogLoader.LastError ?? "Building minion catalog…";
-
     /// <summary>Detaches through the current exact owner relationship.</summary>
-    public bool Detach(ActorId subjectId)
+    public void Detach(ActorId subjectId)
     {
-        if (_companions.Read(subjectId) is not { Occupied: true } state)
-            return false;
-        return _companions.Set(subjectId, state.Owner, null).Success;
+        var result = _companions.Read(subjectId) is { Occupied: true } state
+            ? _companions.Set(subjectId, state.Owner, null)
+            : Domain.Outcome.Fail("The attachment relationship changed.");
+        _notices.Report(result, "Detach", refusal: true);
     }
 
-    /// <summary>Refreshes picker options and applies a choice. Called outside
-    /// the collapsible section so an open picker continues to draw.</summary>
     public void DrawPicker()
     {
         // Refreshed every frame, so a picker opened while the list builds
         // shows the list once it is built, or why the build failed.
-        _picker.SetLoadStatus(
-            LoadStatus());
+        _picker.SetLoadStatus(_catalog.IsLoaded ? null : _catalogLoader.LastError,
+            _catalog.IsLoaded ? null : "Building minion catalog…");
         _picker.Update(Options());
         if (_picker.Draw() is not { } chosen
             || _pickSubject is not { } subjectId

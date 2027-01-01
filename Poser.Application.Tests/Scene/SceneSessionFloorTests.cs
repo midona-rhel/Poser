@@ -10,23 +10,7 @@ namespace Poser.Application.Tests.Scene;
 public sealed class SceneSessionFloorTests
 {
     [Fact]
-    public void Generation_floors_hold_within_a_session_and_reset_with_the_next()
-    {
-        var sessions = new Sessions { ActiveSessionGeneration = SessionGeneration.New() };
-        var scene = new SceneSession(new CurrentSelection(), sessions);
-        var prop = Guid.NewGuid();
-
-        Assert.True(scene.TryRefresh(Snapshot(1, prop, 2)).Accepted);
-        Assert.Equal(
-            SceneRefreshOutcome.RejectedInvalidCandidate,
-            scene.TryRefresh(Snapshot(2, prop, 1)).Outcome);
-
-        sessions.ActiveSessionGeneration = SessionGeneration.New();
-        Assert.True(scene.TryRefresh(Snapshot(2, prop, 1)).StateChanged);
-    }
-
-    [Fact]
-    public void Lineage_lookup_follows_the_committed_generation_and_a_refused_candidate_changes_nothing()
+    public void A_scene_rejects_an_older_generation_until_the_next_session()
     {
         var sessions = new Sessions { ActiveSessionGeneration = SessionGeneration.New() };
         var scene = new SceneSession(new CurrentSelection(), sessions);
@@ -42,9 +26,9 @@ public sealed class SceneSessionFloorTests
             SceneRefreshOutcome.RejectedInvalidCandidate,
             scene.TryRefresh(Snapshot(3, prop, 2)).Outcome);
         Assert.Equal<SelectionId?>(current, scene.Resolve(SelectionId.ForProp(new PropId(prop, 2))));
-        Assert.Equal(
-            SceneRefreshOutcome.RejectedInvalidCandidate,
-            scene.TryRefresh(Snapshot(3, prop, 2)).Outcome);
+        sessions.ActiveSessionGeneration = SessionGeneration.New();
+        Assert.True(scene.TryRefresh(Snapshot(3, prop, 2)).StateChanged);
+        Assert.Equal(new PropId(prop, 2), scene.Resolve(current)?.Prop);
     }
 
     private static SceneSnapshot Snapshot(ulong revision, Guid prop, uint generation) =>

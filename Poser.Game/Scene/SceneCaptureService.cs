@@ -58,7 +58,7 @@ public sealed class SceneCaptureService
     private readonly PoseExportCapture _exports;
     private readonly Poser.Application.Integration.IntegrationSelectors _integration;
     private readonly Poser.Game.Environment.WorldRenderingService _rendering;
-    private readonly WorldObjects.WorldBorrowing _worldObjects;
+    private readonly WorldObjects.WorldObjectService _worldObjects;
     private readonly PlacementAnchorSource _anchors;
     private readonly Poser.Application.Settings.ConfigurationService _configuration;
     private readonly ISceneStructure _structure;
@@ -85,7 +85,7 @@ public sealed class SceneCaptureService
         PoseExportCapture exports,
         Poser.Application.Integration.IntegrationSelectors integration,
         Poser.Game.Environment.WorldRenderingService rendering,
-        WorldObjects.WorldBorrowing worldObjects,
+        WorldObjects.WorldObjectService worldObjects,
         PlacementAnchorSource anchors,
         Poser.Application.Settings.ConfigurationService configuration,
         IBonePosingService bonePosing,
@@ -744,16 +744,12 @@ public sealed class SceneCaptureService
     }
 
     /// <summary>
-    /// Saves whether water and physics are frozen. Loading a scene also uses
-    /// this to remember what to go back to if the load fails. Physics counts as
-    /// frozen only when the scene itself froze it: something else may have
-    /// frozen it, and a scene that claimed that freeze would later undo a
-    /// freeze it never made.
+    /// Records Poser's water and physics changes for saving and load recovery.
     /// </summary>
     internal SceneWorld CaptureWorld() => new()
     {
         IsWaterFrozen = _rendering.IsWaterFrozen,
-        IsPhysicsFrozen = _animation.SceneOwnsPhysics,
+        IsPhysicsFrozen = _rendering.IsPhysicsFrozen,
     };
 
     /// <summary>Saves the environment. Loading a scene also uses this to

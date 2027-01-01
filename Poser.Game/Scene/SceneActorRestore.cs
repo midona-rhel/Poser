@@ -19,6 +19,7 @@ using Poser.Game.Posing;
 using Poser.Domain.Scene;
 using Poser.Domain.Transforms;
 using Poser.Documents.Files;
+using Poser.Documents.Scene;
 using Poser.Game.Entities;
 using Poser.Game.Services;
 
@@ -284,43 +285,16 @@ internal sealed class SceneActorRestore
 
     private string? PlaceModel(IActor target, LightFile.TransformData? model, PoseFile? pose)
     {
-        // Use the placement the scene saved. Older scene files do not save one,
-        // so fall back to the model values in the saved pose. Only there must
-        // Poser guess whether the value was never set: an unset value has zero
-        // position, no rotation and zero scale.
-        System.Numerics.Vector3 position;
-        System.Numerics.Quaternion rotation;
-        System.Numerics.Vector3 scale;
-        if (model is { } stated)
-        {
-            position = stated.Position;
-            rotation = stated.Rotation;
-            scale = stated.Scale;
-        }
-        else
-        {
-            if (pose is null)
-                return null;
-            var absolute = pose.ModelAbsoluteValues;
-            bool unset = absolute.Position == System.Numerics.Vector3.Zero &&
-                absolute.Rotation == System.Numerics.Quaternion.Identity &&
-                absolute.Scale == System.Numerics.Vector3.Zero;
-            if (unset)
-                return null;
-            position = absolute.Position;
-            rotation = absolute.Rotation;
-            scale = absolute.Scale;
-        }
+        Transform placement;
+        if (model != null) placement = model;
+        else if (ScenePlacementRebase.SavedPlacement(pose) is { } saved) placement = saved;
+        else return null;
 
-        if (rotation.LengthSquared() < SceneFileLimits.MinQuaternionLengthSquared)
+        if (placement.Rotation.LengthSquared() < SceneFileLimits.MinQuaternionLengthSquared)
             return "The saved actor placement carries a degenerate rotation.";
-
-        var placement = new Transform(
-            position,
-            System.Numerics.Quaternion.Normalize(rotation),
-            scale == System.Numerics.Vector3.Zero
-                ? System.Numerics.Vector3.One
-                : scale);
+        placement.Rotation = System.Numerics.Quaternion.Normalize(placement.Rotation);
+        if (placement.Scale == System.Numerics.Vector3.Zero)
+            placement.Scale = System.Numerics.Vector3.One;
         if (!_posing.SetTransformOverride(target, placement))
             return "The actor's placement was refused by the transform owner.";
         return null;

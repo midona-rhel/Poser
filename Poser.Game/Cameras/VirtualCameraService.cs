@@ -357,7 +357,7 @@ public sealed unsafe class VirtualCameraService : IVirtualCameraService
     }
 
     private void Publish() =>
-        _events.Publish(new CameraListChangedEvent());
+        _events.Publish(new SceneBindingsChangedEvent());
 
     // ── native override plumbing ─────────────────────────────────────────
 

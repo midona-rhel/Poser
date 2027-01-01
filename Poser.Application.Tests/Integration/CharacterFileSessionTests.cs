@@ -1,4 +1,4 @@
-using System.Reflection;
+using NSubstitute;
 using Poser.Application.Posing;
 using Poser.Domain.Presentation;
 using Poser.Domain.Transforms;
@@ -19,46 +19,65 @@ public sealed class CharacterFileSessionTests
     public void Ready_spawn_uses_frozen_document_once_and_history_restores_its_exact_actor()
     {
         var f = new Fixture();
-        var handle = f.Control.Spawn("actor.chara").Handle;
+        var additions = new List<AppliedCharacterFile>();
+        var handle = f.Control.Spawn("actor.chara", additions.Add).Handle;
         Assert.NotNull(handle);
         Assert.Null(f.Control.Advance());
         f.Files.Document = "changed on disk";
-        // A spawned actor whose rig is not ready yet is waited for, not imported.
-        f.Creation.Ready = true;
-        f.Creation.PoseReady = false;
+        f.Creation.Resolve(handle, requirePose: false).Returns(SelectionId.ForActor(f.Actor));
         Assert.Null(f.Control.Advance());
-        Assert.Empty(f.Runtime.Writes);
+        Assert.Empty(f.Writes);
         Assert.False(f.History.CanUndo);
-        f.Creation.PoseReady = true;
+        Assert.Empty(additions);
+        f.Creation.Resolve(handle, requirePose: true).Returns(SelectionId.ForActor(f.Actor));
         Assert.True(f.Control.Advance()!.Value.Success);
-        Assert.Equal("chosen document", f.Runtime.State);
-        Assert.True(f.Creation.RequiredPose);
+        Assert.Equal("chosen document", f.State);
+        Assert.False(f.Control.Busy);
         Assert.Null(f.Control.Advance());
-        Assert.Single(f.Runtime.Writes);
+        Assert.Single(f.Writes);
         var step = Assert.IsType<JournalStep>(f.History.PeekUndo());
         Replay(step, true);
-        Assert.Equal("original", f.Runtime.State);
+        Assert.Equal("original", f.State);
         Replay(step, false);
-        Assert.Equal("chosen document", f.Runtime.State);
-        Assert.All(f.Runtime.Writes, actor => Assert.Equal(f.Creation.Actor, actor));
+        Assert.Equal("chosen document", f.State);
+        Assert.Equal(new AppliedCharacterFile("actor.chara", "chosen document"), Assert.Single(additions));
+        Assert.All(f.Writes, actor => Assert.Equal(f.Actor, actor));
     }
 
     [Fact]
-    public void Session_change_and_timeout_never_apply_a_delayed_file()
+    public void Cancellation_session_change_and_timeout_never_apply_a_delayed_file()
     {
         var f = new Fixture();
-        Assert.NotNull(f.Control.Spawn("actor.chara").Handle);
-        f.ActiveSessionGeneration = SessionGeneration.New();
-        f.Creation.Ready = true;
+        void QueueSpawn()
+        {
+            var handle = f.Control.Spawn("actor.chara", _ => Assert.Fail("Unexpected Library copy.")).Handle;
+            Assert.NotNull(handle);
+            Assert.True(f.Control.Busy);
+            Assert.Null(f.Control.Progress);
+        }
+
+        QueueSpawn();
+        Assert.Null(f.Control.Spawn("actor.mcdf").Handle);
+        Assert.False(f.Control.Import(f.Actor, "actor.chara").Success);
+        Assert.False(f.Control.Import(f.Actor, "actor.mcdf").Success);
+        Assert.False(f.Control.Export(f.Actor, "actor.mcdf", "", true).Success);
+        Assert.False(f.Control.Reset(f.Actor).Success);
+        f.Control.Cancel();
+        Assert.False(f.Control.Busy);
+        f.Creation.Resolve(Arg.Any<SceneEntityHandle>(), true).Returns(SelectionId.ForActor(f.Actor));
         Assert.Null(f.Control.Advance());
-        Assert.Empty(f.Runtime.Writes);
-        f.Creation.Ready = false;
-        Assert.NotNull(f.Control.Spawn("actor.chara").Handle);
+
+        QueueSpawn();
+        f.ActiveSessionGeneration = SessionGeneration.New();
+        Assert.False(f.Control.Busy);
+        Assert.Null(f.Control.Advance());
+        f.Creation.Resolve(Arg.Any<SceneEntityHandle>(), true).Returns((SelectionId?)null);
+        QueueSpawn();
         f.Clock.Seconds = 31;
         Assert.False(f.Control.Advance()!.Value.Success);
-        f.Creation.Ready = true;
+        Assert.False(f.Control.Busy);
         Assert.Null(f.Control.Advance());
-        Assert.Empty(f.Runtime.Writes);
+        Assert.Empty(f.Writes);
         Assert.False(f.History.CanUndo);
     }
 
@@ -78,25 +97,37 @@ public sealed class CharacterFileSessionTests
         public EditHistory History { get; } = new();
         public Files Files { get; } = new();
         public Clock Clock { get; } = new();
-        public RuntimeProxy Runtime { get; }
-        public CreationProxy Creation { get; }
+        public readonly ISceneCreation Creation = Substitute.For<ISceneCreation>();
+        public readonly ActorId Actor = ActorId.New();
+        public readonly List<ActorId> Writes = new();
+        public string State = "original";
         public CharacterFileSession Control { get; }
         private readonly IntegrationSelectors _integration;
         public Fixture()
         {
-            var port = DispatchProxy.Create<IIntegrationRuntimeFake, RuntimeProxy>();
-            Runtime = (RuntimeProxy)(object)port;
-            var creation = DispatchProxy.Create<ISceneCreation, CreationProxy>();
-            Creation = (CreationProxy)(object)creation;
-            Creation.Session = () => ActiveSessionGeneration!.Value;
+            Creation.CreateActor(Arg.Any<ActorCreationRequest>()).Returns(_ =>
+                new SceneCreationResult(new(ActiveSessionGeneration!.Value, SceneEntityKind.Actor)));
+            var port = Substitute.For<IIntegrationRuntimeFake>();
+            port.OnFrameworkThread(Arg.Any<Func<IntegrationResult>>()).Returns(call =>
+                Task.FromResult(call.Arg<Func<IntegrationResult>>()()));
+            port.ProbeGlamourerAccess(Actor).Returns(GlamourerAccess.Editable);
+            port.GetGlamourerStateJson(Actor).Returns(_ => IntegrationValue<string>.Ok(State));
+            port.CaptureGlamourerState(Actor).Returns(_ => IntegrationValue<string>.Ok(State));
+            port.GetActorName(Actor).Returns(IntegrationValue<string>.Ok("Actor 1"));
+            port.ApplyGlamourerStateJson(Arg.Any<ActorId>(), Arg.Any<string>()).Returns(call =>
+            {
+                Writes.Add(call.Arg<ActorId>());
+                State = call.Arg<string>();
+                return IntegrationResult.Ok();
+            });
             var integration = new IntegrationGraph(port, null!, this);
             _integration = integration.Selectors;
-            Control = new(integration.Selectors, integration.Mcdf, Files, new(History, this, new ValueJournal(History), this), creation, this, Clock);
+            Control = new(integration.Selectors, integration.Mcdf, Files, new(History, this, new ValueJournal(History), this), Creation, this, new(new()), Clock);
         }
         public IntegrationValue<ActorStateSnapshot> Capture(ActorId actor) =>
             IntegrationValue<ActorStateSnapshot>.Ok(new(actor, ActiveSessionGeneration!.Value,
                 new(actor.LogicalId, new object(), []),
-                new(0, new(Runtime.State, null, null, null, null), PresentationOverrides.None, null, null)));
+                new(0, new(State, null, null, null, null), PresentationOverrides.None, null, null)));
         public void Restore(ActorStateSnapshot snapshot, Func<bool> current, CancellationToken cancellation,
             Action<GestureResult> completed)
         {
@@ -109,9 +140,9 @@ public sealed class CharacterFileSessionTests
 
     private sealed class Files : ICharacterAppearanceFiles
     {
-        public string? Document = "chosen document";
-        public IntegrationValue<string> Read(string path) => Document is { } text
-            ? IntegrationValue<string>.Ok(text) : IntegrationValue<string>.Fail("Invalid file");
+        public string Document = "chosen document";
+        public IntegrationValue<CharacterAppearance> Read(string path) =>
+            IntegrationValue<CharacterAppearance>.Ok(new(Document, Document));
         public IntegrationValue<string> BuildRequest(string currentState, string characterFile) =>
             IntegrationValue<string>.Ok(characterFile);
     }
@@ -121,52 +152,5 @@ public sealed class CharacterFileSessionTests
         public long Seconds;
         public override long TimestampFrequency => 1;
         public override long GetTimestamp() => Seconds;
-    }
-
-    public class CreationProxy : DispatchProxy
-    {
-        public Func<SessionGeneration> Session = null!;
-        public ActorId Actor = ActorId.New();
-        public bool Ready, RequiredPose;
-        public bool PoseReady = true;
-        protected override object? Invoke(MethodInfo? method, object?[]? args)
-        {
-            switch (method!.Name)
-            {
-                case nameof(ISceneCreation.CreateActor):
-                    return new SceneCreationResult(new(Session(), SceneEntityKind.Actor));
-                case nameof(ISceneCreation.Resolve):
-                    RequiredPose = (bool)args![1]!;
-                    return Ready && (!RequiredPose || PoseReady) ? SelectionId.ForActor(Actor) : null;
-                default: throw new NotSupportedException(method.Name);
-            }
-        }
-    }
-
-    public class RuntimeProxy : DispatchProxy
-    {
-        public string State = "original";
-        public List<ActorId> Writes = new();
-        protected override object? Invoke(MethodInfo? method, object?[]? args)
-        {
-            if (method!.Name == nameof(IIntegrationRuntimeFake.OnFrameworkThread))
-            {
-                var value = ((Delegate)args![0]!).DynamicInvoke();
-                return typeof(Task).GetMethod(nameof(Task.FromResult))!
-                    .MakeGenericMethod(method.GetGenericArguments()[0]).Invoke(null, [value]);
-            }
-            switch (method!.Name)
-            {
-                case nameof(IIntegrationRuntimeFake.ProbeGlamourerAccess): return GlamourerAccess.Editable;
-                case nameof(IIntegrationRuntimeFake.GetGlamourerStateJson):
-                case nameof(IIntegrationRuntimeFake.CaptureGlamourerState): return IntegrationValue<string>.Ok(State);
-                case nameof(IIntegrationRuntimeFake.GetActorName): return IntegrationValue<string>.Ok("Actor");
-                case nameof(IIntegrationRuntimeFake.ApplyGlamourerStateJson):
-                    Writes.Add((ActorId)args![0]!);
-                    State = (string)args[1]!;
-                    return IntegrationResult.Ok();
-                default: throw new NotSupportedException(method.Name);
-            }
-        }
     }
 }

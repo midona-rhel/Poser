@@ -7,12 +7,7 @@ namespace Poser.UI.Widgets;
 
 public static class SwitchWidgets
 {
-    /// <summary>
-    /// An on/off switch like the ones on phones, drawn to match the picto
-    /// design's toggle switch: a 32×20 rounded track, grey when off and the
-    /// accent colour when on, and a 16px white knob that slides 12px, goes from
-    /// 60% to full opacity when switched on, and has a soft shadow.
-    /// </summary>
+    /// <summary>The switch keeps its sliding knob in both the standard and Inspector themes.</summary>
     public static bool Switch(
         string id,
         bool value,
@@ -34,8 +29,8 @@ public static class SwitchWidgets
             logicalWidth,
             logicalHeight) * scale;
         disabled |= Interactive.GreyedOut;
-        var hit = Interactive.Reserve(id, size, disabled);
-        if (hit.Clicked)
+        var hit = Interactive.Reserve(id, size, disabled, activateOnSpace: true);
+        if (hit.Activated)
         {
             value = !value;
             onChange(value);
@@ -48,7 +43,7 @@ public static class SwitchWidgets
         if (!string.IsNullOrEmpty(help) && HoverHelp.Gate(
                 hit, hit.Disabled, hit.ScreenMin, hit.ScreenMax))
             HoverHelp.Explain(id, hit.ScreenMin, hit.ScreenMax, help!);
-        return hit.Clicked;
+        return hit.Activated;
     }
 
     /// <summary>How the switch animates, as in the picto design: the knob's
@@ -81,15 +76,14 @@ public static class SwitchWidgets
                 identity, value, SwitchTransition.DurationSeconds));
 
         var trackColor = ColorEx.PremultipliedLerp(
-                ActiveTheme.Chrome.SwitchOff,   // rgba(128,128,128,.25)
-                ActiveTheme.Chrome.Primary,     // --color-primary
+                ActiveTheme.Chrome.SwitchOff,
+                ActiveTheme.Chrome.Primary,
                 eased)
             .Fade(opacity);
         dl.AddRectFilled(min, max,
             ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(trackColor)),
-            ActiveTheme.Controls.SwitchHeight * 0.5f * scale);
+            ActiveTheme.Radii.Control * scale);
 
-        // The knob: a 16px circle, 2px from the left when off and 14px when on.
         float knobInset = ActiveTheme.Spacing.One * controlScale;
         float knobSize =
             ActiveTheme.Controls.SwitchKnobSize * controlScale;
@@ -100,19 +94,9 @@ public static class SwitchWidgets
             knobLeft + knobRadius,
             logicalHeight * 0.5f * scale);
 
-        // Two rings stand in for the soft shadow under the knob.
-        dl.AddCircleFilled(center + new Vector2(0f, 1f * scale), knobRadius + scale,
-            ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(ActiveTheme.Chrome.SwitchShadow.Fade(opacity))), 32);
-        dl.AddCircleFilled(center + new Vector2(0f, 1f * scale), knobRadius + 0.4f * scale,
-            ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(ActiveTheme.Chrome.SwitchHighlight.Fade(opacity))), 32);
-
-        // The knob is white in every theme: 60% opacity when off, full when on.
-        var knobColor = ColorEx.PremultipliedLerp(
-                ActiveTheme.Chrome.SwitchKnob.Fade(0.6f),
-                ActiveTheme.Chrome.SwitchKnob,
-                eased)
-            .Fade(opacity);
-        dl.AddCircleFilled(center, knobRadius,
-            ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(knobColor)), 32);
+        var half = new Vector2(knobRadius);
+        dl.AddRectFilled(center - half, center + half,
+            ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(ActiveTheme.Chrome.SwitchKnob.Fade(opacity))),
+            ActiveTheme.Radii.Control * 0.6f * scale);
     }
 }

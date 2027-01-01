@@ -9,33 +9,37 @@ using Poser.Domain.Integration;
 
 namespace Poser.Documents.Appearance;
 
+public sealed record CharacterAppearance(string Document, string Digest);
+
 public interface ICharacterAppearanceFiles
 {
-    IntegrationValue<string> Read(string path);
+    IntegrationValue<CharacterAppearance> Read(string path);
     IntegrationValue<string> BuildRequest(string currentState, string characterFile);
 }
 
 /// <summary>Character-file validation and Glamourer document conversion; no live actor access.</summary>
 public sealed class CharacterAppearanceFiles : ICharacterAppearanceFiles
 {
-    public IntegrationValue<string> Read(string path)
+    public IntegrationValue<CharacterAppearance> Read(string path)
     {
         try
         {
             using var stream = File.OpenRead(path);
             if (stream.Length > 4 * 1024 * 1024)
-                return IntegrationValue<string>.Fail("The character file exceeds 4 MiB.");
+                return IntegrationValue<CharacterAppearance>.Fail("The character file exceeds 4 MiB.");
             using var text = new StreamReader(stream);
             using var reader = new JsonTextReader(text) { MaxDepth = 32, DateParseHandling = DateParseHandling.None };
             var file = JObject.Load(reader);
-            if (reader.Read()) return IntegrationValue<string>.Fail("The character file has trailing data.");
+            if (reader.Read()) return IntegrationValue<CharacterAppearance>.Fail("The character file has trailing data.");
             var validated = CharaRequest.Build(null, file);
-            return validated.Success ? IntegrationValue<string>.Ok(file.ToString(Formatting.None))
-                : IntegrationValue<string>.Fail(validated.Detail ?? "Invalid character appearance.");
+            stream.Position = 0;
+            return validated.Success
+                ? IntegrationValue<CharacterAppearance>.Ok(new(file.ToString(Formatting.None), Files.FileDigest.Sha256Hex(stream)))
+                : IntegrationValue<CharacterAppearance>.Fail(validated.Detail ?? "Invalid character appearance.");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
-            return IntegrationValue<string>.Fail($"The character file could not be read: {ex.Message}");
+            return IntegrationValue<CharacterAppearance>.Fail($"The character file could not be read: {ex.Message}");
         }
     }
 

@@ -21,7 +21,6 @@ using Poser.UI.Widgets;
 using Poser.Application.Catalog;
 using static Poser.UI.Widgets.AxisWellWidgets;
 using static Poser.UI.Widgets.ButtonWidgets;
-using static Poser.UI.Widgets.ColorWellWidgets;
 using static Poser.UI.Widgets.PageForm;
 using static Poser.UI.Widgets.ScrollRegionWidgets;
 using static Poser.UI.Widgets.SegmentedControlWidgets;
@@ -74,7 +73,7 @@ public sealed partial class AppearancePane
     private readonly IModelCatalogLoader _modelLoader;
     private readonly IActorAppearanceControl _integration;
     private readonly SceneSession _scene;
-    private readonly SelectionScope _selection;
+    private readonly CurrentSelection _selection;
     private readonly CompanionSection _companions;
     public CompanionSection Companions => _companions;
     private readonly ITextureProvider _textures;
@@ -89,7 +88,8 @@ public sealed partial class AppearancePane
     private bool _openModel = true;
     private bool _openGeneral = true;
     private ActorId? _modelActor;
-    private string _modelText = "0";
+    private int _modelDraft;
+    private int _modelSource;
     private bool _openWetSurface = true;
     private bool _openExternalAppearance = true;
 
@@ -151,7 +151,7 @@ public sealed partial class AppearancePane
     private readonly Application.Settings.ConfigurationService _configuration;
     private readonly PoseFileInspectorSection _poseFiles;
     private readonly IFramework _framework;
-    private readonly Application.Library.ICharacterFileLibrary _characterLibrary;
+    private readonly Application.Library.CharacterFileLibrary _characterLibrary;
 
     /// <summary>The import dialog's "Add to library" choice, kept for the session.</summary>
     private bool _addMcdfToLibrary;
@@ -179,7 +179,7 @@ public sealed partial class AppearancePane
         ICharacterFiles characterFiles,
         PoseFileInspectorSection poseFiles,
         IFramework framework,
-        Application.Library.ICharacterFileLibrary characterLibrary)
+        Application.Library.CharacterFileLibrary characterLibrary)
     {
         _characterLibrary = characterLibrary;
         _mcdfImportBrowser.BottomPanel = new FileSidePanel(52f, DrawMcdfImportOptions);
@@ -219,26 +219,20 @@ public sealed partial class AppearancePane
     /// <summary>Pumps this host's pickers and file dialogs across tab changes.</summary>
     public void DrawBrowsers()
     {
-        // Keep the picker under the same window ID stack as its initiating control.
+        // Gear and the Actor tab share one popup host, even when both are visible.
+        DrainWardrobePickers();
         _companions.DrawPicker();
         _mcdfImportBrowser.Draw();
         _mcdfExportBrowser.Draw();
     }
 
-    /// <summary>The view pill stands fixed above the page, as the Pose
-    /// strip does; the page scrolls in its own region under it. The shell
-    /// hands this tab the whole viewport for that.</summary>
-    public void Draw(Vector2 origin, Vector2 size)
+    /// <summary>The Actor tabs stay visible while the page below them scrolls.</summary>
+    internal void DrawTabs(Vector2 origin, Vector2 size)
     {
         DrainPicker();
         DrainModelPicker();
-        DrainWardrobePickers();
         DrainCustomizePickers();
 
-        float s = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
-        var theme = ActiveTheme;
-        float band = global::Poser.UI.Views.AppShellView.ToolbarHeight * s;
-        float pill = theme.Controls.NavigationHeight * s;
         var selectedId = _selection.PrimaryActor;
         var selectedDescriptor = selectedId is { } selectedActor
             ? _scene.Snapshot.FindActor(selectedActor)
@@ -246,69 +240,76 @@ public sealed partial class AppearancePane
         bool attached = selectedDescriptor?.OwnerActor is not null;
         if (attached)
             _view = 0;
-        ImGui.SetCursorScreenPos(origin + new Vector2(0f, (band - pill) * 0.5f));
-        SegmentedControl(
-            "##appearance-view", attached ? AttachedViewLabels : ViewLabels, _view,
-            next => _view = next,
-            alignFirstTabToCursor: true,
+        ImGui.SetCursorScreenPos(origin);
+        InspectorTabs("##appearance-view", attached ? AttachedViewLabels : ViewLabels, _view,
+            next => _view = next, size,
             itemHelp: index => index switch
             {
                 0 => "The actor in the scene",
                 1 => "How the actor looks",
                 _ => "What the actor wears",
             });
+    }
 
-        float shellLeft = origin.X - global::Poser.UI.Views.AppShellView.MainHorizontalPadding * s;
-        float shellWidth = size.X
-            + (global::Poser.UI.Views.AppShellView.MainHorizontalPadding * 2f + global::Poser.UI.Views.AppShellView.ScrollbarWidth) * s;
-        ImGui.GetWindowDrawList().AddRectFilled(
-            new Vector2(shellLeft, origin.Y + band - 1f * s),
-            new Vector2(shellLeft + shellWidth, origin.Y + band),
-            ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(theme.FormSeparator)));
-
-        float bodyHeight = MathF.Max(1f, size.Y - band);
-        ImGui.SetCursorScreenPos(new Vector2(shellLeft, origin.Y + band));
-        ScrollRegion(
-            "appearance-body",
-            shellWidth / s,
-            bodyHeight / s,
-            region =>
+    internal void DrawBody(Vector2 origin, Vector2 size)
+    {
+        Page("appearance", origin, size, page =>
+        {
+            if (_selection.PrimaryActor is not { } actor)
             {
-                var cursor = ImGui.GetCursorScreenPos();
-                Page("appearance", cursor,
-                    new Vector2(region.ContentWidth * s, bodyHeight), page =>
-                {
-                    if (_selection.PrimaryActor is not { } actor)
-                    {
-                        _accessActor = null;
-                        page.EmptyState();
-                        return;
-                    }
-                    var descriptor = _scene.Snapshot.FindActor(actor);
-                    bool attachedActor = descriptor?.OwnerActor is not null;
-                    if (!attachedActor)
-                        RefreshAppearanceAccess(actor);
-                    if (!attachedActor && !_appearanceAccess.CanEdit)
-                        page.Section("Appearance access", true, _ => { }, form =>
-                        {
-                            form.Status(_appearanceAccess.Detail ?? "Glamourer appearance access is unavailable.");
-                            form.Actions("Glamourer", actions => actions.Button("Open in Glamourer",
-                                () => ExternalChanged(_integration.OpenGlamourer(actor), "Open in Glamourer"),
-                                disabled: !_integration.Glamourer.Available));
-                        }, divider: false);
-                    if (attachedActor)
-                    {
-                        DrawAttachedActorView(page, actor);
-                        return;
-                    }
-                    switch (_view)
-                    {
-                        case 1: DrawCustomizeView(page, actor); DrawCustomColours(page, actor); break;
-                        case 2: DrawEquipmentView(page, actor); break;
-                        default: DrawActorView(page, actor); break;
-                    }
-                }, labelColumnWidth: _view == 2 ? EquipmentLabelWidth : null, responsive: true);
-            });
+                _accessActor = null;
+                page.EmptyState();
+                return;
+            }
+            var descriptor = _scene.Snapshot.FindActor(actor);
+            bool attachedActor = descriptor?.OwnerActor is not null;
+            if (!attachedActor)
+                RefreshAppearanceAccess(actor);
+            if (!attachedActor) DrawAppearanceAccess(page, actor);
+            if (attachedActor)
+            {
+                DrawAttachedActorView(page, actor);
+                return;
+            }
+            switch (_view)
+            {
+                case 1: DrawCustomizeView(page, actor); DrawCustomColours(page, actor); break;
+                case 2: DrawEquipmentView(page, actor); break;
+                default: DrawActorView(page, actor); break;
+            }
+        }, labelColumnWidth: _view == 2 ? EquipmentLabelWidth : null, responsive: true);
+    }
+
+    internal void DrawInspectorEquipment(Vector2 origin, Vector2 size)
+    {
+        Page("inspector-equipment", origin, size, page =>
+        {
+            if (_selection.PrimaryActor is not { } actor || _scene.Snapshot.FindActor(actor) is not { } descriptor)
+            {
+                page.EmptyState();
+                return;
+            }
+            if (descriptor.OwnerActor != null)
+            {
+                page.EmptyState("This actor has no equipment slots.");
+                return;
+            }
+            RefreshAppearanceAccess(actor);
+            DrawAppearanceAccess(page, actor);
+            DrawEquipmentView(page, actor);
+        }, labelColumnWidth: EquipmentLabelWidth, responsive: true);
+    }
+
+    private void DrawAppearanceAccess(PageScope page, ActorId actor)
+    {
+        if (!_appearanceAccess.CanEdit)
+            page.Section("Appearance access", true, _ => { }, form =>
+            {
+                form.Status(_appearanceAccess.Detail ?? "Glamourer appearance access is unavailable.");
+                form.Actions("Appearance", actions => actions.Button("Glamourer",
+                    () => ExternalChanged(_integration.OpenGlamourer(actor), "Glamourer"),
+                    disabled: !_integration.Glamourer.Available));
+            }, divider: false);
     }
 
     private void DrawActorView(PageScope page, ActorId actor)
@@ -413,12 +414,7 @@ public sealed partial class AppearancePane
                 if (state.Occupied)
                     actions.Button(
                         "Detach",
-                        () =>
-                        {
-                            if (!_companions.Detach(actor))
-                                _notices.Report(Outcome.Fail("The attachment relationship changed."),
-                                    (state.IsAttachedChild ? "Attachment" : "Companion") + " ▸ Detach", refusal: true);
-                        },
+                        () => _companions.Detach(actor),
                         variant: ButtonVariant.Disruptive);
             }));
     }
@@ -439,10 +435,12 @@ public sealed partial class AppearancePane
             form.Status("This actor is no longer available.");
             return;
         }
-        if (_modelActor != id)
+        if (_modelActor != id || _modelSource != current)
         {
+            if (UiContext.Current.AxisEdit.Id == ImGui.GetID("appearance-model-id"))
+                CancelAxisEdit();
             _modelActor = id;
-            _modelText = ModelIdText(current);
+            _modelDraft = _modelSource = current;
         }
 
         form.Custom("Model", ActiveTheme.Controls.FormRowHeight,
@@ -484,24 +482,18 @@ public sealed partial class AppearancePane
         ImGui.SetCursorScreenPos(new Vector2(x, top));
         IconButton(
             TablerIcon.Minus,
-            () => { StepModelId(-1); ApplyModelId(id); },
+            () => ApplyModelId(id, current - 1),
             square, current <= 0, "Previous model id",
             id: "appearance-model-down");
         x += side + tight;
 
-        int draft = int.TryParse(
-            _modelText,
-            System.Globalization.NumberStyles.Integer,
-            System.Globalization.CultureInfo.InvariantCulture,
-            out var parsed) ? parsed : current;
         ImGui.SetCursorScreenPos(new Vector2(x, top));
         AxisWell(
             "appearance-model-id",
             string.Empty,
-            draft,
-            next => _modelText = ModelIdText(
-                Math.Max(0, (int)MathF.Round(next))),
-            () => ApplyModelId(id),
+            _modelDraft,
+            next => _modelDraft = Math.Max(0, (int)MathF.Round(next)),
+            () => ApplyModelId(id, _modelDraft),
             theme.FormValue,
             0.25f,
             "0",
@@ -514,7 +506,7 @@ public sealed partial class AppearancePane
         ImGui.SetCursorScreenPos(new Vector2(x, top));
         IconButton(
             TablerIcon.Plus,
-            () => { StepModelId(1); ApplyModelId(id); },
+            () => ApplyModelId(id, current + 1),
             square, false, "Next model id",
             id: "appearance-model-up");
 
@@ -529,33 +521,8 @@ public sealed partial class AppearancePane
             help: "Back to its own model", id: "appearance-model-reset");
     }
 
-    /// <summary>Changes the draft value without changing the actor.</summary>
-    private void StepModelId(int delta)
-    {
-        int value = int.TryParse(
-            _modelText,
-            System.Globalization.NumberStyles.Integer,
-            System.Globalization.CultureInfo.InvariantCulture,
-            out var parsed)
-            ? parsed
-            : 0;
-        _modelText = ModelIdText(Math.Max(0, value + delta));
-    }
-
-    private void ApplyModelId(ActorId id)
-    {
-        if (int.TryParse(
-                _modelText,
-                System.Globalization.NumberStyles.Integer,
-                System.Globalization.CultureInfo.InvariantCulture,
-                out var next)
-            && next >= 0)
-        {
-            ModelChanged(_integration.SetModel(id, next), "Model id");
-            return;
-        }
-        _notices.Report(Outcome.Fail("Must be a whole number."), "Model id", refusal: true);
-    }
+    private void ApplyModelId(ActorId id, int value) =>
+        ModelChanged(_integration.SetModel(id, value), "Model id");
 
     /// <summary>Reports a model change and reads the numeric field again.</summary>
     private void ModelChanged(Outcome result, string what)
@@ -590,15 +557,15 @@ public sealed partial class AppearancePane
             ModelEntryName,
             _modelEntryKey,
             selectedKey,
-            ModelCatalogLoadStatus(),
-            ModelPickerOptions());
+            options: ModelPickerOptions());
     }
 
     /// <summary>Updates the open picker and applies its frozen actor selection.</summary>
     private void DrainModelPicker()
     {
         _modelPicker.Update(ModelPickerOptions());
-        _modelPicker.SetLoadStatus(ModelCatalogLoadStatus());
+        _modelPicker.SetLoadStatus(_modelCatalog.IsLoaded ? null : _modelLoader.LastError,
+            _modelCatalog.IsLoaded ? null : "Building model catalog…");
         if (_modelPicker.Draw() is not { } pick
             || _modelPickerActor is not { } target)
             return;
@@ -634,11 +601,6 @@ public sealed partial class AppearancePane
             limit: 400);
         return _modelMemo;
     }
-
-    private string? ModelCatalogLoadStatus() =>
-        _modelCatalog.IsLoaded
-            ? null
-            : _modelLoader.LastError ?? "Building model catalog…";
 
     /// <summary>Combines sheet kind and row id into a stable picker key.</summary>
     private string ModelRowKey(ModelCatalogEntry entry)
@@ -754,8 +716,8 @@ public sealed partial class AppearancePane
 
         form.Actions("Appearance", actions =>
         {
-            actions.Button("Open in Glamourer",
-                () => _notices.Report(_integration.OpenGlamourer(actor).Outcome, "Open in Glamourer"),
+            actions.Button("Glamourer",
+                () => _notices.Report(_integration.OpenGlamourer(actor).Outcome, "Glamourer"),
                 disabled: !glamourer.Available,
                 help: glamourer.Available ? null : glamourer.Detail);
             actions.Button("Redraw",
@@ -802,27 +764,14 @@ public sealed partial class AppearancePane
         PresentationOverrides owned,
         PresentationReading reading)
     {
-        void ColorCell(
-            FormPairCell cell, string what,
-            PresentationModel model)
+        form.ColorWells(string.Empty, wells =>
         {
-            ImGui.SetCursorScreenPos(cell.Center(
-                ActiveTheme.Controls.ColorWellSize));
-            ColorWell(
-                $"appearance-tint-{what}",
-                TintFor(owned, reading, model) ?? Vector4.One,
-                value => _notices.Report(
-                    _values.SetTint(actor, model, value), what));
-        }
-
-        form.Cells(cells =>
-        {
-            cells.Cell("Character", cell =>
-                ColorCell(cell, "Character", PresentationModel.Character));
-            cells.Cell("Main", cell =>
-                ColorCell(cell, "Main", PresentationModel.MainHand));
-            cells.Cell("Off", cell =>
-                ColorCell(cell, "Off", PresentationModel.OffHand));
+            void Tint(string label, PresentationModel model) =>
+                wells.Well(label, TintFor(owned, reading, model) ?? Vector4.One,
+                    value => _notices.Report(_values.SetTint(actor, model, value), label));
+            Tint("Character", PresentationModel.Character);
+            Tint("Main", PresentationModel.MainHand);
+            Tint("Off", PresentationModel.OffHand);
         }, help: "White leaves a model unchanged");
     }
 
@@ -940,8 +889,14 @@ public sealed partial class AppearancePane
         IntegrationOverrides external)
     {
         var operation = _characterFiles.Progress;
-        if (_characterFiles.Busy && operation is { } running)
+        if (_characterFiles.Busy)
         {
+            if (operation is not { } running)
+            {
+                form.Progress("Import", 0f, "Waiting for actor", _characterFiles.Cancel,
+                    cancelHelp: "Stop the import and keep the new actor in the scene.");
+                return;
+            }
             string readout = running.BytesTotal > 0
                 ? $"{running.FilesDone}/{running.FilesTotal} · {running.BytesDone / (1024.0 * 1024.0):0.0} MB"
                 : running.FileName;
@@ -966,9 +921,6 @@ public sealed partial class AppearancePane
             bool showReset = mcdfOwnedNow || cleanupPending;
             var penumbra = _integration.Penumbra;
             var glamourer = _integration.Glamourer;
-            // Character data leaves Poser only for an actor Poser spawned or
-            // the player's own character; a friend posed in GPose is not
-            // the user's to export.
             bool owned = _scene.Snapshot.FindActor(actor)?.IsOwned ?? false;
             bool exportable =
                 owned && penumbra.Available && glamourer.Available && !mcdfOwnedNow;
@@ -986,7 +938,7 @@ public sealed partial class AppearancePane
                         () => OpenMcdfExport(actor),
                         disabled: !exportable,
                         help: !owned
-                            ? "Only an actor you spawned or your own character can be exported"
+                            ? "Export your own character or an actor you spawned or adopted"
                             : !penumbra.Available
                             ? penumbra.Detail
                             : !glamourer.Available
@@ -1061,10 +1013,9 @@ public sealed partial class AppearancePane
         _mcdfImportBrowser.Open(_mcdfPath, chosen =>
         {
             _mcdfPath = System.IO.Path.GetDirectoryName(chosen) ?? _mcdfPath;
-            var result = _characterFiles.Spawn(chosen);
+            var result = _characterFiles.Spawn(chosen, _addMcdfToLibrary ? AddToLibrary : null);
             if (result.Handle is { } body) select(body);
             else _notices.Report(new Outcome(false, result.Detail), "Actor from character file");
-            if (result.Handle is not null) AddToLibraryIfChosen(chosen);
         });
     }
 
@@ -1073,19 +1024,16 @@ public sealed partial class AppearancePane
         _mcdfImportBrowser.Open(_mcdfPath, chosen =>
         {
             _mcdfPath = System.IO.Path.GetDirectoryName(chosen) ?? _mcdfPath;
-            var imported = _characterFiles.Import(actor, chosen);
+            var imported = _characterFiles.Import(actor, chosen, _addMcdfToLibrary ? AddToLibrary : null);
             ExternalChanged(imported, "Character file (MCDF) ▸ Import");
-            if (imported.Success) AddToLibraryIfChosen(chosen);
         });
     }
 
     /// <summary>Copies the chosen character file into the MCDF library when the
     /// import dialog's option is on. The copy never affects the import itself.</summary>
-    private void AddToLibraryIfChosen(string path)
+    private void AddToLibrary(AppliedCharacterFile file)
     {
-        if (!_addMcdfToLibrary)
-            return;
-        _characterLibrary.AddAsync(path).ContinueWith(task =>
+        _characterLibrary.AddAsync(file).ContinueWith(task =>
         {
             var added = task.IsCompletedSuccessfully
                 ? task.Result
@@ -1126,7 +1074,7 @@ public sealed partial class AppearancePane
         {
             _mcdfPath = System.IO.Path.GetDirectoryName(chosen) ?? _mcdfPath;
             var begun = _characterFiles.Export(
-                actor, chosen, $"{description} — exported by Poser");
+                actor, chosen, $"{description} — exported by Poser", _mcdfExportBrowser.CreateOnly);
             _notices.Report(begun.Outcome, "Character file (MCDF) ▸ Export");
         });
     }

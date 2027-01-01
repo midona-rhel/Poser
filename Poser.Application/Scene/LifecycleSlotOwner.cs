@@ -21,8 +21,7 @@ public sealed class LifecycleSlotOwner<TInstance, TSlot>
     private readonly Action<TSlot, TInstance?> _setCurrent;
     private readonly Func<TSlot, bool> _captureAndRemove;
     private readonly Func<TSlot, bool> _restore;
-    private readonly bool _retainAliases;
-    private readonly EditHistory? _history;
+    private readonly EditHistory _history;
     private readonly Func<TInstance, TransformTargetId?>? _transformTarget;
 
     public LifecycleSlotOwner(
@@ -31,8 +30,7 @@ public sealed class LifecycleSlotOwner<TInstance, TSlot>
         Action<TSlot, TInstance?> setCurrent,
         Func<TSlot, bool> captureAndRemove,
         Func<TSlot, bool> restore,
-        bool retainAliases = false,
-        EditHistory? history = null,
+        EditHistory history,
         Func<TInstance, TransformTargetId?>? transformTarget = null)
     {
         _create = create;
@@ -40,12 +38,25 @@ public sealed class LifecycleSlotOwner<TInstance, TSlot>
         _setCurrent = setCurrent;
         _captureAndRemove = captureAndRemove;
         _restore = restore;
-        _retainAliases = retainAliases;
         _history = history;
         _transformTarget = transformTarget;
     }
 
-    public int Count => _slots.Count;
+    public void RecordCreation(TSlot slot, string description, Func<IReadOnlyList<SelectionId>?>? scope = null) =>
+        _history.Append(new SceneLifecyclePatch(description, () => CaptureAndRemove(slot), () => Restore(slot))
+        {
+            ResolveAffectedEntities = scope,
+        });
+
+    public bool Remove(TSlot slot, string description, Func<IReadOnlyList<SelectionId>?>? scope = null)
+    {
+        if (!CaptureAndRemove(slot)) return false;
+        _history.Append(new SceneLifecyclePatch(description, () => Restore(slot), () => CaptureAndRemove(slot))
+        {
+            ResolveAffectedEntities = scope,
+        });
+        return true;
+    }
 
     public TSlot SlotFor(TInstance instance)
     {
@@ -77,12 +88,10 @@ public sealed class LifecycleSlotOwner<TInstance, TSlot>
         // for entities that are gone. Keep the old move target first, so its
         // undo steps survive the refresh.
         if (previous is not null && _transformTarget?.Invoke(previous) is { } target)
-            _history?.RetainLifecycleTarget(target, () =>
+            _history.RetainLifecycleTarget(target, () =>
                 _current(slot) is { } live ? _transformTarget(live) : null);
         if (!_captureAndRemove(slot))
             return false;
-        if (previous is not null && !_retainAliases)
-            _slots.Remove(previous);
         _setCurrent(slot, null);
         return true;
     }
@@ -96,10 +105,8 @@ public sealed class LifecycleSlotOwner<TInstance, TSlot>
         return true;
     }
 
-    public void BindCurrent(TSlot slot, TInstance instance)
+    private void BindCurrent(TSlot slot, TInstance instance)
     {
-        if (!_retainAliases && _current(slot) is { } previous)
-            _slots.Remove(previous);
         _setCurrent(slot, instance);
         _slots[instance] = slot;
     }

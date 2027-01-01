@@ -18,9 +18,9 @@ namespace Poser.Game.Posing;
 public sealed class ActorResetControl(
     SceneSession scene, TransformCommands transforms, PoseEditService poses,
     IEntityBindings bindings, ISkeletonService skeletons, IBonePosingService posing,
-    IExpressionService expressions, IPoseImportCommands imports,
+    IExpressionRuntimePort expressions, IPoseImportCommands imports,
     GazeSession gaze, IAnimationPlayback animation,
-    ActorPresentationSession presentation, ActorModelIdSession models, IntegrationReset integration,
+    ActorPresentationSession presentation, ActorModelIdSession models, IntegrationSelectors integration,
     EditHistory history, ValueJournal values, IActorStateSnapshots snapshots,
     IActorReplacements replacements)
     : IActorResetControl
@@ -87,7 +87,7 @@ public sealed class ActorResetControl(
             }
             catch (Exception ex) { failures.Add($"{name}: {ex.Message}"); }
         }
-        Run("Expression", () => { var r = WithActor(actor, expressions.ResetExpression); return (r.Success, r.Detail); });
+        Run("Expression", () => { var r = expressions.Write(actor, [], reset: true); return (r.Success, r.Detail); });
         Run("Gaze", () => { var r = gaze.ResetWithoutUndoStep(actor); return (r.Success, r.Detail); });
         Run("Pose", () =>
         {

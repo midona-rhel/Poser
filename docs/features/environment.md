@@ -1,6 +1,6 @@
 # Environment
 
-The environment is everything about the area around your scene that isn't a thing you can select: the time of day, the weather, the sky, the lighting, fog, rain and wind. Press **Environment** at the top of the main window to open it. It has four tabs in the middle of the window: **Lighting**, **Sky**, **Atmosphere** and **World**.
+The environment is everything about the area around your scene that isn't a thing you can select: the time of day, the weather, the sky, the lighting, fog, rain and wind. Choose **Environment** on the floating toolbar or at the top of the main window. It has four tabs in the middle of the window: **Lighting**, **Sky**, **Atmosphere** and **World**.
 
 Most sections start with a **Natural** switch. While it's on, the game runs that part of the environment as usual. As soon as you change a value in the section, Poser takes it over and holds your value, and turning **Natural** back on hands it back to the game.
 
@@ -36,7 +36,7 @@ Most sections start with a **Natural** switch. While it's on, the game runs that
 
 **Rendering** has **Freeze water**, which stops every water surface in the area, and **Restore water**, which unfreezes it when you leave GPose. **Release all** hands every section Poser has taken over back to the game at once.
 
-**Festivals** shows the area as it looks during a seasonal festival. Press **Add festival** to pick one, choose which stage of it the area shows, and **Remove** a festival to take it away again. **Reset** puts the area's own festivals back.
+**Festivals** shows the area as it looks during a seasonal festival. Press **Add festival** to pick one, choose which stage of it the area shows, and **Remove** a festival to take it away again. **Reset** puts the area's own festivals back. If you leave the area before a change takes effect, Poser discards it.
 
 ## Saving the environment
 

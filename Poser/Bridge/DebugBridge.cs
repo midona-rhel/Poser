@@ -50,6 +50,7 @@ public sealed partial class DebugBridge : IDisposable
     private readonly StableBindingRegistry _bindings;
     private readonly Game.Scene.SceneLifecycleHistory _lifecycle;
     private readonly ISceneCreation _creation;
+    private readonly IPendingSceneCreation _pendingCreation;
     private readonly global::Poser.Game.Integration.PenumbraIpc _penumbra;
     private readonly global::Poser.Application.Integration.IGlamourerPort _glamourer;
     private readonly global::Poser.Application.Integration.ICustomizePlusPort _customizePlus;
@@ -78,7 +79,7 @@ public sealed partial class DebugBridge : IDisposable
     // the way a person would. Every other route starts something.
     private static readonly HashSet<string> RoutesAllowedWhileBusy = new(StringComparer.Ordinal)
     {
-        "/actors", "/history", "/bone", "/bones", "/bonediff", "/state", "/rig", "/resources", "/log",
+        "/actors", "/history", "/bone", "/bones", "/bonediff", "/state", "/resources", "/log",
         "/screenshot", "/cameras", "/groups", "/layers", "/glamstate", "/wardrobe", "/customize",
         "/uidrag", "/uiinput", "/uiwindows", "/uiscale", "/uiprobestate", "/shortcut", "/gamekeys",
         "/bakestate", "/importstate", "/profile", "/natives", "/appearanceevidence", "/penumbraidentity",
@@ -94,7 +95,10 @@ public sealed partial class DebugBridge : IDisposable
         // These routes read when they are given nothing to change.
         bool reads = path switch
         {
+            "/sceneautosaveconfig" => !query.ContainsKey("mode"),
             "/scene" => !query.ContainsKey("path"),
+            "/rig" => !query.ContainsKey("allEars"),
+            "/selectionremove" => !query.ContainsKey("start"),
             "/ik" => query.GetValueOrDefault("action", "read") == "read",
             "/posefile" => query.GetValueOrDefault("action", "read") == "read",
             "/loop" or "/physicsfreeze" or "/scrubfallback" or "/positionlock" => !query.ContainsKey("on"),
@@ -145,7 +149,7 @@ public sealed partial class DebugBridge : IDisposable
         IActorManager actors,
         StableBindingRegistry bindings,
         Game.Scene.SceneLifecycleHistory lifecycle,
-        ISceneCreation creation,
+        ISceneCreation creation, IPendingSceneCreation pendingCreation,
         global::Poser.Game.Integration.PenumbraIpc penumbra,
         global::Poser.Application.Integration.IGlamourerPort glamourer,
         global::Poser.Application.Integration.ICustomizePlusPort customizePlus,
@@ -230,6 +234,7 @@ public sealed partial class DebugBridge : IDisposable
         _bindings = bindings;
         _lifecycle = lifecycle;
         _creation = creation;
+        _pendingCreation = pendingCreation;
         _listener = new TcpListener(IPAddress.Loopback, Port);
         try
         {
@@ -366,10 +371,27 @@ public sealed partial class DebugBridge : IDisposable
 
     // ── Routing ─────────────────────────────────────────────────────────
 
+    private Task<string> SaveReport(Dictionary<string, string> query) =>
+        _framework.RunOnFrameworkThread(() =>
+        {
+            if (HeldByRunningAction("/issuereport", query) is { } refusal)
+                return refusal;
+            var reports = (Application.Diagnostics.IIssueReports)_services.GetService(typeof(Application.Diagnostics.IIssueReports))!;
+            var result = reports.Save(query.GetValueOrDefault("scene") == "1", out var saved);
+            return result.Success
+                ? Json(new { ok = true, saved, timedOut = false })
+                : Json(new { ok = false, failure = result.Detail, timedOut = false });
+        });
+
     private Task<string> Route(string path, Dictionary<string, string> query)
     {
+        // Fixture requests must always pass the session check before dispatch.
+        if (query.ContainsKey("fixtureActor") || query.ContainsKey("fixtureSession"))
+            return _framework.RunOnFrameworkThread(() => RouteOnFramework(path, query));
         switch (path)
         {
+            case "/issuereport":
+                return SaveReport(query);
             case "/":
             case "/help":
                 return Task.FromResult(Json(new
@@ -406,7 +428,7 @@ public sealed partial class DebugBridge : IDisposable
                         "/actors",
                         "/busy (the action that is running, such as Import pose, or null; other actions wait for it)",
                         "/selection?actors=INDEX,INDEX or entity=EXACT_ID or entities=EXACT_ID,EXACT_ID (omit to read; empty actors/entities to clear)",
-                        "/selectionremove?start=1 (normal selected-entity removal; omit start to read completion)",
+                        "/selectionremove?start=1&expected=id,id (normal selected-entity removal; omit start to read completion)",
                         "/shortcut?chord=Ctrl%2BI&kind=Down|Held|Released (probes configured bindings; no binding edits)",
                         "/gpose?action=leave|enter (leaves or enters GPose like the game's /gpose)",
                         "/cpose (runs the game's /cpose on your character; use it outside GPose)",
@@ -416,8 +438,9 @@ public sealed partial class DebugBridge : IDisposable
                         "/parenting (read), ?create=collider|light, ?child=ID&parent=ID|none, ?child=ID&dx=NUMBER&dy=NUMBER&dz=NUMBER&yaw=DEGREES&scale=NUMBER, ?child=ID&remove=1",
                         "/bodycolliders?actor=NAME|INDEX (generate through the normal command)",
                         "/cameras (read-only camera values; no scene file written)",
-                        "/camera?create=Free|Game or ?camera=NAME&action=live|angle|pan|roll|fov&x=NUMBER&y=NUMBER (application commands)",
+                        "/camera?create=Free|Game or ?camera=NAME&action=live|angle|pan|roll|fov|dolly|zoom&x=NUMBER&y=NUMBER (application commands)",
                         "/camera?camera=NAME&action=probe-native-pan&x=NUMBER&y=NUMBER (Debug: native pan for camera-rest recording tests)",
+                        "/sceneadd?path=ABSOLUTE_PATH&placement=AsSaved (new actors, props, lights and overlays only)",
                         "/scene", "/scene?path=ABSOLUTE_PATH&placement=AsSaved|InFrontOfCamera&clear=true|false&relativeToOrigin=true|false",
                         "/groups", "/group?action=create&name=NAME&members=SELECTION_ID,SELECTION_ID|add&group=ID&member=SELECTION_ID|nest&parent=ID&child=ID|remove&group=ID",
                         "/catalogmodels?actor=NAME|INDEX&limit=20", "/actormodel?actor=NAME|INDEX&model=ID|reset=true or ?spawn=MODEL_ID",
@@ -432,7 +455,7 @@ public sealed partial class DebugBridge : IDisposable
                         "/bone?actor=NAME|INDEX&name=BONE&partial=0 (evaluated/raw plus full authored modification)",
                         "/bonepresetaction?actor&name=BONE&slot=Character&partial=0&map=Body|Face&operation=Add|Remove (omit operation to inspect)",
                         "/uiinput?x=SCREEN_X&y=SCREEN_Y&button=0&down=1|0&key=Enter&text=TEXT&wheel=AMOUNT",
-                        "/uidrag?x=START_X&y=START_Y&toX=END_X&toY=END_Y&frames=12 (read status without coordinates; cancel=1 releases)",
+                        "/uidrag?x=START_X&y=START_Y&toX=END_X&toY=END_Y&frames=12&ctrl=0 (ctrl=1 holds Ctrl, read status without coordinates; cancel=1 releases)",
                         "/uiwindows (read); ?name=EXACT_POSER_WINDOW_NAME&open=true|false&x=SCREEN_X&y=SCREEN_Y&width=PIXELS&height=PIXELS controls a registered Poser window",
                         "/uiscale (read-only Dalamud scale, viewport pixels and frame telemetry)",
                         "/referenceimages (read) or ?add=ABSOLUTE_IMAGE_PATH or ?remove=RETURNED_ID",
@@ -483,6 +506,15 @@ public sealed partial class DebugBridge : IDisposable
                         "/watch?actor", "/dump?actor", "/findclocks?actor",
                         "/clone?actor", "/dupepose?actor",
                         "/log?lines=200&filter=REGEX",
+                        "/actorname", "/bake", "/bakestate", "/bonediff", "/bones",
+                        "/cancel", "/clips", "/clothingonly", "/collections", "/destroy",
+                        "/dupe", "/envhold", "/equip", "/fonts", "/gameui",
+                        "/gazelock", "/gazeparts", "/gazeprobe", "/grouptransform", "/idlecheck",
+                        "/idleexport", "/importstate", "/interior", "/library", "/lifetimetrace",
+                        "/meta", "/movediag", "/natives", "/peek", "/placement",
+                        "/poke", "/redraw", "/releasenotes", "/rotatebone", "/scalebone",
+                        "/setcollection", "/sigscan", "/spawncatalog", "/spawnobject", "/testlight",
+                        "/worldobjects", "/writelog",
                     },
                 }));
             case "/log":
@@ -502,19 +534,19 @@ public sealed partial class DebugBridge : IDisposable
             case "/autosavelibrary":
                 return _framework.RunOnFrameworkThread(() => Json(AutoSaveLibraryCommand(query)));
             case "/sceneautosaveconfig":
-                return _framework.RunOnFrameworkThread(() => Json(SceneAutoSaveConfigCommand(query)));
+                return _framework.RunOnFrameworkThread(() => HeldByRunningAction(path, query) ?? Json(SceneAutoSaveConfigCommand(query)));
             case "/idleexport":
                 return ExportIdle(query);
             case "/idlecheck":
                 if (query.TryGetValue("repackage", out var destination))
-                    return _framework.RunOnFrameworkThread(() => Json(Game.Animation.IdleModDiagnostics.Repackage(
+                    return _framework.RunOnFrameworkThread(() => HeldByRunningAction(path, query) ?? Json(Game.Animation.IdleModDiagnostics.Repackage(
                         query["path"], destination, query["race"], query["face"], _idleData, _idleScanner)));
                 return _framework.RunOnFrameworkThread(() => Json(Game.Animation.IdleModDiagnostics.Inspect(
                     query["path"], query["race"], query["face"], _idleData, _idleScanner)));
             case "/peek":
                 return Task.FromResult(Peek(query));
             case "/poke":
-                return Task.FromResult(Poke(query));
+                return _framework.RunOnFrameworkThread(() => HeldByRunningAction(path, query) ?? Poke(query));
             default:
                 return _framework.RunOnFrameworkThread(() => RouteOnFramework(path, query));
         }
@@ -565,8 +597,18 @@ public sealed partial class DebugBridge : IDisposable
             height = texture.Height, data = Convert.ToBase64String(stream.ToArray()) });
     }
 
+    private string? FixtureSession =>
+        ((Application.Lifecycle.ISessionGenerationSource)_services.GetService(
+            typeof(Application.Lifecycle.ISessionGenerationSource))!).ActiveSessionGeneration?.Value.ToString("N");
+
     private string RouteOnFramework(string path, Dictionary<string, string> query)
     {
+        if ((query.ContainsKey("fixtureActor") || query.ContainsKey("fixtureSession"))
+            && (!query.Remove("fixtureSession", out var session) || session != FixtureSession
+                || !query.Remove("fixtureActor", out var expectedActor)
+                || !_gpose.IsGPosing || _actors.Actors.Count == 0
+                || _bindings.GetActorId(_actors.Actors[0])?.LogicalId.ToString("N") != expectedActor))
+            return Json(new { fixtureChanged = true, error = "GPose or Actor 1 changed. The check stopped." });
         if (HeldByRunningAction(path, query) is { } waitMessage) return waitMessage;
         if (path == "/parenting") return ParentingProbe(query);
         switch (path)
@@ -627,19 +669,6 @@ public sealed partial class DebugBridge : IDisposable
                 }
                 return Json(new { ok = true });
             }
-            case "/issuereport":
-            {
-                // Saves an issue report the way the report dialog's Save does, and
-                // waits for it. scene=1 includes the scene.
-                var reports = (Application.Diagnostics.IIssueReports)_services.GetService(typeof(Application.Diagnostics.IIssueReports))!;
-                string? saved = null, failure = null;
-                using var finished = new System.Threading.ManualResetEventSlim();
-                _framework.RunOnFrameworkThread(() => reports.Save(query.GetValueOrDefault("scene") == "1",
-                    path => { saved = path; finished.Set(); },
-                    error => { failure = error; finished.Set(); })).Wait();
-                finished.Wait(TimeSpan.FromMinutes(3)); // a report with the scene can take a minute
-                return Json(new { ok = saved != null, saved, failure, timedOut = saved == null && failure == null });
-            }
             case "/loads":
             {
                 // How many loads of Poser are still in memory. Each Debug deploy loads a
@@ -673,6 +702,8 @@ public sealed partial class DebugBridge : IDisposable
                     var keys = names.Split(',', StringSplitOptions.RemoveEmptyEntries)
                         .Select(name => Enum.Parse<Dalamud.Game.ClientState.Keys.VirtualKey>(name, true)).ToArray();
                     int frames = int.Parse(query.GetValueOrDefault("frames", "60"), CultureInfo.InvariantCulture);
+                    if (frames <= 0 || keys.Length == 0)
+                        return Json(new { error = "Choose keys and a positive frame count." });
                     // mode=messages sends real key messages, which Dalamud and other
                     // plugins also see; the default writes the game's input frame only.
                     if (query.GetValueOrDefault("mode") == "messages")
@@ -742,17 +773,26 @@ public sealed partial class DebugBridge : IDisposable
             }
             case "/selectionremove":
             {
-                if (query.GetValueOrDefault("start") == "1"
-                    && _selectionRemovalProbe is not { IsCompleted: false })
+                if (query.GetValueOrDefault("start") == "1")
                 {
+                    if (_selectionRemovalProbe is { IsCompleted: false })
+                        return Json(new { error = "A removal is already running." });
+                    var selected = _sceneSession.Selection.Selected.ToArray();
+                    if (selected.Length == 0 || !query.TryGetValue("expected", out var expected)
+                        || !selected.Select(id => id.ToString()).Order(StringComparer.Ordinal)
+                            .SequenceEqual(expected.Split(',').Order(StringComparer.Ordinal)))
+                        return Json(new { error = "The selection changed. Nothing was removed." });
                     var actions = (ISelectedEntityActions)_services.GetService(typeof(ISelectedEntityActions))!;
-                    _selectionRemovalProbe = actions.Remove(_sceneSession.Selection.Selected.ToArray());
+                    _selectionRemovalProbe = actions.Remove(selected);
                 }
                 if (_selectionRemovalProbe is null) return Json(new { started = false });
                 if (!_selectionRemovalProbe.IsCompleted) return Json(new { running = true });
                 if (!_selectionRemovalProbe.IsCompletedSuccessfully)
                     return Json(new { error = _selectionRemovalProbe.Exception?.GetBaseException().Message ?? "Removal cancelled." });
-                return Json(new { running = false, result = _selectionRemovalProbe.Result });
+                var result = _selectionRemovalProbe.Result;
+                var removed = result.Items.Where(item => item.Status == SelectionRemovalStatus.Removed)
+                    .Select(item => item.Id.ToString()).ToArray();
+                return Json(new { running = false, result, removed, complete = removed.Length == result.Items.Count });
             }
             case "/uidrag":
                 return UiDrag(query);
@@ -883,8 +923,11 @@ public sealed partial class DebugBridge : IDisposable
                     y = Dalamud.Bindings.ImGui.ImGui.GetMainViewport().Pos.Y,
                 } });
             }
+            case "/sceneadd":
             case "/scene":
             {
+                if (path == "/sceneadd" && UnknownParameter(query, "path", "placement") is { } unknown)
+                    return unknown;
                 if (query.GetValueOrDefault("cancel") == "1") _scenes.Cancel();
                 if (!query.TryGetValue("path", out var scenePath))
                     return Json(new { gpose = _gpose.IsGPosing, busy = _scenes.Busy,
@@ -909,8 +952,20 @@ public sealed partial class DebugBridge : IDisposable
                         saveOptions = saveOptions with { IncludeAnimation = true };
                     if (query.GetValueOrDefault("appearance") == "1")
                         saveOptions = saveOptions with { IncludeModdedAppearance = true };
-                    var saved = _scenes.BeginSave(scenePath, options: saveOptions);
+                    var saved = _scenes.BeginSave(scenePath, options: saveOptions with { CreateOnly = true });
                     return Json(new { ok = saved.Success, saved.Detail, progress = _scenes.Progress });
+                }
+                var placement = path == "/sceneadd"
+                    ? global::Poser.Domain.Scene.ObjectPlacementMode.AsSaved : _scenePreferences.Options.Placement;
+                if (query.TryGetValue("placement", out var requestedPlacement)
+                    && (!Enum.TryParse<global::Poser.Domain.Scene.ObjectPlacementMode>(
+                            requestedPlacement, true, out placement)
+                        || !Enum.IsDefined(placement)))
+                    return Json(new { error = "Unknown scene placement mode." });
+                if (path == "/sceneadd")
+                {
+                    var added = BridgeLibraryActions.AddScene(scenePath, placement);
+                    return Json(new { ok = added.Success, added.Detail, progress = _scenes.Progress });
                 }
                 bool clear = false;
                 if (query.TryGetValue("clear", out var requestedClear)
@@ -925,12 +980,6 @@ public sealed partial class DebugBridge : IDisposable
                     ClearExistingScene = clear,
                     PlaceRelativeToCurrentOrigin = relativeToOrigin,
                 };
-                var placement = options.Placement;
-                if (query.TryGetValue("placement", out var requestedPlacement)
-                    && (!Enum.TryParse<global::Poser.Domain.Scene.ObjectPlacementMode>(
-                            requestedPlacement, true, out placement)
-                        || !Enum.IsDefined(placement)))
-                    return Json(new { error = "Unknown scene placement mode." });
                 if (!_anchors.TryCurrentFor(placement, out var position, out var yaw, out var refusal))
                     return Json(new { error = refusal });
                 var result = _scenes.BeginLoad(scenePath, options with
@@ -986,7 +1035,7 @@ public sealed partial class DebugBridge : IDisposable
                         camera.Name, camera.Kind, camera.IsDefault, camera.IsLive,
                         camera.IsLocked, camera.MovementEnabled,
                         camera.MovementSpeed, camera.MouseSensitivity,
-                        camera.Angle, camera.Pan, camera.Roll, camera.Zoom, camera.FoV,
+                        camera.Angle, camera.Pan, camera.Roll, camera.Zoom, camera.FoV, camera.BaseFoV, camera.DelimitCamera,
                         camera.PositionOffset, camera.TargetOffset, camera.WorldPosition,
                         camera.FixedPosition, camera.Position, camera.Rotation,
                         camera.TargetActorName, camera.IsTargetLocked,
@@ -1018,6 +1067,7 @@ public sealed partial class DebugBridge : IDisposable
                     "angle" => _cameraControl.Set(cameraId, Application.Presentation.CameraProperties.Angle, new(Number("x"), Number("y"))),
                     "pan" => _cameraControl.Set(cameraId, Application.Presentation.CameraProperties.Pan, new(Number("x"), Number("y"))),
                     "roll" => _cameraControl.Set(cameraId, Application.Presentation.CameraProperties.Roll, Number("x")),
+                    "dolly" => _cameraControl.DollyZoom(cameraId, Number("x")),
                     "fov" => _cameraControl.Set(cameraId, Application.Presentation.CameraProperties.FoV, Number("x")),
                     "zoom" => _cameraControl.Set(cameraId, Application.Presentation.CameraProperties.Zoom, Number("x")),
                     _ => new Domain.Outcome(false, "Unknown camera command."),
@@ -1174,8 +1224,8 @@ public sealed partial class DebugBridge : IDisposable
                 // Scrubs write the clock directly (on=1) or seek the way the game does (on=0).
                 // Without on, this only reads which one is used.
                 if (query.TryGetValue("on", out var fallbackOn))
-                    global::Poser.Game.Animation.AnimationScrubRuntimePort.ForceFallback = fallbackOn == "1";
-                return Json(new { fallback = global::Poser.Game.Animation.AnimationScrubRuntimePort.ForceFallback });
+                    global::Poser.Game.Animation.TimelineSeekService.ForceFallback = fallbackOn == "1";
+                return Json(new { fallback = global::Poser.Game.Animation.TimelineSeekService.ForceFallback });
             case "/physicsfreeze":
             {
                 // The scene's physics freeze (the patch at PartialSkeleton.SetBoneModelSpace+0x346/+0x34F).
@@ -1401,21 +1451,23 @@ public sealed partial class DebugBridge : IDisposable
                 var r = _animation.Resume(id);
                 return Json(new { ok = r.Success, r.Detail, state = State(id, actor) });
             }
+            case "/seeklayer":
             case "/scrub":
             {
                 if (!query.TryGetValue("time", out var t)
                     || !float.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out var time))
                     return Json(new { error = "time (seconds) is required" });
-                var control = _animation.FindSlotControl(id, Slot());
-                if (control == null)
-                    return Json(new { ok = false, error = "no live control on that slot" });
-                var scrubOwner = Guid.NewGuid();
-                var begun = _animation.BeginScrub(id, control.Id, scrubOwner, Slot());
-                if (!begun.Success)
-                    return Json(new { ok = false, step = "begin", begun.Detail });
-                var moved = _animation.UpdateScrub(id, time, scrubOwner);
-                _animation.EndScrub(scrubOwner);
-                return Json(new { ok = moved.Success, moved.Detail, state = State(id, actor) });
+                var slot = Slot();
+                bool ended = _animation.EndedLength(id, slot) != null;
+                if (!ended && path == "/seeklayer")
+                {
+                    var seek = _animation.SeekLayer(id, slot, time);
+                    return Json(new { ok = seek.Success, seek.Detail, replayed = false });
+                }
+                var owner = Guid.NewGuid();
+                var moved = _animation.ScrubTo(id, slot, owner, time);
+                _animation.EndScrub(owner);
+                return Json(new { ok = moved.Success, moved.Detail, replayed = ended && moved.Success, state = State(id, actor) });
             }
             case "/wear":
             {
@@ -1448,8 +1500,8 @@ public sealed partial class DebugBridge : IDisposable
                         time = control?.Time,
                         duration = control?.Duration,
                         nativeSpeed = reading?.SpeedFor(slot),
-                        speed = owned.SlotSpeeds.TryGetValue(slot, out var sp) ? sp : (float?)null,
-                        weight = _animation.WeightFor(id, slot),
+                        speed = owned.SpeedFor(slot),
+                        weight = owned.WeightFor(slot),
                         loopWanted = owned.LoopWantedSlots.Contains(slot),
                         ended = _animation.EndedLength(id, slot),
                     });
@@ -1526,8 +1578,7 @@ public sealed partial class DebugBridge : IDisposable
                             entry.Name, entry.EmoteId, entry.TimelineId, slot = entry.Slot.ToString(),
                         }),
                     });
-                var actions = (IAnimationActions)_services.GetService(typeof(IAnimationActions))!;
-                var r = actions.ApplyGeneral(id, named[pick], query.GetValueOrDefault("start", "1") != "0");
+                var r = _animation.ApplyGeneral(id, named[pick], query.GetValueOrDefault("start", "1") != "0");
                 var played = _animation.GeneralFor(id)?.Played;
                 return Json(new { ok = r.Success, r.Detail, played = played?.TimelineId, slot = played?.Slot.ToString() });
             }
@@ -1551,21 +1602,6 @@ public sealed partial class DebugBridge : IDisposable
                 int pose = int.TryParse(query.GetValueOrDefault("pose", "0"), out var pv) ? pv : 0;
                 var r = _animation.SetStance(id, stance, pose);
                 return Json(new { ok = r.Success, r.Detail });
-            }
-            case "/seeklayer":
-            {
-                if (!query.TryGetValue("time", out var st)
-                    || !float.TryParse(st, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds))
-                    return Json(new { error = "time (seconds) is required" });
-                bool ended = _animation.EndedLength(id, Slot()) != null;
-                if (ended)
-                {
-                    var replayed = _animation.ReplayEndedForScrub(id, Slot());
-                    if (!replayed.Success)
-                        return Json(new { ok = false, step = "replay", replayed.Detail });
-                }
-                var r = _animation.SeekLayer(id, Slot(), seconds);
-                return Json(new { ok = r.Success, r.Detail, replayed = ended });
             }
             case "/loop":
             {
@@ -1949,7 +1985,9 @@ public sealed partial class DebugBridge : IDisposable
                     return Json(new { error = "Expected one exact bound bone." });
                 var pane = ((global::Poser.UI.PropertiesContent)_services.GetService(typeof(global::Poser.UI.PropertiesContent))!).BoneMap;
                 var map = query.GetValueOrDefault("map", "Body");
-                var actions = pane.AddToPresetActions(boneId).FirstOrDefault(item => item.Label == map).SubmenuItems;
+                var notices = (UserNotices)_services.GetService(typeof(UserNotices))!;
+                var actions = pane.AddToPresetActions(boneId, notices)
+                    .FirstOrDefault(item => item.Label == map).SubmenuItems;
                 if (actions == null) return Json(new { error = "No preset actions for this actor/map." });
                 if (query.TryGetValue("operation", out var operation))
                 {
@@ -2254,7 +2292,7 @@ public sealed partial class DebugBridge : IDisposable
             list.Add(new { index, actor.Name, id = id?.ToString(), paused = id is { } aid && _animation.IsPaused(aid) });
             index++;
         }
-        return new { actors = list };
+        return new { actors = list, gpose = _gpose.IsGPosing, fixtureSession = FixtureSession };
     }
 
     private IActor? FindActor(string key)
@@ -2296,7 +2334,7 @@ public sealed partial class DebugBridge : IDisposable
         var controls = new List<object>();
         if (reading != null)
         {
-            foreach (var control in reading.Controls)
+            foreach (var control in _port.ProbeControls(id))
                 controls.Add(new { partial = control.Id.Partial, control = control.Id.Control, time = control.Time, duration = control.Duration, speed = control.PlaybackSpeed });
         }
         return new
@@ -2343,7 +2381,7 @@ public sealed partial class DebugBridge : IDisposable
                 baseTimeline = owned.BaseTimeline,
                 selected = owned.SelectedSlots,
                 looped = owned.LoopedSlots,
-                slotSpeeds = owned.SlotSpeeds,
+                slotSpeeds = owned.SlotSpeeds.ToDictionary(pair => pair.Key, pair => pair.Value.Current),
                 overallSpeed = owned.OverallSpeed,
             },
         };

@@ -44,6 +44,13 @@ internal sealed class VfxOwnedAllocationLedger
     private readonly Dictionary<nint, WorldObjectIncarnation> _observed = new();
     private long _nextGeneration;
 
+    public bool Owns(nint address)
+    {
+        lock (_gate)
+            return _observed.TryGetValue(address, out var identity)
+                && (_pending.ContainsKey(identity) || _live.ContainsKey(identity));
+    }
+
     public VfxAllocationLease Reserve(nint address, IDisposable claim)
     {
         lock (_gate)

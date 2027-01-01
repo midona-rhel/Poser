@@ -39,7 +39,7 @@ public sealed class GroupSteps
 
     /// <summary>Runs <paramref name="act"/> as one step. Entries the act
     /// appends on its own fold into the step.</summary>
-    public T Run<T>(string description, Func<T> act)
+    public T Run<T>(string description, Func<T> act, SceneLifecyclePatch? members = null)
     {
         if (_assemblyDepth != 0) return act();
         var before = Capture();
@@ -59,7 +59,8 @@ public sealed class GroupSteps
         var after = CaptureFinalMembership();
         bool deferredCapture = false;
         if (!before.Equals(after))
-            _history.Append(new JournalStep(
+        {
+            var step = new JournalStep(
                 description,
                 () => Put(ref before, out deferredCapture),
                 () => Put(ref after, out deferredCapture))
@@ -67,7 +68,10 @@ public sealed class GroupSteps
                 // A restore waiting for readable member poses must not discard
                 // its preserved authored state on repeated temporary refusal.
                 OnRefusal = () => deferredCapture ? RefusalAction.Keep : RefusalAction.DropOnRepeat,
-            });
+            };
+            if (members == null) _history.Append(step);
+            else _history.RecordLifecycleBatch(description, () => _history.Append(step), members);
+        }
         return result;
     }
 

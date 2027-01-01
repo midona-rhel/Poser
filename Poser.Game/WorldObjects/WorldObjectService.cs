@@ -38,6 +38,7 @@ public sealed class WorldObjectService : IDisposable
     private int _nextId;
     private bool _disposed;
     private bool _teardownOnly;
+    private bool _waitingForCleanup;
 
     public WorldObjectService(
         IWorldObjectAccess world,
@@ -52,8 +53,7 @@ public sealed class WorldObjectService : IDisposable
         _vfx = new VfxCaptureRestore(world);
         _vfxPlayback = new VfxPlaybackControl(world, log);
         _animation = new SceneryAnimationHold(world);
-        _respawner = new WorldObjectSpawner(world, events, log,
-            IsHandleCurrent, handle => _pendingStains.Remove(handle));
+        _respawner = new WorldObjectSpawner(world, events, log, IsHandleCurrent);
         _loadingFurniture = new FurnitureLoadTracker(world, log,
             _adopted.Contains, Release);
         _restorer = new WorldObjectRestorer(world, _vfx, _respawner, log, IsHandleCurrent);
@@ -70,33 +70,28 @@ public sealed class WorldObjectService : IDisposable
             return;
         _respawner.RetryPendingTeardowns();
         _world.Pump();
-        _loadingFurniture.Pump(DateTime.UtcNow);
-        PumpRespawns(DateTime.UtcNow);
+        var now = DateTime.UtcNow;
+        _loadingFurniture.Pump(now);
+        PumpRespawns(now);
         if (_teardownOnly)
         {
-            ReleaseAll();
-            _respawner.RetryPendingTeardowns();
+            if (_adopted.Count != 0) ReleaseAll();
+            if (_waitingForCleanup && _adopted.Count == 0 && !_respawner.HasPendingTeardowns)
+                _waitingForCleanup = _teardownOnly = false;
             return;
         }
         if (_adopted.Count == 0)
             return;
-        // A stain set before the model finished loading is written here, once
-        // the model's dye data exists. Like every write below, it only goes
-        // to the same object it was set on, never to a new object the game
-        // made at the same address.
-        if (_pendingStains.Count > 0)
-            _pendingStains.RemoveWhere(pending =>
-                !_adopted.Contains(pending)
-                || !IsHandleCurrent(pending)
-                // A model that cannot be dyed stops retrying: it never gets
-                // dye data.
-                || _world.CanDyeBg(pending.Address) == false
-                || _world.WriteBgTint(pending.Address, pending.Tint));
-        var now = DateTime.UtcNow;
         foreach (var handle in _adopted)
         {
-            if (!IsHandleCurrent(handle))
+            bool replay = handle.Spawned && handle.IsVfx && handle.LoopVfx
+                && handle.VfxPlayback == VfxPlaybackState.Playing;
+            if (!replay && !handle.StainPending && !handle.NightStatePending && !handle.NightStateHeld && handle.AnimationPauseRetries == 0)
                 continue;
+            if (!IsHandleCurrent(handle)) continue;
+            if (handle.StainPending)
+                handle.StainPending = _world.CanDyeBg(handle.Address) != false
+                    && !_world.WriteBgTint(handle.Address, handle.Tint, ref handle.InitialStain);
             if (handle.NightStatePending && _world.IsBgReady(handle.Address))
             {
                 handle.NightStatePending = false;
@@ -110,10 +105,7 @@ public sealed class WorldObjectService : IDisposable
                 && _world.ReadBgNightState(handle.Address) is { } current
                 && current != handle.NightState)
                 _world.WriteBgNightState(handle.Address, handle.NightState);
-            if (!handle.Spawned || !handle.IsVfx || !handle.LoopVfx
-                || handle.VfxPlayback != VfxPlaybackState.Playing)
-                continue;
-            _vfxPlayback.ReplayIfEnded(handle, now);
+            if (replay) _vfxPlayback.ReplayIfEnded(handle, now);
         }
     }
 
@@ -162,10 +154,6 @@ public sealed class WorldObjectService : IDisposable
         }
         return _vfxPlayback.TrySetPaused(handle, paused);
     }
-
-    /// <summary>Map models whose stain is waiting for the model's dye data to
-    /// exist. Tried again every frame, the same way Stagehand does it.</summary>
-    private readonly HashSet<AdoptedWorldObject> _pendingStains = new();
 
     internal bool? CanDye(AdoptedWorldObject handle) =>
         _disposed || !IsHandleCurrent(handle)
@@ -224,8 +212,7 @@ public sealed class WorldObjectService : IDisposable
             _world.WriteFurnitureColor(handle.Address, handle.Stain, handle.Tint);
             return;
         }
-        if (!_world.WriteBgTint(handle.Address, handle.Tint))
-            _pendingStains.Add(handle);
+        handle.StainPending = !_world.WriteBgTint(handle.Address, handle.Tint, ref handle.InitialStain);
     }
 
     /// <summary>Writes the drawn opacity from the object's own values: zero when
@@ -312,13 +299,7 @@ public sealed class WorldObjectService : IDisposable
     }
 
     /// <summary>Whether Poser already holds the object at this address.</summary>
-    public bool IsAdopted(nint address)
-    {
-        foreach (var adopted in _adopted)
-            if (adopted.Address == address)
-                return true;
-        return false;
-    }
+    public bool IsAdopted(nint address) => Find(address) != null;
 
     /// <summary>The object Poser holds at this address, or null when it holds
     /// none there.</summary>
@@ -374,7 +355,7 @@ public sealed class WorldObjectService : IDisposable
         _adopted.Add(handle);
         if (handle.IsFurniture)
             _loadingFurniture.Track(handle, DateTime.UtcNow.AddSeconds(15));
-        _events.Publish(new WorldObjectListChangedEvent());
+        _events.Publish(new SceneBindingsChangedEvent());
         return handle;
     }
 
@@ -404,12 +385,6 @@ public sealed class WorldObjectService : IDisposable
     /// <summary>An object within this distance of its saved place has not moved.</summary>
     private const float ExactPlace = 0.01f;
 
-    /// <summary>The borrowed map object a saved entry means: the one with the same model
-    /// nearest to the saved place. Null when none is within <see cref="MovingObjectRange"/>.</summary>
-    public AdoptedWorldObject? FindBorrowed(string path, Vector3 mapPosition) =>
-        Nearest(_adopted.Where(item => !item.Spawned && item.IsValid),
-            item => item.Path, item => item.InitialPlacement.Position, path, mapPosition).Item;
-
     private static (T? Item, float Distance) Nearest<T>(IEnumerable<T> items, Func<T, string> pathOf,
         Func<T, Vector3> positionOf, string path, Vector3 mapPosition)
     {
@@ -425,8 +400,7 @@ public sealed class WorldObjectService : IDisposable
         return best;
     }
 
-    public AdoptedWorldObject? RestoreBorrowed(string path, Vector3 mapPosition, Transform placement,
-        bool visible, out string? detail)
+    internal AdoptedWorldObject? BorrowForLoad(string path, Vector3 mapPosition, out bool reused, out string? detail)
     {
         // Compare against where the object was first found, also when an earlier load moved
         // it. A borrowed object standing exactly at the saved place is the one. Otherwise an
@@ -439,43 +413,41 @@ public sealed class WorldObjectService : IDisposable
                 row => row!.Value.Path, row => row!.Value.Placement.Position, path, mapPosition);
         var handle = onMap.Item is { } unborrowed ? Adopt(unborrowed.Address) : borrowed.Item;
         detail = handle == null ? "The original map object could not be found near its saved position." : null;
-        if (handle != null)
-        {
-            handle.Transform = placement;
-            handle.Visible = visible;
-        }
+        reused = handle != null && ReferenceEquals(handle, borrowed.Item);
         return handle;
     }
 
     public AdoptedWorldObject? Adopt(nint address)
         => Adopt(address, null, out _);
 
-    private AdoptedWorldObject? Adopt(
-        nint address, WorldObjectIncarnation? expected, out string detail)
+    // A terminal failure allows history to retire this claim. Temporary read
+    // failures leave the step available for another attempt.
+    internal AdoptedWorldObject? Adopt(
+        nint address, WorldObjectIncarnation? expected, out string? terminalFailure)
     {
-        detail = string.Empty;
-        if (expected is { } expectedIdentity
-            && !CanReclaimBorrow(address, expectedIdentity, out detail))
-            return null;
-        if (_disposed || _teardownOnly)
-        {
-            detail = "Unable to undo: the world is unavailable.";
-            return null;
-        }
+        terminalFailure = null;
+        if (_disposed || _teardownOnly || !_world.IsAvailable) return null;
         if (Find(address) is { } existing)
         {
             if (expected is not null)
             {
-                detail = "Unable to undo: this world object is already borrowed by a newer action.";
+                terminalFailure = "Unable to undo: this world object is already borrowed by a newer action.";
                 return null;
             }
             return existing;
         }
+        // The same listing provides the path and proves the saved address is
+        // still in the world before we read its placement or resource identity.
+        var observed = RowOf(address);
+        if (expected != null && observed == null)
+        {
+            if (_world.GraphComplete)
+                terminalFailure = "Unable to undo: the original world object is no longer in the current world graph.";
+            return null;
+        }
         if (!_world.TryRead(address, out var placement))
         {
-            _log.Warning(
-                "WorldObjectService: that world object no longer exists.");
-            detail = "Unable to undo: the current world object could not be read.";
+            _log.Warning("WorldObjectService: unable to read the world object placement.");
             return null;
         }
         if (!_world.TryReadFlags(address, out var flags))
@@ -483,16 +455,12 @@ public sealed class WorldObjectService : IDisposable
         if (!_world.TryReadVisible(address, out bool visible))
             visible = true;
 
-        var observed = RowOf(address);
         string path = observed?.Path
             ?? address.ToString("X", CultureInfo.InvariantCulture);
         WorldObjectIncarnation identity;
         VfxStateSnapshot snapshot = default;
         if (!_world.TryReadIncarnation(address, out identity))
-        {
-            detail = "Unable to undo: the current world object identity could not be read.";
             return null;
-        }
         // Trust the object type the game reports, even when the file name
         // could not be read. A VFX must never be put back the way a map model
         // is, just because no path was found for it.
@@ -502,21 +470,17 @@ public sealed class WorldObjectService : IDisposable
         {
             _log.Warning(
                 $"WorldObjectService: refusing VFX {address:X}; its playback state is unavailable.");
-            detail = "Unable to undo: the current VFX state could not be read.";
             return null;
         }
         if (expected is { } expectedAfterCapture
             && !MatchesBorrowedIdentity(expectedAfterCapture, identity))
         {
-            detail = "Unable to undo: the world object at this address no longer matches the captured identity.";
+            terminalFailure = "Unable to undo: the world object at this address no longer matches the captured identity.";
             return null;
         }
         float opacity = snapshot.Color.W;
         if (!isVfx && !_world.TryReadOpacity(address, out opacity))
-        {
-            detail = "Unable to undo: the current world object opacity could not be read.";
             return null;
-        }
         var handle = new AdoptedWorldObject(
             this,
             ++_nextId,
@@ -542,53 +506,8 @@ public sealed class WorldObjectService : IDisposable
         if (handle.InitialNightState is { } adoptedState)
             handle.SeedNightState(adoptedState);
         _adopted.Add(handle);
-        _events.Publish(new WorldObjectListChangedEvent());
-        detail = string.Empty;
+        _events.Publish(new SceneBindingsChangedEvent());
         return handle;
-    }
-
-    /// <summary>Checks that a released map object can be borrowed again: first
-    /// that the game still lists its address, and only then that the object
-    /// there is the same one. The saved address is never read before that.</summary>
-    internal bool CanReclaimBorrow(
-        nint address, WorldObjectIncarnation expected, out string detail)
-    {
-        detail = "Unable to undo: the world is unavailable.";
-        if (_disposed || _teardownOnly || !_world.IsAvailable)
-            return false;
-
-        bool listed = _world.Enumerate().Any(row => row.Address == address);
-        if (!listed)
-        {
-            detail = "Unable to undo: the original world object is no longer in the current world graph.";
-            return false;
-        }
-
-        // Reading the address is only safe because the game lists it. The
-        // check is best effort: a map model the game rebuilt at the same
-        // address from the same file cannot be told apart here.
-        if (!_world.TryReadIncarnation(address, out var current))
-        {
-            detail = "Unable to undo: the current world object identity could not be read.";
-            return false;
-        }
-        bool matches = MatchesBorrowedIdentity(expected, current);
-        if (!matches)
-        {
-            detail = "Unable to undo: the world object at this address no longer matches the captured identity.";
-            return false;
-        }
-
-        detail = string.Empty;
-        return true;
-    }
-
-    /// <summary>Borrows a released map object again, once the game still lists
-    /// its address and the object there is the same one.</summary>
-    internal AdoptedWorldObject? ReclaimBorrow(
-        nint address, WorldObjectIncarnation expected, out string detail)
-    {
-        return Adopt(address, expected, out detail);
     }
 
     private static bool MatchesBorrowedIdentity(
@@ -614,7 +533,7 @@ public sealed class WorldObjectService : IDisposable
         if (!_restorer.Restore(handle))
             return false;
         _adopted.Remove(handle);
-        _events.Publish(new WorldObjectListChangedEvent());
+        _events.Publish(new SceneBindingsChangedEvent());
         return true;
     }
 
@@ -629,7 +548,7 @@ public sealed class WorldObjectService : IDisposable
         foreach (var handle in _adopted.ToArray())
             if (_restorer.Restore(handle))
                 _adopted.Remove(handle);
-        _events.Publish(new WorldObjectListChangedEvent());
+        _events.Publish(new SceneBindingsChangedEvent());
     }
 
     // ── Reading and writing one object in the game ───────────────────────
@@ -757,14 +676,9 @@ public sealed class WorldObjectService : IDisposable
 
     private void OnGPoseChanged(GPoseStateChangedEvent evt)
     {
-        if (evt.IsGPosing)
-        {
-            if (_adopted.Count == 0 && !_respawner.HasPendingTeardowns)
-                _teardownOnly = false;
-            return;
-        }
-        _teardownOnly = true;
-        ReleaseAll();
+        _waitingForCleanup = _teardownOnly && evt.IsGPosing && (_adopted.Count > 0 || _respawner.HasPendingTeardowns);
+        _teardownOnly = !evt.IsGPosing || _waitingForCleanup;
+        if (!evt.IsGPosing) ReleaseAll();
     }
 
     public void Dispose()

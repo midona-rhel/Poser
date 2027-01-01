@@ -18,6 +18,7 @@ using Poser.Game.Posing;
 using Poser.Domain.Scene;
 using Poser.Domain.Actors;
 using Poser.Game.Services;
+using Poser.Game.Entities;
 
 namespace Poser.Game.Scene;
 
@@ -30,15 +31,28 @@ internal sealed class SceneClearer(
     IActorManager actors,
     StableBindingRegistry bindings,
     GazeService gaze,
-    Poser.Application.Integration.IntegrationReset integration,
+    Poser.Application.Integration.IntegrationSelectors integration,
     IActorSpawnService spawns,
     PropSpawnService props,
     Poser.Game.Overlays.OverlayNodeService overlays,
     ILightingService lighting,
     IVirtualCameraService cameras,
-    WorldObjects.WorldBorrowing worldObjects,
+    WorldObjects.WorldObjectService worldObjects,
     Poser.Application.Selection.CurrentSelection selection)
 {
+    // Rollback may only destroy actors the load spawned. A full clear can
+    // also return a borrowed actor or remove another GPose actor.
+    internal bool RemoveActor(IActor actor, bool spawnedOnly, Action<string> note)
+    {
+        var lineage = bindings.GetActorId(actor)?.LogicalId;
+        ActorRemovalCleanup.Prepare(actor, gaze, integration, bindings, note);
+        bool removed = spawnedOnly
+            ? spawns.DestroyActor(actor) || !actors.Actors.Contains(actor)
+            : spawns.RemoveActorFromScene(actor);
+        if (removed && lineage is { } gone) selection.RemoveActorLineage(gone);
+        return removed;
+    }
+
     /// <summary>
     /// Removes session entities and reports refused actor removals or cleanup.
     /// Companions leave with their owners. Borrowed map objects are released,
@@ -61,27 +75,8 @@ internal sealed class SceneClearer(
                 continue;
             if ((keepLocalPlayer && actors.IsLocalPlayer(actor)) || keepActors?.Contains(actor) == true)
                 continue;
-            // Gaze and appearance are released BEFORE the delete, while the
-            // actor still exists to release them against; Brio does the same
-            // in CleanObject (Brio/Game/Actor/ActorSpawnService.cs:245-256)
-            // and for the same reason — after the delete there is nothing left
-            // to name.
-            var lineage = bindings.GetActorId(actor)?.LogicalId;
-            ActorRemovalCleanup.Prepare(actor, gaze, integration, bindings, refusedCleanup.Add);
-
-            // One call for every kind of actor. An actor Poser spawned is
-            // destroyed, one taken over from the world is handed back, and any
-            // other GPose actor is deleted from the game's object table.
-            if (spawns.RemoveActorFromScene(actor))
-            {
+            if (RemoveActor(actor, spawnedOnly: false, refusedCleanup.Add))
                 actorCount++;
-                // Deselect the moment it is gone, per actor, rather than only
-                // at the end: a removal that succeeds for some actors and is
-                // refused for others must not leave the successful ones
-                // selected.
-                if (lineage is { } gone)
-                    selection.RemoveActorLineage(gone);
-            }
             else
             {
                 // The row gives the reason the actor can't be removed, not just

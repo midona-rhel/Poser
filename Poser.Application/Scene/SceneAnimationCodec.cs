@@ -12,7 +12,10 @@ public static class SceneAnimationCodec
         UpperBody = Layer(snapshot.UpperBody),
         Facial = Layer(snapshot.Facial),
         Additive = Layer(snapshot.Additive),
-        Lips = snapshot.Lips,
+        Lips = snapshot.Lips.Applied,
+        LipsSpeed = snapshot.Lips.Speed,
+        LipsWeight = snapshot.Lips.Weight,
+        LipsSeconds = snapshot.Lips.HeldSeconds ?? snapshot.Lips.PlayedSeconds,
         OverallSpeed = snapshot.OverallSpeed,
         HeldExpression = snapshot.HeldExpression,
         Stance = snapshot.Stance,
@@ -24,8 +27,15 @@ public static class SceneAnimationCodec
 
     public static AnimationSnapshot ToSnapshot(SceneAnimationState state) => new(
         Layer(state.Base), Layer(state.UpperBody), Layer(state.Facial), Layer(state.Additive),
-        state.Lips, state.OverallSpeed, state.HeldExpression,
+        Lips(state), state.OverallSpeed, state.HeldExpression,
         state.Stance, state.Pose, state.WeaponDrawn, state.PositionLock, state.Advanced);
+
+    private static LayerSnapshot Lips(SceneAnimationState state)
+    {
+        bool held = state.OverallSpeed == 0f || state.LipsSpeed == 0f;
+        return new LayerSnapshot(state.Lips, state.Lips != null, false, state.LipsSpeed, state.LipsWeight,
+            held ? state.LipsSeconds : null, null, held ? null : state.LipsSeconds);
+    }
 
     // A layer Poser never played is absent: the game's own idle comes back by itself.
     private static SceneAnimationLayer? Layer(LayerSnapshot layer) =>

@@ -66,6 +66,13 @@ public interface ISelectedEntityActions
 /// touching the game.</summary>
 public static class SelectionEntityCapabilities
 {
+    public static SelectionRemoval LightRemoval(LightOwnership owner) => owner switch
+    {
+        LightOwnership.Spawned => SelectionRemoval.Destroy,
+        LightOwnership.World => SelectionRemoval.Release,
+        _ => SelectionRemoval.None,
+    };
+
     public static CurrentSelectionEntity? Read(SceneSnapshot scene, SelectionId id)
     {
         return id.Kind switch
@@ -77,9 +84,7 @@ public static class SelectionEntityCapabilities
                     : null,
             SceneEntityKind.Light when id.Light is { } light =>
                 scene.Lights.FirstOrDefault(x => x.Id == light) is { } value
-                    ? new(id, true,
-                        value.Ownership == LightOwnership.Spawned
-                            ? SelectionRemoval.Destroy : SelectionRemoval.Release)
+                    ? new(id, true, LightRemoval(value.Ownership))
                     : null,
             SceneEntityKind.Prop when id.Prop is { } prop =>
                 scene.Props.FirstOrDefault(x => x.Id == prop) is { } value

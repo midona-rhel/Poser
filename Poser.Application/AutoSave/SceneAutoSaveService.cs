@@ -26,7 +26,8 @@ public sealed class SceneAutoSaveService : IDisposable
     private readonly Func<Action, bool> _dispatch;
     private readonly object _gate = new();
     private readonly object _diskGate = new();
-    private Guid? _cleanedSession;
+    // A queued writer can outlive more than one session. Each cleanup invalidates all earlier writes.
+    private int _cleanupVersion;
 
     /// <summary>Stops future captures before actors are removed. If CleanOnExit
     /// is enabled, waits for the active write and then removes the snapshots.</summary>
@@ -37,7 +38,7 @@ public sealed class SceneAutoSaveService : IDisposable
         if (!Settings.Enabled || !Settings.CleanOnExit) return;
         lock (_diskGate)
         {
-            _cleanedSession = _sceneId;
+            _cleanupVersion++;
             _store.Prune(0);
             lock (_gate) _writtenIdentity = null;
         }
@@ -207,12 +208,12 @@ public sealed class SceneAutoSaveService : IDisposable
         string? dispatchFailure = null;
         try
         {
-            var session = _sceneId;
+            var version = _cleanupVersion;
             if (!_dispatch(() =>
             {
                 lock (_diskGate)
                 {
-                    if (_cleanedSession == session)
+                    if (_cleanupVersion != version)
                     {
                         lock (_gate) _writing = false;
                         return;
@@ -276,6 +277,12 @@ public sealed class SceneAutoSaveService : IDisposable
 
             lock (_gate)
                 _writtenIdentity = identity;
+            if (written.CleanupWarning is { } warning)
+            {
+                Publish(new SceneAutoSaveResult(SceneAutoSaveStatus.RecoveryRequired,
+                    warning, path, written.RecoveryEvidencePaths));
+                return;
+            }
             _store.Prune(keep);
             Publish(new SceneAutoSaveResult(
                 SceneAutoSaveStatus.Written,

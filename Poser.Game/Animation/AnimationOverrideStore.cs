@@ -18,11 +18,8 @@ public sealed class AnimationOverrideStore
 {
     private readonly Dictionary<ActorId, AnimationOverrides> _overrides = new();
 
-    /// <summary>Raised after any actor's overrides change.</summary>
-    public event Action? Changed;
-
-    /// <summary>Diagnostic tap for the pause/play path.</summary>
-    public Action<string>? Trace { get; set; }
+    /// <summary>Refresh the address index only when an actor enters or leaves the store.</summary>
+    public event Action? MembershipChanged;
 
     public AnimationOverrides For(ActorId actor) =>
         _overrides.TryGetValue(actor, out var value) ? value : AnimationOverrides.None;
@@ -32,20 +29,22 @@ public sealed class AnimationOverrideStore
 
     public AnimationOverrides Mutate(ActorId actor, Func<AnimationOverrides, AnimationOverrides> change)
     {
+        int count = _overrides.Count;
         var updated = change(For(actor));
         if (updated.HasAny)
             _overrides[actor] = updated;
         else
             _overrides.Remove(actor);
-        Changed?.Invoke();
+        if (count != _overrides.Count)
+            MembershipChanged?.Invoke();
         return updated;
     }
 
     public void Remove(ActorId actor)
     {
         if (_overrides.Remove(actor))
-            Changed?.Invoke();
+            MembershipChanged?.Invoke();
     }
 
-    public List<ActorId> Actors() => new(_overrides.Keys);
+    public Dictionary<ActorId, AnimationOverrides>.KeyCollection Actors => _overrides.Keys;
 }

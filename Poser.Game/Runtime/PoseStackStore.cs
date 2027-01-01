@@ -126,7 +126,7 @@ internal sealed class PoseStackStore
     /// <summary>Where the bone stood in the animation before the edits. A bone with no
     /// edits has no record, and where it stands now is that place.</summary>
     public Transform GetAnimatedBaseline(IBone bone) =>
-        bone is not VirtualBone && _animatedBaselines.TryGetValue(
+        _animatedBaselines.TryGetValue(
             (SkeletonKey.Of(bone.Skeleton), bone.PartialId, bone.BoneIndex),
             out var baseline)
             ? baseline
@@ -181,26 +181,6 @@ internal sealed class PoseStackStore
             ? pose.GetPoseInfo(bone.BoneName, bone.PartialId).IkModification()
             : (Transform?)null;
 
-    public void ResetBone(IBone bone)
-    {
-        var poseInfo = GetPoseInfo(bone.Skeleton);
-        var bonePoseInfo = poseInfo.GetPoseInfo(bone.BoneName, bone.PartialId);
-        bonePoseInfo.ClearStacks();
-        _animatedBaselines.Remove(
-            (SkeletonKey.Of(bone.Skeleton), bone.PartialId, bone.BoneIndex));
-
-    }
-
-    public void ResetSkeleton(ISkeleton skeleton)
-    {
-        var slotKey = SkeletonKey.Of(skeleton);
-        if (_poseInfos.TryGetValue(slotKey, out var poseInfo))
-        {
-            poseInfo.Clear();
-        }
-        RemoveAnimatedBaselines(slotKey);
-    }
-
     public bool HasModifications(IBone bone)
     {
         if (!_poseInfos.TryGetValue(SkeletonKey.Of(bone.Skeleton), out var poseInfo))
@@ -246,41 +226,4 @@ internal sealed class PoseStackStore
         var bonePoseInfo = poseInfo.GetPoseInfo(bone.BoneName, bone.PartialId);
         bonePoseInfo.RestoreInteractiveStacks(stacks);
     }
-
-    public void FlipBone(IBone bone)
-    {
-        if (bone is VirtualBone)
-            return;
-
-        var poseInfo = GetPoseInfo(bone.Skeleton);
-        var bonePoseInfo = poseInfo.GetPoseInfo(bone.BoneName, bone.PartialId);
-
-        // Get current rotation and convert to euler
-        var currentRotation = bone.LastTransform.Rotation;
-        var euler = QuaternionToEuler(currentRotation);
-
-        // Flip: X = 180 - X, Y = -Y (matching Brio's approach)
-        euler.X = 180f - euler.X;
-        euler.Y = -euler.Y;
-
-        var newRotation = EulerToQuaternion(euler);
-
-        // Create new transform with flipped rotation
-        var newTransform = new Transform
-        {
-            Position = bone.LastTransform.Position,
-            Rotation = newRotation,
-            Scale = bone.LastTransform.Scale
-        };
-
-        // LastRawTransform is the posed value (anim ⊕ existing stacks), so the
-        // diff is only valid on top of those stacks — they must survive, like
-        // Brio's PosingCapability.FlipBone which accumulates and never clears.
-        bonePoseInfo.Apply(ToApplySpace(bone, newTransform), ToApplySpace(bone, bone.LastRawTransform));
-
-    }
-
-    private static Vector3 QuaternionToEuler(Quaternion r) => PoseMath.QuaternionToEuler(r);
-
-    private static Quaternion EulerToQuaternion(Vector3 euler) => PoseMath.EulerToQuaternion(euler);
 }

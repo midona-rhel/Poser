@@ -20,6 +20,7 @@ using Poser.Domain.Integration;
 using Poser.UI.Views;
 using Poser.UI.Widgets;
 using Poser.Domain.Library;
+using Poser.Documents.Library;
 using Poser.Documents.Files;
 using Poser.Application.AutoSave;
 using Poser.Application.Library;
@@ -36,11 +37,6 @@ namespace Poser.UI;
 /// </summary>
 public sealed partial class PoseLibraryPane
 {
-    /// <summary>A double-click and the Apply button both apply the selected
-    /// tile. A second apply of the same tile within this many seconds is
-    /// ignored, so the file is not applied twice.</summary>
-    private const double ReactivationSwallow = 0.35;
-
     private const string AllKey = "##pose-library-all";
 
     private const string FavoritesKey = "##pose-library-favorites";
@@ -69,8 +65,7 @@ public sealed partial class PoseLibraryPane
 
     private const string PoseExtension = ".pose";
 
-    /// <summary>Shown while folders are still being read: in the footer on
-    /// any tab, and in the empty Auto-saves grid the first time it opens.</summary>
+    /// <summary>The footer shows this only for scans that take longer than a brief pause.</summary>
     private const string ScanningText = "Scanning";
 
     /// <summary>Shown in the Auto-saves grid once reading the folder has
@@ -100,7 +95,7 @@ public sealed partial class PoseLibraryPane
 
     private readonly IPoseImportCommands _imports;
 
-    private readonly Application.Library.ILibrarySceneActions _libraryScene;
+    private readonly Application.Library.LibrarySceneActions _libraryScene;
 
     private readonly ISceneWorkflow _scenes;
 
@@ -152,45 +147,17 @@ public sealed partial class PoseLibraryPane
     /// number is not its row number.</summary>
     private int[] _folderRows = [];
 
-    /// <summary>The Auto-saves tab reads its folder itself. Setting this makes
-    /// it read the folder again.</summary>
-    private bool _autoDirty = true;
-
-    /// <summary>Whether the rows on screen came from the Auto-saves tab. When
-    /// that tab starts reading its folder and finds another tab's rows still
-    /// on screen, it clears them. Its own rows take a frame or more to arrive,
-    /// and until then it must not show another tab's files.
-    /// </summary>
-    private bool _autoRows;
-
-    /// <summary>Whether the Auto-saves tab is still reading its folder. Set
-    /// when a read starts and cleared when its rows are built. The rescan
-    /// button and the footer text use this, not the background reader's own
-    /// state.</summary>
-    private bool _autoPending;
-
     private readonly Application.Library.AutoSaveLibrary _autoLibrary;
-
-    /// <summary>Each tile's tags in lower case, in tile order. The tiles are
-    /// only some of the scanned files, so a tile's position cannot be used to
-    /// find its file; search reads this list instead.</summary>
-    private readonly List<IReadOnlyList<string>> _tileTags = [];
-
-    /// <summary>Each tile's author in lower case, or empty when the file names
-    /// none. Search matches it as well as the name and the tags.</summary>
-    private readonly List<string> _tileAuthors = [];
-
-    /// <summary>Whether each tile's file could be read. The right-click menu
-    /// uses it to decide which repair actions, such as Retry, to offer.</summary>
-    private readonly List<PoseLibraryMetadataStatus> _tileStatus = [];
-
-    /// <summary>Each tile's kind of file, in tile order. It decides what applying the tile does.</summary>
-    private readonly List<PoseLibraryEntryKind> _tileKinds = [];
 
     /// <summary>Which scan the rows were built from. Switching tabs resets it,
     /// because each tab builds its own folder list and tiles from the same
     /// scan.</summary>
     private int _seenRevision = -1;
+    private IReadOnlyList<PoseLibraryEntry>? _cachedEntries;
+    private readonly Dictionary<LibraryType, (List<PoseLibraryFolderRow> Folders,
+        List<PoseLibraryTileRow> Tiles, bool NoSources)> _tabs = [];
+    private bool _searchPoses;
+    private ProgressDelay _scanDelay;
 
     private string _query = string.Empty;
 
@@ -211,10 +178,6 @@ public sealed partial class PoseLibraryPane
     /// <summary>Whether the current tiles were built with extensions on
     /// their labels; changing Settings rebuilds them.</summary>
     private bool _builtExtensions;
-
-    private int _lastAppliedTile = -1;
-
-    private double _lastAppliedAt;
 
     private bool _iconSizeDirty;
 
@@ -260,11 +223,11 @@ public sealed partial class PoseLibraryPane
     private readonly global::Poser.UI.Controls.EntityNameModal _renameModal = new();
 
     private readonly LibraryMetadataEditor _metadataEditor;
-    private readonly Application.Library.ILibraryFileOperations _fileOperations;
+    private readonly Application.Library.LibraryFileOperations _fileOperations;
 
     private bool _deleteOpen;
 
-    private string _deletePath = string.Empty;
+    private Dictionary<string, string> _deleteFiles = new();
 
     private string _deleteName = string.Empty;
 
@@ -298,17 +261,16 @@ public sealed partial class PoseLibraryPane
         IPoseImportCommands imports,
         IPoseFileCapture capture,
         IPosePreviewRuntime previewRuntime,
-        Application.Library.ILibrarySceneActions libraryScene,
+        Application.Library.LibrarySceneActions libraryScene,
         CurrentSelection selection,
         SceneSession scene,
         McdfTransaction mcdf,
         PropertiesContent properties,
-        IPosePreview preview,
         ISceneWorkflow scenes,
         IEnvironmentControl environment,
         UserNotices notices,
         ICharacterFiles characterFiles,
-        Application.Library.ILibraryFileOperations fileOperations,
+        Application.Library.LibraryFileOperations fileOperations,
         Application.Library.AutoSaveLibrary autoLibrary,
         SceneLoadPreferences scenePreferences,
         Application.World.IPlaceService place,
@@ -319,7 +281,7 @@ public sealed partial class PoseLibraryPane
         _place = place;
         _sceneAutoSave = sceneAutoSave;
         _fileOperations = fileOperations;
-        _metadataEditor = new(fileOperations, thumbs, notices);
+        _metadataEditor = new(fileOperations, notices);
         _characterFiles = characterFiles;
         _config = config;
         _library = library;
@@ -345,9 +307,6 @@ public sealed partial class PoseLibraryPane
             _applyChoice = index >= 0 && index < _applyTargets.Count
                 ? _applyTargets[index]
                 : null;
-        // Applying a file to an actor always goes through the actor picker,
-        // so the actor is always chosen. When only one actor can take it, the
-        // picker is skipped. A scene has no target actor and loads at once.
         _vm.OnApplyTile = ActivateTile;
         _vm.Footer = DrawFooterLead;
         _vm.OnSpawnTile = Spawn;
@@ -355,22 +314,7 @@ public sealed partial class PoseLibraryPane
         _vm.OnTagFilter = TagFilter;
         _vm.OnIconSize = SetIconSize;
         _vm.OnRefresh = Refresh;
-        _vm.OnApplyMenu = () =>
-        {
-            if (IsSceneTile(_vm.Selected))
-            {
-                LoadScene(_vm.Selected);
-                return;
-            }
-            // An object tile spawns or applies depending on what the file is.
-            // The actor picker is only for poses and MCDFs.
-            if (_type == LibraryType.Objects)
-            {
-                ActivateObject(_vm.Selected);
-                return;
-            }
-            ApplyToChosen(_vm.Selected);
-        };
+        _vm.OnApplySelection = () => RunTileAction(_vm.Selected);
         // Applying an MCDF is the one long task this pane starts, so
         // the pane also offers a way to stop it. It is the same cancel as the
         // one on the appearance progress row.
@@ -379,28 +323,19 @@ public sealed partial class PoseLibraryPane
         _vm.OnEditMetadata = OpenMetadataEditor;
         _vm.OnOpenSettings = () => OnSettingsRequested?.Invoke();
         _vm.ResolveThumbnail = ResolveThumbnail;
-        // Spawning needs no selection and nothing in the scene, so it is always
-        // allowed. If the game cannot spawn, a message says so instead.
-        _vm.CanSpawn = true;
-    }
-
-    /// <summary>Reports the import's final result when it was not applied.</summary>
-    private Action<OperationReceipt> TrackImport(ActorId expectedActor) =>
-        OperationReceipt.WhenFinal(expectedActor, receipt =>
+        // Fast scrolling must not queue a read for every pose passed on the way.
+        // A selected tile can still request details immediately.
+        _vm.OnVisiblePose = index =>
         {
-            if (receipt.State is not OperationReceiptState.Applied)
-                _notices.Report(new Poser.Domain.Outcome(false, receipt.Detail), "Apply");
-        });
-
-    /// <summary>Lets the thumbnail cache carry on decoding pictures.</summary>
-    public void Tick()
-    {
-        _thumbs.Tick();
+            if (_pendingDetails < 4) EnrichTile(index);
+        };
+        _vm.OnPlacement = SetPlacement;
     }
 
     /// <summary>Draws the Library into the area the window gives it.</summary>
     public void Draw(Vector2 origin, Vector2 size)
     {
+        _thumbs.Tick();
         if (!_showing)
         {
             _showing = true;
@@ -409,39 +344,31 @@ public sealed partial class PoseLibraryPane
 
         if (_config.Config.Library.ShowFileExtensions != _builtExtensions)
         {
+            _tabs.Clear();
             _seenRevision = -1;
-            _autoDirty = true;
+            ClearAutoSaves();
         }
 
         if (_type == LibraryType.AutoSaves)
-        {
-            // The auto-save folder is read again when the tab opens and when
-            // rescan is pressed; nothing watches it for changes. Reading it can
-            // take a whole frame, so it is read in the background and each
-            // frame shows whatever has arrived.
-            if (_autoDirty)
-                KickAutoSaves();
-            TakeAutoSaves();
-        }
+            SyncAutoSaves();
         else
-        {
             SyncSnapshot();
-        }
 
         SyncQuery();
         if (_refilter)
             Refilter();
-        SyncApplyTargets();
-        SyncTarget();
+        var target = CurrentApplyTarget();
+        _files.SetHostImportTarget(target, inLibrary: true);
+        SyncApplyTargets(target);
+        SyncTarget(target);
         SyncTabActions();
         SyncStatus();
-        SyncPreview();
-
-        PoseLibraryView.Draw(_vm, origin, size);
+        PoseLibraryView.Draw(_vm, origin, size, (int)_type);
+        PumpEnrichments();
+        SyncPreview(CurrentApplyTarget());
         DrawTileMenu();
         _renameModal.Draw();
         _metadataEditor.Draw();
-        PumpEnrichments();
         DrawDeleteModal();
     }
 
@@ -450,37 +377,33 @@ public sealed partial class PoseLibraryPane
     /// <summary>Shows Add source and scan status at the left of the footer.</summary>
     private void DrawFooterLead(ActionBarScope scope)
     {
-        scope.Button("Add source", () => _vm.SettingsClick?.Invoke());
+        if (_type != LibraryType.AutoSaves)
+            scope.Button("Add source", () => _vm.SettingsClick?.Invoke());
         scope.Label(_vm.Status);
     }
 
     // ── where spawned objects and scenes are placed ──────────────────────
 
-    /// <summary>Placement choices in the order shown in the dropdown.</summary>
-    private readonly List<ObjectPlacementMode> _placementChoices = [];
+    private static readonly ObjectPlacementMode[] PlacementChoices =
+    [
+        ObjectPlacementMode.InFrontOfCamera, ObjectPlacementMode.AsSaved,
+        ObjectPlacementMode.RelativeToCamera, ObjectPlacementMode.RelativeToSelectedActor,
+    ];
+    private static readonly string[] PlacementNames = Array.ConvertAll(PlacementChoices, PlacementLabels.For);
 
-    private readonly List<string> _placementChoiceLabels = [];
-
-    private void BuildPlacementChoices()
+    private void SetPlacement(int index)
     {
-        _placementChoices.Clear();
-        _placementChoiceLabels.Clear();
-        // The Library lists In front of camera first.
-        foreach (var mode in new[]
-                 {
-                     ObjectPlacementMode.InFrontOfCamera, ObjectPlacementMode.AsSaved,
-                     ObjectPlacementMode.RelativeToCamera, ObjectPlacementMode.RelativeToSelectedActor,
-                 })
-        {
-            _placementChoices.Add(mode);
-            _placementChoiceLabels.Add(PlacementLabels.For(mode));
-        }
+        if ((uint)index >= (uint)PlacementChoices.Length) return;
+        var mode = PlacementChoices[index];
+        if (IsSceneTile(_vm.Selected) && _vm.Selected >= 0)
+            _scenePreferences.SetPlacement(_vm.Tiles[_vm.Selected].Id, mode);
+        _config.Config.DefaultSpawnPlacement = mode;
+        _config.Save();
     }
 
     private readonly SceneLoadPreferences _scenePreferences;
     private readonly Application.World.IPlaceService _place;
     private readonly SceneAutoSaveService _sceneAutoSave;
-    private readonly Dictionary<string, uint> _sceneTerritories = new(StringComparer.OrdinalIgnoreCase);
 
     private bool IsSceneTile(int index) => _type == LibraryType.Scenes ||
         (_type == LibraryType.AutoSaves &&
@@ -494,7 +417,7 @@ public sealed partial class PoseLibraryPane
         if (IsSceneTile(index) && index >= 0 && index < _vm.Tiles.Count)
         {
             var path = _vm.Tiles[index].Id;
-            return _scenePreferences.PlacementFor(path, _sceneTerritories.GetValueOrDefault(path),
+            return _scenePreferences.PlacementFor(path, _vm.Tiles[index].SceneMetadata?.TerritoryId ?? 0,
                 _place.Current.TerritoryId, _config.Config.DefaultSpawnPlacement);
         }
         return _config.Config.DefaultSpawnPlacement;
@@ -502,13 +425,17 @@ public sealed partial class PoseLibraryPane
 
 
 
-    /// <summary>Called when the Library closes. It drops the decoded
-    /// thumbnails, which only served what was on screen, and saves the icon
-    /// size once here instead of on every step of the slider drag.</summary>
+    /// <summary>Release the live preview, stop pending decodes and save the tile size.</summary>
     public void OnHidden()
     {
         _showing = false;
-        _thumbs.Clear();
+        _library.IndexMode = LibraryIndexMode.Names;
+        ClearAutoSaves();
+        _searchPoses = false;
+        _thumbs.Suspend();
+        ClearTileSelection();
+        SelectType((int)LibraryType.Poses);
+        ResetFileViews();
         // The pose preview uses a hidden actor and its own picture; closing
         // the Library frees both.
         ClosePreview();
@@ -523,28 +450,23 @@ public sealed partial class PoseLibraryPane
     /// <summary>Runs on the first frame after the Library opens.</summary>
     private void Enter()
     {
-        // No folder is read until something needs it, so opening the Library
-        // starts the scan. The auto-save folder is read here too, so its tab
-        // already has a list when it is opened; opening the tab then only
-        // checks those files again.
+        // A visible pose gets its own details. Search also needs poses outside the viewport.
+        _library.IndexMode = LibraryIndexMode.Browse;
+        _scanDelay = default;
         _library.RequestScan();
-        _autoLibrary.RequestScan();
 
-        // Every visit starts on the Poses tab. Code that opens the Library to
-        // import a pose also expects to land there.
-        _type = LibraryType.Poses;
+        // List backup names only while the Library is in use. The tab
+        // can take a finished listing on its first draw.
+        RequestAutoSaves();
         _collapsed.Clear();
-        _autoDirty = true;
 
         // The search text and the tag filter only matter while the Library is
         // open, so each visit starts with nothing filtered.
         ResetFilters();
-        _lastAppliedTile = -1;
         _vm.IconSize = _config.Config.Library.IconSize;
         _iconSizeDirty = false;
 
-        // Favorites and library folders may have changed while the Library was
-        // closed, and a finished scan keeps its number, so always rebuild.
+        // Reattach the selected tab even if its rows can be reused.
         _seenRevision = -1;
         _refilter = true;
     }
@@ -577,22 +499,24 @@ public sealed partial class PoseLibraryPane
             || index == (int)_type)
             return;
         _type = (LibraryType)index;
+        _scanDelay = default;
         ResetFilters();
-        _lastAppliedTile = -1;
         ClearTileSelection();
-        // Each tab builds its own folder list and tiles from the same scan, so
-        // both the scanned tabs and Auto-saves must rebuild, not just filter.
+        // Reuse scanned rows only if the tab still belongs to this revision.
         _seenRevision = -1;
-        _autoDirty = true;
         _refilter = true;
     }
 
     private void Refresh()
     {
         if (_type == LibraryType.AutoSaves)
-            _autoDirty = true;
+            RequestAutoSaves();
         else
+        {
+            // An explicit refresh also covers files replaced with the same size and timestamp.
+            _cachedEntries = null;
             _library.RequestScan();
+        }
     }
 
     // ── the rows ─────────────────────────────────────────────────────────
@@ -607,6 +531,29 @@ public sealed partial class PoseLibraryPane
         if (snapshot.Revision == _seenRevision)
             return;
         _seenRevision = snapshot.Revision;
+        if (!ReferenceEquals(_cachedEntries, snapshot.Entries))
+        {
+            if (_cachedEntries == null)
+                _thumbs.Clear();
+            else
+                _thumbs.Retain(snapshot.Entries);
+            _cachedEntries = snapshot.Entries;
+            _tabs.Clear();
+        }
+        else if (_tabs.TryGetValue(_type, out var current) && ReferenceEquals(current.Tiles, _vm.Tiles))
+        {
+            SyncFolderRange();
+            return;
+        }
+        ResetFileViews();
+        if (_tabs.TryGetValue(_type, out var cached))
+        {
+            (_vm.Folders, _vm.Tiles, _vm.ShowNoSources) = cached;
+            _vm.RailHeads = 2;
+            SyncFolderRange();
+            _refilter = true;
+            return;
+        }
 
         var favorites = _config.Config.Library.Favorites;
         var entries = snapshot.Entries;
@@ -618,22 +565,10 @@ public sealed partial class PoseLibraryPane
             _ => PoseLibraryEntryKind.Pose,
         };
 
-        int total = 0;
-        int favored = 0;
-        for (int i = 0; i < entries.Count; i++)
-        {
-            if (!InTab(entries[i].Kind, kind)
-                || !KindAdmitted(entries[i], kind))
-                continue;
-            total++;
-            if (favorites.Contains(entries[i].FilePath))
-                favored++;
-        }
-
         // The folder list always starts with "All …" and then "Favorites",
         // followed by the scanned folders. Other code relies on this order.
-        var folders = _vm.Folders;
-        folders.Clear();
+        var folders = _vm.Folders = new List<PoseLibraryFolderRow>();
+        var tiles = _vm.Tiles = new List<PoseLibraryTileRow>();
         folders.Add(new PoseLibraryFolderRow
         {
             Key = AllKey,
@@ -641,12 +576,11 @@ public sealed partial class PoseLibraryPane
             {
                 PoseLibraryEntryKind.Mcdf => AllFilesLabel,
                 PoseLibraryEntryKind.Scene => AllScenesLabel,
+                PoseLibraryEntryKind.Actor => "All objects",
                 _ => AllLabel,
             },
             LabelLower = "all",
             Depth = 0,
-            Count = total,
-            CountText = Count(total),
         });
         folders.Add(new PoseLibraryFolderRow
         {
@@ -654,8 +588,6 @@ public sealed partial class PoseLibraryPane
             Label = FavoritesLabel,
             LabelLower = "favorites",
             Depth = 0,
-            Count = favored,
-            CountText = Count(favored),
         });
 
         var scanned = snapshot.Folders;
@@ -692,26 +624,14 @@ public sealed partial class PoseLibraryPane
             });
         }
 
-        var tiles = _vm.Tiles;
-        // Open menus point at tiles by position, and a rebuilt list moves them, so close the menus.
-        FloatingMenu.Dismiss(TileMenuId);
-        FloatingMenu.Dismiss("##library-apply-target");
-        tiles.Clear();
-        _tileTags.Clear();
-        _tileAuthors.Clear();
-        _tileStatus.Clear();
-        _tileKinds.Clear();
         // Names get their file extension here or not, depending on the
         // setting. Search always matches the name without it.
         _builtExtensions = _config.Config.Library.ShowFileExtensions;
-        foreach (var entry in Ordered(entries, kind))
+        foreach (var entry in entries)
         {
-            _tileTags.Add(entry.TagsLower);
-            _tileAuthors.Add(entry.AuthorLower);
-            _tileStatus.Add(entry.MetadataStatus);
-            _tileKinds.Add(entry.Kind);
-            bool flagged =
-                entry.MetadataStatus != PoseLibraryMetadataStatus.Valid;
+            if (!InTab(entry.Kind, kind))
+                continue;
+            var details = entry.Details;
             // Built once and used twice: for a scene, the group key and the
             // heading are the same text. They are separate fields because for
             // folders they differ. This loop runs for every file on every
@@ -728,12 +648,12 @@ public sealed partial class PoseLibraryPane
                 LabelLower = entry.NameLower,
                 // A scene's second line says what is in it, such as "3 actors,
                 // 2 lights". That tells scenes apart better than a date.
+                ModifiedAt = entry.Modified,
+                SectionDay = kind == PoseLibraryEntryKind.Scene ? SceneDay(entry).Date : default,
                 Modified = entry.ModifiedText,
-                Sub = entry.SceneContents.Length > 0
-                    ? entry.SceneContents
-                    : entry.ModifiedText,
-                ThumbKey = entry.FilePath,
-                HasThumbnail = entry.HasThumbnail,
+                Sub = entry.Kind == PoseLibraryEntryKind.Scene && details?.Scene is { } scene
+                    ? LibraryScanner.DescribeScene(scene) : entry.ModifiedText,
+                Scanned = entry,
                 Favorite = favorites.Contains(entry.FilePath),
                 Fallback = entry.Kind switch
                 {
@@ -756,23 +676,19 @@ public sealed partial class PoseLibraryPane
                         ? TablerIcon.File
                         : TablerIcon.Armature,
                 },
-                Author = entry.Author,
-                Tags = entry.Tags,
+                Author = details?.Author,
+                Tags = details?.Tags ?? [],
                 Folder = _folderRows[entry.Folder],
                 SectionKey = section,
                 SectionLabel = section,
-                Flagged = flagged,
-                StatusText = flagged
-                    ? StatusText(entry.MetadataStatus, entry.MetadataDetail)
-                    : string.Empty,
+                Status = details?.Status ?? PoseLibraryMetadataStatus.Valid,
+                Kind = entry.Kind,
+                WorldKind = entry.Kind == PoseLibraryEntryKind.WorldObject ? entry.WorldKind : null,
+                StatusText = details == null ? string.Empty : StatusText(details.Status, details.Detail),
             });
         }
 
-        // After a rescan the old selection no longer matches the rows, so it is
-        // cleared. When only the sort order changed, the same files stay selected.
-        if (!RestoreSortSelection())
-            ClearTileSelection();
-        _vm.ShowRail = true;
+        ClearTileSelection();
         _vm.RailHeads = 2;
         var sources = snapshot.Sources;
         int enabled = 0;
@@ -793,6 +709,7 @@ public sealed partial class PoseLibraryPane
         }
         _vm.ShowNoSources = enabled == 0 ||
             (ready == 0 && snapshot.TerminalResult == PoseLibraryScanResult.Failure);
+        _tabs[_type] = (folders, tiles, _vm.ShowNoSources);
         _vm.NoSourcesTitle = enabled == 0 && failures == 0
             ? "No enabled library sources."
             : _vm.ShowNoSources
@@ -801,32 +718,27 @@ public sealed partial class PoseLibraryPane
         _vm.NoSourcesDetail = enabled == 0 && failures == 0
             ? "Enable a source in Settings to browse the library."
             : "Open Settings > Library to review source folders.";
-        var emptyKind = _type switch
-        {
-            LibraryType.Mcdf => "character files",
-            LibraryType.Scenes => "scenes",
-            LibraryType.Objects => "objects",
-            _ => "poses",
-        };
-        _vm.EmptyText = total == 0 && _queryLower.Length == 0 && _tagLower is null
-            ? $"No {emptyKind} found."
-            : "No matches.";
-        // The rows on screen now belong to the scanned tabs. If the Auto-saves
-        // tab opens next, it must clear them instead of showing them.
-        _autoRows = false;
         if (_vm.SelectedFolder >= folders.Count)
             _vm.SelectedFolder = 0;
         SyncFolderRange();
         _refilter = true;
     }
 
+    private string EmptyTabText() => _type switch
+    {
+        LibraryType.Mcdf => "No character files found.",
+        LibraryType.Scenes => "No scenes found.",
+        LibraryType.Objects => "No objects found.",
+        _ => "No poses found.",
+    };
+
     // ── thumbnails ───────────────────────────────────────────────────────
 
     /// <summary>Gets a file's thumbnail from the cache. If it is not decoded
     /// yet, this starts decoding it and returns nothing for now.</summary>
-    private PoseThumbnail ResolveThumbnail(string path)
+    private PoseThumbnail ResolveThumbnail(PoseLibraryEntry entry)
     {
-        var handle = _thumbs.Get(path, out var size);
+        var handle = _thumbs.Get(entry, out var size);
         return handle == 0 ? default : new PoseThumbnail(handle, size);
     }
 }

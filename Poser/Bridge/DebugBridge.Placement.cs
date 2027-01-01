@@ -39,7 +39,7 @@ public sealed partial class DebugBridge
         {
             var ids = keys.Split(',').Select(ResolveLibrarySelection).ToArray();
             if (ids.Any(id => id == null)) return new { error = "Unknown duplicate source." };
-            copies = _creation.DuplicateMany(ids.Select(id => id!.Value).ToArray(),
+            copies = _pendingCreation.DuplicateMany(ids.Select(id => id!.Value),
                 withPose: query.GetValueOrDefault("posed") == "true");
         }
         var selectedMode = _configuration.Config.DefaultSpawnPlacement;

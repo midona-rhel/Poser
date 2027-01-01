@@ -55,6 +55,7 @@ public record struct TreeRowProps
     public bool ExpanderDisabled;
 
     public bool Selected;
+    public bool ShowSelectionStripe;
 
     /// <summary>Drag-hover: the accent fill over its own hairline.</summary>
     public bool DropTarget;

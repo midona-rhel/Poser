@@ -12,28 +12,33 @@ namespace Poser.UI.Widgets;
 
 public static class ScrollRegionWidgets
 {
-    /// <param name="gutterWidth">The reserved bar width, logical; null takes
-    /// the theme's shell gutter. A floating surface may state a narrower bar
-    /// (the picker's is half the shell's), and the reserve is unconditional
-    /// either way so the bar appearing never reflows content.</param>
+    internal static void WindowBody(string id, WindowFrameRect body, Action draw)
+    {
+        float s = ImGuiHelpers.GlobalScale;
+        ImGui.SetCursorScreenPos(body.Min);
+        ScrollRegion(id, body.Size.X / s, body.Size.Y / s, _ => draw(),
+            padding: ActiveTheme.Floating.ModalBodyPadding);
+    }
+
     public static void ScrollRegion(
         string id,
         float width,
         float height,
         Action<ScrollRegionScope> content,
-        float? gutterWidth = null,
-        float edgePadding = 0f)
+        float edgePadding = 0f,
+        float padding = 0f)
     {
         float scale = ImGuiHelpers.GlobalScale;
-        float gutter = gutterWidth
-            ?? ActiveTheme.Scrollbar.GutterWidth;
+        float gutter = ActiveTheme.Scrollbar.GutterWidth;
+        if (padding > 0f)
+            ImGui.SetNextWindowContentSize(new Vector2(MathF.Max(1f, (width - gutter - 2f * padding) * scale), 0f));
         PushScrollbarStyle(gutter);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(padding * scale));
         bool visible = ImGui.BeginChild(
             id,
             new Vector2(width * scale, height * scale),
             false,
-            ImGuiWindowFlags.NoSavedSettings);
+            ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.AlwaysUseWindowPadding);
         // ImGui emits window decorations — the scrollbar among them — inside
         // Begin, so the thumb is always in the prefix of the child's vertex
         // buffer that precedes any content. Recording the split here bounds the
@@ -46,7 +51,7 @@ public static class ScrollRegionWidgets
         {
             if (visible)
             {
-                float contentWidth = MathF.Max(0f, width - gutter);
+                float contentWidth = MathF.Max(0f, width - gutter - 2f * padding);
                 // Edge padding lives INSIDE the scrolled content, so the
                 // first and last rows can be brought fully into view clear
                 // of the viewport's edges and any rule beyond them.
@@ -59,7 +64,7 @@ public static class ScrollRegionWidgets
         }
         finally
         {
-            NarrowVisibleScrollbarThumb(decorationVertices);
+            NarrowVisibleScrollbarThumb(decorationVertices, gutter * scale);
             ImGui.EndChild();
             ImGui.PopStyleVar();
             PopScrollbarStyle();
@@ -127,13 +132,13 @@ public static class ScrollRegionWidgets
         }
     }
 
-    private static void PushScrollbarStyle(float? gutterWidth = null)
+    private static void PushScrollbarStyle(float gutterWidth)
     {
         float scale = ImGuiHelpers.GlobalScale;
         var text = ActiveTheme.Text;
         ImGui.PushStyleVar(
             ImGuiStyleVar.ScrollbarSize,
-            (gutterWidth ?? ActiveTheme.Scrollbar.GutterWidth) * scale);
+            gutterWidth * scale);
         ImGui.PushStyleVar(
             ImGuiStyleVar.ScrollbarRounding,
             ActiveTheme.Scrollbar.Radius * scale);
@@ -163,17 +168,17 @@ public static class ScrollRegionWidgets
     /// <param name="vertexCount">Exclusive end of the decoration prefix
     /// recorded right after BeginChild. Zero means the child drew no
     /// decorations at all, so there is no thumb to narrow.</param>
-    private static unsafe void NarrowVisibleScrollbarThumb(int vertexCount)
+    /// <param name="gutter">Width reserved by this scroll region in screen pixels.</param>
+    private static unsafe void NarrowVisibleScrollbarThumb(int vertexCount, float gutter)
     {
         if (vertexCount <= 0)
             return;
 
         var draw = ImGui.GetWindowDrawList();
-        float scale = ImGuiHelpers.GlobalScale;
-        float gutter = ActiveTheme.Scrollbar.GutterWidth * scale;
         float right = ImGui.GetWindowPos().X + ImGui.GetWindowSize().X;
         float left = right - gutter;
         float center = (left + right) * 0.5f;
+        float widthScale = MathF.Min(0.8f, ActiveTheme.Spacing.Three * ImGuiHelpers.GlobalScale / gutter);
         uint normal = ImGui.GetColorU32(ImGuiCol.ScrollbarGrab);
         uint hovered = ImGui.GetColorU32(ImGuiCol.ScrollbarGrabHovered);
         uint active = ImGui.GetColorU32(ImGuiCol.ScrollbarGrabActive);
@@ -187,7 +192,7 @@ public static class ScrollRegionWidgets
                 && vertex.Col != hovered
                 && vertex.Col != active)
                 continue;
-            vertex.Pos.X = center + (vertex.Pos.X - center) * 0.8f;
+            vertex.Pos.X = center + (vertex.Pos.X - center) * widthScale;
         }
     }
 }

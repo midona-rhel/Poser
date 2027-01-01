@@ -31,17 +31,14 @@ public sealed class McdfFileBoundary : IMcdfFileBoundary
         CancellationToken cancellation) =>
         McdfWriter.InspectCandidates(modRoot, resources, cancellation);
 
-    public IntegrationValue<McdfSummary> ReadSummary(string path) =>
-        McdfReader.ReadSummary(path);
-
     public Task<IntegrationValue<McdfPackage>> ReadPackage(
         string path,
         McdfLimits limits,
         McdfOperationDirectory operationDirectory,
         Action<McdfProgressStep> progress,
-        CancellationToken cancellation) =>
+        CancellationToken cancellation, Action<string>? captureDigest = null) =>
         Task.Run(
-            () => McdfReader.ReadPackage(path, limits, operationDirectory, progress, cancellation),
+            () => McdfReader.ReadPackage(path, limits, operationDirectory, progress, cancellation, captureDigest),
             CancellationToken.None);
 
     public Task<IntegrationValue<McdfPackage>> CopyPackage(McdfPackage package,
@@ -50,10 +47,10 @@ public sealed class McdfFileBoundary : IMcdfFileBoundary
 
     public Task<IntegrationValue<McdfWriteStats>> WritePackage(
         string destination,
-        McdfExportContent content,
+        McdfExportContent content, McdfLimits limits, bool createOnly,
         Action<McdfProgressStep> progress,
         CancellationToken cancellation) =>
-        Task.Run(() => McdfWriter.Write(destination, content, progress, cancellation), CancellationToken.None);
+        Task.Run(() => McdfWriter.Write(destination, content, limits, createOnly, progress, cancellation), CancellationToken.None);
 
     public IntegrationResult DeleteOperationDirectory(
         McdfOperationDirectory operationDirectory) =>

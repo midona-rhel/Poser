@@ -18,6 +18,22 @@ internal static class GlassChrome
 
     private static GlassState State => UiContext.Current.Glass;
 
+    // Convert translucent theme overlays into the same visible colour on an opaque window.
+    internal static Theme ControlFills(in Theme theme)
+    {
+        float opacity = State.FillOpacity;
+        Vector4 Fill(Vector4 color, Vector4 surface) =>
+            ColorEx.FlattenOver(color, surface with { W = 1f }) with { W = opacity };
+        var chrome = theme.Chrome;
+        return theme with { Chrome = chrome with
+        {
+            SegmentSelected = theme.Accent with { W = 0.22f },
+            ControlFill = Fill(chrome.ControlFill, theme.Surface),
+            ControlHover = Fill(chrome.ControlHover, theme.Surface),
+            InputWell = Fill(chrome.InputWell, theme.Surface),
+        }};
+    }
+
     internal static bool ShouldPrependBackdropBlur => State.BackdropBlur;
 
     internal static IReadOnlyList<GlassBlurSubmission> BlurSubmissions { get; } =
@@ -36,7 +52,7 @@ internal static class GlassChrome
         get
         {
             var color = ActiveTheme.Glass.Background;
-            return color with { W = color.W * State.FillOpacity };
+            return color with { W = State.FillOpacity };
         }
     }
 

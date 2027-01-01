@@ -30,8 +30,6 @@ internal sealed unsafe class WorldLightCapture : IDisposable
 
     private readonly IFramework _framework;
     private readonly IPluginLog _log;
-    private readonly ICameraProjection _camera;
-    private readonly IObjectTable _objects;
     private readonly IGameInteropProvider _hooks;
     private readonly IWorldGraphReader _worldGraph;
     private readonly Func<bool> _disposed;
@@ -42,7 +40,6 @@ internal sealed unsafe class WorldLightCapture : IDisposable
 
     /// <summary>The listed lights. The game can make and free lights on other
     /// threads than the frame update, so every use takes the lock.</summary>
-    private readonly HashSet<nint> _worldLights = new();
     private readonly Dictionary<nint, long> _worldLightGenerations = new();
     private long _nextWorldLightGeneration;
     private readonly object _worldGate = new();
@@ -55,16 +52,12 @@ internal sealed unsafe class WorldLightCapture : IDisposable
         ISigScanner sigScanner,
         IFramework framework,
         IPluginLog log,
-        ICameraProjection camera,
-        IObjectTable objects,
         IGameInteropProvider hooks,
         IWorldGraphReader worldGraph,
         Func<bool> disposed)
     {
         _framework = framework;
         _log = log;
-        _camera = camera;
-        _objects = objects;
         _hooks = hooks;
         _worldGraph = worldGraph;
         _disposed = disposed;
@@ -101,23 +94,37 @@ internal sealed unsafe class WorldLightCapture : IDisposable
     /// made or a GPose camera light, off the list.</summary>
     public void Forget(nint handle)
     {
-        lock (_worldGate)
-            ForgetWorldLight(handle);
+        lock (_worldGate) _worldLightGenerations.Remove(handle);
     }
 
-    /// <summary>Takes a light and its generation off the list. The caller
-    /// holds the lock.</summary>
-    private bool ForgetWorldLight(nint handle)
-    {
-        _worldLightGenerations.Remove(handle);
-        return _worldLights.Remove(handle);
-    }
+    private GameLight* Current(nint address, long generation) =>
+        _worldLightGenerations.TryGetValue(address, out var current) && current == generation
+            ? (GameLight*)address : null;
 
-    public bool IsCurrentWorldLight(nint handle, long generation)
+    public BorrowedLightState? Capture(WorldLightCandidate candidate)
     {
         lock (_worldGate)
-            return _worldLights.Contains(handle)
-                && _worldLightGenerations.GetValueOrDefault(handle) == generation;
+        {
+            var source = Current(candidate.Handle, candidate.Generation);
+            return source == null || source->LightRenderObject == null ? null : new BorrowedLightState(source);
+        }
+    }
+
+    public bool Suppress(Light light)
+    {
+        lock (_worldGate)
+        {
+            var source = Current(light.WorldAddress, light.WorldGeneration);
+            if (source == null) return false;
+            light.WorldState?.Suppress(source);
+            return true;
+        }
+    }
+
+    public void Restore(Light light)
+    {
+        lock (_worldGate)
+            light.WorldState?.Restore(Current(light.WorldAddress, light.WorldGeneration));
     }
 
     private GameLight* LightCtorDetour(GameLight* light)
@@ -133,7 +140,6 @@ internal sealed unsafe class WorldLightCapture : IDisposable
         {
             lock (_worldGate)
             {
-                _worldLights.Add((nint)light);
                 _worldLightGenerations[(nint)light] = ++_nextWorldLightGeneration;
             }
         }
@@ -176,8 +182,7 @@ internal sealed unsafe class WorldLightCapture : IDisposable
     {
         // A light Poser took over is given back on the next frame, when the
         // light service sees that it is no longer on this list.
-        lock (_worldGate)
-            ForgetWorldLight((nint)light);
+        Forget((nint)light);
         return _lightDtorHook!.Original(light, free);
     }
 
@@ -193,17 +198,11 @@ internal sealed unsafe class WorldLightCapture : IDisposable
             return;
 
         _worldLightsSeeded = true;
-
-        // The walk catches its own failures and then returns nothing.
-        var found = _worldGraph.EnumerateLights();
-
-        // A light may only be listed while the destructor hook runs. When no
-        // light has been made since Poser loaded, the hook doesn't exist yet,
-        // so it is made from the first light found here. Nothing is listed
-        // when it can't be made.
+        // Install the hook before collecting handles. A light used to find the
+        // destructor can disappear while the hook is being enabled.
         if (_lightDtorHook == null && _destructorAddress == nint.Zero)
         {
-            foreach (var handle in found)
+            foreach (var handle in _worldGraph.EnumerateLights())
             {
                 var native = (GameLight*)handle;
                 if (native->VirtualTable == null)
@@ -212,33 +211,19 @@ internal sealed unsafe class WorldLightCapture : IDisposable
                 HookDestructor(_destructorAddress);
                 break;
             }
-            // Making the hook asks for another walk; this walk is that one.
             _worldLightsSeeded = true;
         }
-        if (_lightDtorHook == null)
-            return;
+        if (_lightDtorHook == null) return;
 
-        var added = 0;
         lock (_worldGate)
         {
-            foreach (var handle in found)
-            {
-                if (_worldLights.Add(handle))
-                {
-                    _worldLightGenerations[handle] = ++_nextWorldLightGeneration;
-                    added++;
-                }
-            }
+            foreach (var handle in _worldGraph.EnumerateLights())
+                if (!_worldLightGenerations.ContainsKey(handle))
+                    _worldLightGenerations.Add(handle, ++_nextWorldLightGeneration);
         }
-
-        if (added > 0)
-            _log.Debug(
-                $"LightingService: seeded {added} pre-existing world light(s) from the scene graph.");
     }
 
-    /// <summary>The listed lights that aren't taken over yet, nearest the
-    /// player first. The caller has checked that lights work and that this
-    /// runs on the frame update.</summary>
+    /// <summary>The world picker orders these lights by distance from the camera.</summary>
     public IReadOnlyList<WorldLightCandidate> Candidates(Func<nint, bool> isListed)
     {
         // Walks the scene when Poser was loaded while already in GPose, which
@@ -248,33 +233,19 @@ internal sealed unsafe class WorldLightCapture : IDisposable
         if (_lightDtorHook == null)
             return Array.Empty<WorldLightCandidate>();
 
-        nint[] handles;
+        var candidates = new List<WorldLightCandidate>();
         lock (_worldGate)
         {
-            if (_worldLights.Count == 0)
-                return Array.Empty<WorldLightCandidate>();
-            handles = new nint[_worldLights.Count];
-            _worldLights.CopyTo(handles);
+            foreach (var (handle, generation) in _worldLightGenerations)
+            {
+                if (isListed(handle)) continue;
+                var native = (GameLight*)handle;
+                if (native->LightRenderObject == null) continue;
+                Vector3 position = native->Transform.Position;
+                candidates.Add(new(handle, position, generation));
+            }
         }
 
-        var origin = _objects.LocalPlayer?.Position ?? _camera.GetCameraPosition();
-        var candidates = new List<WorldLightCandidate>(handles.Length);
-        foreach (var handle in handles)
-        {
-            if (isListed(handle))
-                continue;
-            var native = (GameLight*)handle;
-            if (native->LightRenderObject == null)
-                continue;
-            Vector3 position = native->Transform.Position;
-            long generation;
-            lock (_worldGate) generation = _worldLightGenerations.GetValueOrDefault(handle);
-            candidates.Add(new WorldLightCandidate(
-                handle, Vector3.Distance(position, origin), position, generation));
-        }
-
-        candidates.Sort(static (left, right) =>
-            left.DistanceFromPlayer.CompareTo(right.DistanceFromPlayer));
         return candidates;
     }
 

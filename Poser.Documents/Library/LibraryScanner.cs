@@ -9,12 +9,14 @@ using Poser.Documents.Files;
 
 namespace Poser.Documents.Library;
 
+public sealed record LibraryDetails(string? Author, IReadOnlyList<string> Tags,
+    PoseLibraryMetadataStatus Status, string Detail, string? PosePlace = null, SceneMetadataReadOutcome? Scene = null);
+
 public sealed record LibrarySourceSpec(string Name, string Path, bool Enabled);
 
 /// <summary>
-/// Lists the library's source folders: every pose, scene, character and
-/// object file by name and folder, without reading any of them. Stops a
-/// source that goes past the limits in <see cref="PoseLibraryLimits"/>.
+/// Reads searchable metadata during the bounded background scan.
+/// Character packages and thumbnail images are left for the browser.
 /// <c>PoseLibraryService</c> in Poser.Application decides when to scan
 /// and publishes the result.
 /// </summary>
@@ -48,7 +50,7 @@ public sealed class LibraryScanner
 
     public PoseLibrarySnapshot Scan(
         IReadOnlyList<LibrarySourceSpec> configuredSources, long generation, int revision,
-        CancellationToken cancellation)
+        CancellationToken cancellation, Func<PoseLibraryEntryKind, bool> readMetadata)
     {
         var folders = new List<PoseLibraryFolder>();
         var entries = new List<PoseLibraryEntry>();
@@ -117,7 +119,7 @@ public sealed class LibraryScanner
                             $"({PoseLibraryLimits.MaxFiles} files / {PoseLibraryLimits.MaxFolders} folders overall). Disable another source or narrow this root.");
                     // The entire tree was validated before appending. Flatten
                     // assigns indexes directly into the aggregate folder list.
-                    Flatten(root, folders, entries, cancellation);
+                    Flatten(root, folders, entries, cancellation, readMetadata);
                 }
                 readySources++;
                 sourceSnapshots.Add(new PoseLibrarySourceSnapshot
@@ -336,7 +338,7 @@ public sealed class LibraryScanner
         ScanNode node,
         List<PoseLibraryFolder> folders,
         List<PoseLibraryEntry> entries,
-        CancellationToken cancellation)
+        CancellationToken cancellation, Func<PoseLibraryEntryKind, bool> readMetadata)
     {
         cancellation.ThrowIfCancellationRequested();
         var folderIndex = folders.Count;
@@ -356,35 +358,34 @@ public sealed class LibraryScanner
         foreach (var file in node.Files)
         {
             cancellation.ThrowIfCancellationRequested();
-            entries.Add(CreateEntry(file, folderIndex));
+            entries.Add(CreateEntry(file, folderIndex, readMetadata));
         }
 
         foreach (var child in node.Children)
-            Flatten(child, folders, entries, cancellation);
+            Flatten(child, folders, entries, cancellation, readMetadata);
     }
 
-    /// <summary>One entry from the directory listing alone: name, kind,
-    /// stamp. Only shared .xivw entries need their small scene document read
-    /// here to distinguish scenery, furniture and VFX. Other metadata stays
-    /// lazy; packages and thumbnails are never opened by the background scan.</summary>
-    private static PoseLibraryEntry CreateEntry(string filePath, int folderIndex)
+    private static PoseLibraryEntry CreateEntry(string filePath, int folderIndex, Func<PoseLibraryEntryKind, bool> includeMetadata)
     {
         var name = Path.GetFileNameWithoutExtension(filePath);
-        DateTime modified;
-        try
-        {
-            modified = File.GetLastWriteTime(filePath);
-        }
-        catch (Exception)
-        {
-            modified = default;
-        }
+        var version = FileLocation.Version(filePath);
+        var modified = version?.Modified.ToLocalTime() ?? default;
         var kind = KindOf(filePath);
+        bool readMetadata = includeMetadata(kind);
         var isLegacy = kind == PoseLibraryEntryKind.Pose
             && Path.GetExtension(filePath).Equals(LegacyExtension, StringComparison.OrdinalIgnoreCase);
-        var worldKind = kind == PoseLibraryEntryKind.WorldObject
-            ? Domain.Scene.WorldAsset.KindOf(SceneFileStore.Default.Read(filePath).Scene?.WorldObjects?.FirstOrDefault()?.Path)
-            : Domain.Scene.WorldAssetKind.Scenery;
+        var worldKind = Domain.Scene.WorldAssetKind.Scenery;
+        LibraryDetails? details = null;
+        if (kind == PoseLibraryEntryKind.WorldObject)
+        {
+            var read = SceneFileStore.Read(filePath);
+            worldKind = Domain.Scene.WorldAsset.KindOf(read.Scene?.WorldObjects?.FirstOrDefault()?.Path);
+            details = SceneDetails(read.Succeeded ? SceneMetadataReadOutcome.Success(read.Scene!)
+                    : SceneMetadataReadOutcome.Failed(read.Failure!));
+        }
+        else if (readMetadata && !isLegacy && kind is not (PoseLibraryEntryKind.Mcdf or PoseLibraryEntryKind.Chara))
+            details = ReadDetails(filePath, kind);
+
         return new PoseLibraryEntry
         {
             Kind = kind,
@@ -395,25 +396,42 @@ public sealed class LibraryScanner
             ModifiedText = modified.ToString(
                 LibraryStamp.DateTimeFormat, CultureInfo.InvariantCulture),
             Modified = modified,
+            FileVersion = version,
             Folder = folderIndex,
-            Author = null,
-            AuthorLower = string.Empty,
-            Tags = [],
-            TagsLower = [],
-            MetadataStatus = PoseLibraryMetadataStatus.Valid,
-            MetadataDetail = string.Empty,
+            Details = details,
             IsLegacy = isLegacy,
             // A pose file may carry a thumbnail; the tile asks the cache,
             // which reads the file only when the tile is on screen.
             HasThumbnail = kind == PoseLibraryEntryKind.Pose && !isLegacy,
-            SceneContents = string.Empty,
-            ScenePlace = string.Empty,
-            SceneCapturedAt = null
         };
     }
 
-    /// <summary>What a scene holds, for its tile once it is selected.</summary>
+    public static LibraryDetails ReadDetails(string path, PoseLibraryEntryKind kind)
+    {
+        if (kind == PoseLibraryEntryKind.Pose)
+        {
+            var pose = AtomicPoseFileStore.Default.ReadMetadata(path);
+            var (status, detail) = PoseLibraryFileActions.Classify(pose);
+            return new(pose.Author, pose.Tags, status, detail, pose.PlaceName);
+        }
+        return SceneDetails(SceneFileStore.ReadMetadata(path));
+    }
+
+    private static LibraryDetails SceneDetails(SceneMetadataReadOutcome scene)
+    {
+        var (state, reason) = PoseLibraryFileActions.Classify(scene);
+        return new(scene.Author, [], state, reason, Scene: scene.Succeeded ? scene : null);
+    }
+
+    /// <summary>Lists the contents shown below a scene tile.</summary>
     public static string DescribeScene(SceneMetadataReadOutcome metadata)
+    {
+        var parts = SceneCounts(metadata);
+        return parts.Count == 0 ? "Empty scene" : string.Join(", ", parts);
+    }
+
+    /// <summary>The Library and scene picker show only categories with saved items.</summary>
+    public static IReadOnlyList<string> SceneCounts(SceneMetadataReadOutcome metadata)
     {
         var parts = new List<string>(4);
         if (metadata.ActorCount > 0)
@@ -424,7 +442,7 @@ public sealed class LibraryScanner
             parts.Add($"{metadata.LightCount} light{(metadata.LightCount == 1 ? "" : "s")}");
         if (metadata.CameraCount > 0)
             parts.Add($"{metadata.CameraCount} camera{(metadata.CameraCount == 1 ? "" : "s")}");
-        return parts.Count == 0 ? "Empty scene" : string.Join(", ", parts);
+        return parts;
     }
 
     private static bool IsLibraryFile(string path)

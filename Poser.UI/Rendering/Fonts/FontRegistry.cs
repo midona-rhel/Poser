@@ -201,10 +201,12 @@ public static class FontRegistry
     /// </summary>
     public static bool SyncGlyphs()
     {
-        if (_glyphBuild is { IsCompleted: true })
+        if (_glyphBuild is { IsCompleted: true } completed)
         {
             _glyphBuild = null;
-            if (!_cjkDirty)
+            if (!completed.IsCompletedSuccessfully)
+                LastError = completed.Exception?.GetBaseException().Message ?? "Font build cancelled.";
+            else if (!_cjkDirty)
                 return true;
         }
         if (!_cjkDirty || _atlas == null || _glyphBuild is not null)

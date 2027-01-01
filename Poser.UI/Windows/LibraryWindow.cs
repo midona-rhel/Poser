@@ -9,7 +9,6 @@ using Poser.Domain;
 using Poser.Domain.Scene;
 using static Poser.UI.Widgets.ButtonWidgets;
 using static Poser.UI.Widgets.SegmentedControlWidgets;
-using static Poser.UI.Widgets.TextWidgets;
 using static Poser.UI.Widgets.Themes;
 using static Poser.UI.Widgets.WindowMovement;
 
@@ -41,7 +40,7 @@ public sealed class LibraryWindow : Window
 
     /// <summary>The Objects tab's kind toggles follow spawn search's
     /// category order, with environments and groups last.</summary>
-    private static readonly
+    internal static readonly
         (global::Poser.Domain.Library.PoseLibraryEntryKind Kind, TablerIcon Icon,
             string Name, WorldAssetKind? WorldKind)[]
         KindToggles =
@@ -73,10 +72,7 @@ public sealed class LibraryWindow : Window
 
 
 
-    private bool _collapsed;
-    private bool _restorePending;
-    private float _savedHeight = 680f;
-    private float _lastWidth = 1060f;
+    private readonly PanelSize _panel = new(new(1060f, 680f));
 
     public LibraryWindow(MainWindow main)
         : base($"Library###{PluginConstants.PluginName}_library",
@@ -85,13 +81,7 @@ public sealed class LibraryWindow : Window
             ImGuiWindowFlags.NoBackground)
     {
         _main = main;
-        Size = new Vector2(1060f, 680f);
-        SizeCondition = ImGuiCond.FirstUseEver;
-        SizeConstraints = new WindowSizeConstraints
-        {
-            MinimumSize = new Vector2(860f, 520f),
-            MaximumSize = new Vector2(float.MaxValue, float.MaxValue),
-        };
+        Size = _panel.Expanded;
         RespectCloseHotkey = false;
     }
 
@@ -104,70 +94,23 @@ public sealed class LibraryWindow : Window
     public override void PreDraw()
     {
         base.PreDraw();
-        // Collapse pins the window to its bar, exactly the shell's own
-        // collapse; restore hands back the remembered height.
-        float bar = ActiveTheme.Floating.ModalBarHeight;
-        SizeConstraints = _collapsed
-            ? new WindowSizeConstraints
-            {
-                MinimumSize = new Vector2(860f, bar),
-                MaximumSize = new Vector2(float.MaxValue, bar),
-            }
-            : new WindowSizeConstraints
-            {
-                MinimumSize = new Vector2(860f, 520f),
-                MaximumSize = new Vector2(float.MaxValue, float.MaxValue),
-            };
-        if (_collapsed)
-        {
-            Size = new Vector2(_lastWidth, bar);
-            SizeCondition = ImGuiCond.Always;
-        }
-        else if (_restorePending)
-        {
-            Size = new Vector2(_lastWidth, _savedHeight);
-            SizeCondition = ImGuiCond.Always;
-            _restorePending = false;
-        }
-        else
-        {
-            SizeCondition = ImGuiCond.FirstUseEver;
-        }
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, Vector4.Zero);
-        ImGui.PushStyleColor(ImGuiCol.Text, ActiveTheme.Text);
-        ImGui.PushStyleColor(ImGuiCol.TextDisabled, ActiveTheme.TextDim);
-        ImGui.PushStyleColor(ImGuiCol.Border, ActiveTheme.Border);
-        // Resize feedback — the grip and the lit border edge — is the
-        // theme's accent, never Dalamud's global highlight.
-        ImGui.PushStyleColor(ImGuiCol.ResizeGripHovered, ActiveTheme.Accent);
-        ImGui.PushStyleColor(ImGuiCol.ResizeGripActive, ActiveTheme.Accent);
-        ImGui.PushStyleColor(ImGuiCol.SeparatorHovered, ActiveTheme.Accent);
-        ImGui.PushStyleColor(ImGuiCol.SeparatorActive, ActiveTheme.Accent);
-        ImGui.PushStyleColor(ImGuiCol.Button, ActiveTheme.SurfaceRaised);
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, ActiveTheme.AccentHover);
-        ImGui.PushStyleColor(ImGuiCol.ButtonActive, ActiveTheme.AccentActive);
-        ImGui.PushStyleColor(ImGuiCol.FrameBg, ActiveTheme.SurfaceSunken);
-        ImGui.PushStyleColor(ImGuiCol.Header, ActiveTheme.Accent);
-        ImGui.PushStyleColor(ImGuiCol.HeaderHovered, ActiveTheme.AccentHover);
-        ImGui.PushStyleColor(ImGuiCol.HeaderActive, ActiveTheme.AccentActive);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
-        ImGui.PushStyleVar(
-            ImGuiStyleVar.WindowRounding,
-            ActiveTheme.Radii.Window * ImGuiHelpers.GlobalScale);
+        _panel.Prepare(this, 860f, float.MaxValue, 520f);
+        FloatingSurface.PushPanelStyle();
     }
 
     public override void PostDraw()
     {
-        ImGui.PopStyleVar(3);
-        ImGui.PopStyleColor(15);
+        FloatingSurface.PopPanelStyle();
         base.PostDraw();
     }
 
     public override void Draw()
     {
         if (!_main.IsOpen || _main.Manipulation.Hidden)
+        {
+            _main.LibraryPane.ClosePreview();
             return;
+        }
         using var manipulationFade = _main.Manipulation.FadeScope();
         float s = ImGuiHelpers.GlobalScale;
         var theme = ActiveTheme;
@@ -178,27 +121,24 @@ public sealed class LibraryWindow : Window
             "poser-library", InteractionLayer.Window, min, max);
         try
         {
-            // Paint one translucent workspace fill. Omit the chrome fill
-            // so the two backgrounds do not stack their opacity.
-            FloatingSurface.DrawChrome(
-                dl, min, max, theme.Radii.Window, fill: false);
-            var well = theme.Surface with
-            { W = FloatingSurface.FillColor.W };
-            dl.AddRectFilled(
-                min + new Vector2(1f, 1f) * s,
-                max - new Vector2(1f, 1f) * s,
-                ImGui.ColorConvertFloat4ToU32(well),
-                theme.Radii.Window * s);
-            _lastWidth = (max.X - min.X) / s;
-            float barBottom = DrawBar(min, max, s, dl);
-            if (_collapsed)
+            _panel.Observe();
+            var body = WindowFrameWidgets.WindowHeader("library", min, max, new WindowFrameProps
+            {
+                Title = "Library",
+                HeaderRight = actions => actions.Button("Open in Explorer", _main.LibraryPane.OpenLibraryInExplorer,
+                    "Open the configured Poser library root"),
+                OnClose = () => IsOpen = false,
+                CloseHelp = "Close the library",
+            }, _panel.Toggle, _panel.Collapsed);
+            if (_panel.Collapsed)
+            {
+                _main.LibraryPane.ClosePreview();
                 return;
-            float stripBottom = DrawTypeStrip(min, max, barBottom, s, dl);
+            }
+            float stripBottom = DrawTypeStrip(min, max, body.Y, s, dl);
 
             var pane = _main.LibraryPane;
-            var type = (PoseLibraryPane.LibraryType)pane.SelectedType;
 
-            bool preview = pane.ShowsPosePreview;
             float inset = theme.Page.Inset * s;
             float columnSpan = (PreviewColumnWidth * s) + inset * 2f;
             float navigatorRight = max.X - columnSpan;
@@ -222,15 +162,10 @@ public sealed class LibraryWindow : Window
             var columnSize = new Vector2(
                 PreviewColumnWidth * s,
                 max.Y - stripBottom - inset * 2f);
-            if (preview)
+            if (pane.ShowsPosePreview)
             {
                 // The options menu opens to the left, over the file list.
                 _main.PoseFiles.DrawPreviewColumn(columnOrigin, columnSize);
-            }
-            else if (type == PoseLibraryPane.LibraryType.Objects)
-            {
-                // Object details include the file name and saved properties.
-                pane.DrawObjectsRail(columnOrigin, columnSize);
             }
             else
             {
@@ -243,97 +178,10 @@ public sealed class LibraryWindow : Window
         }
     }
 
-    /// <summary>The title, managed-root action, close and collapse. The type
-    /// strip keeps its own band below.</summary>
-    private float DrawBar(Vector2 min, Vector2 max, float s, ImDrawListPtr dl)
+    internal void FocusPanel()
     {
-        var theme = ActiveTheme;
-        float height = theme.Floating.ModalBarHeight * s;
-        float inset = theme.Page.Inset * s;
-
-        var titleStyle = new TextStyle
-        {
-            Size = theme.Typography.BodySize,
-            Weight = FontWeight.SemiBold,
-            Color = theme.Chrome.Text,
-        };
-        float titleWidth = MeasureText("Library", titleStyle).X;
-        TextInBand(
-            new Vector2(min.X + inset, min.Y),
-            new Vector2(titleWidth, height),
-            "Library",
-            titleStyle);
-
-        // The shell's own order: collapse stands far right, close to
-        // its LEFT.
-        float closeSide = theme.Floating.CloseActionSize;
-        float actionX = max.X - theme.Floating.CloseInset * s - closeSide * s;
-        float actionY = min.Y + (height - closeSide * s) * 0.5f;
-        ImGui.SetCursorScreenPos(new Vector2(actionX, actionY));
-        IconButton(
-            _collapsed ? "chevron-down" : "chevron-up",
-            ToggleCollapse,
-            ControlStyle.Square(closeSide),
-            help: _collapsed
-                ? "Expand the window"
-                : "Collapse to the title bar",
-            id: "##library-collapse");
-        ImGui.SetCursorScreenPos(new Vector2(
-            actionX - theme.Page.ActionGap * s - closeSide * s, actionY));
-        IconButton(
-            "x",
-            () => IsOpen = false,
-            ControlStyle.Square(closeSide),
-            help: "Close the library",
-            id: "##library-close");
-
-        const string explorerLabel = "Open in Explorer";
-        var explorerStyle = ControlStyle.Square(closeSide) with
-        {
-            Width = UiWidth.Fixed(
-                MeasureText(explorerLabel,
-                    new TextStyle { Size = theme.Typography.LabelSize }).X / s
-                + theme.Spacing.Six * 2f)
-        };
-        var explorerSize = MeasureButton(explorerLabel, explorerStyle);
-        ImGui.SetCursorScreenPos(new Vector2(
-            actionX - (theme.Page.ActionGap + closeSide) * s
-                - theme.Page.ActionGap * s - explorerSize.X,
-            min.Y + (height - explorerSize.Y) * 0.5f));
-        Button(explorerLabel, _main.LibraryPane.OpenLibraryInExplorer,
-            style: explorerStyle, help: "Open the configured Poser library root",
-            id: "##library-open-explorer");
-
-        float rule = MathF.Max(1f, s);
-        dl.AddRectFilled(
-            new Vector2(min.X, MathF.Round(min.Y + height - rule)),
-            new Vector2(max.X, MathF.Round(min.Y + height)),
-            ImGui.ColorConvertFloat4ToU32(
-                ColorEx.ApplyAlpha(theme.FormSeparator)));
-
-        // Double-clicking the bar's open band collapses — the chevron's
-        // gesture twin, the shell's own rule. The title actions above keep
-        // their clicks.
-        if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left)
-            && !WindowTitleControlHovered())
-        {
-            var barMouse = ImGui.GetMousePos();
-            if (barMouse.X >= min.X && barMouse.X < max.X
-                && barMouse.Y >= min.Y && barMouse.Y < min.Y + height)
-                ToggleCollapse();
-        }
-        WindowTitleDrag(min, new Vector2(max.X, min.Y + height));
-        return min.Y + height;
-    }
-
-    private void ToggleCollapse()
-    {
-        if (!_collapsed)
-            _savedHeight = ImGui.GetWindowSize().Y
-                / Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
-        else
-            _restorePending = true;
-        _collapsed = !_collapsed;
+        _panel.Expand();
+        BringToFront();
     }
 
     /// <summary>The type strip's own band, between the titlebar and the
@@ -342,40 +190,24 @@ public sealed class LibraryWindow : Window
         Vector2 min, Vector2 max, float top, float s, ImDrawListPtr dl)
     {
         var theme = ActiveTheme;
-        float height = theme.Floating.ModalBarHeight * s;
+        float height = theme.Floating.BarHeight * s;
         float inset = theme.Page.Inset * s;
 
         var pane = _main.LibraryPane;
         int active = Array.IndexOf(
             StripOrder, (PoseLibraryPane.LibraryType)pane.SelectedType);
-        var stripSize = MeasureSegmentedControl(StripLabels);
-        ImGui.SetCursorScreenPos(new Vector2(
-            min.X + inset,
-            top + (height - stripSize.Y) * 0.5f));
-        SegmentedControl(
-            "##library-type",
-            StripLabels,
-            active < 0 ? 0 : active,
-            index =>
-            {
-                if (index >= 0 && index < StripOrder.Length)
-                    pane.SelectType((int)StripOrder[index]);
-            });
+        // Reserve the object filters on every tab so switching tabs keeps the labels in place.
+        float buttonSide = theme.Controls.ShellIconAction * s;
+        float gap = theme.Spacing.Three * s;
+        int seats = KindToggles.Length + 1;
+        float cluster = seats * buttonSide + (seats - 1) * gap;
+        float width = MathF.Min(theme.Page.MaximumContentWidth * s, max.X - min.X - cluster - inset * 3f);
+        ImGui.SetCursorScreenPos(new Vector2(min.X + inset, top));
+        InspectorTabs("##library-type", StripLabels, active,
+            index => pane.SelectType((int)StripOrder[index]), new Vector2(width, height));
 
-        // The KIND toggles, right-aligned in the same band — Objects tab
-        // only, where many kinds share one grid. Each is an icon button
-        // that latches; several can be on at once, and the tiles show the
-        // union (ruled 2026-08-31).
-        if ((PoseLibraryPane.LibraryType)pane.SelectedType
-            == PoseLibraryPane.LibraryType.Objects)
+        if ((PoseLibraryPane.LibraryType)pane.SelectedType == PoseLibraryPane.LibraryType.Objects)
         {
-            float buttonSide =
-                ActiveTheme.Controls.ShellIconAction * s;
-            float gap = theme.Spacing.Three * s;
-            // The union leads; the kinds follow. No reset — all-on IS the
-            // neutral state, and the union restores it (ruled 2026-09-01).
-            int seats = KindToggles.Length + 1;
-            float cluster = seats * buttonSide + (seats - 1) * gap;
             var seat = new Vector2(
                 max.X - inset - cluster,
                 top + (height - buttonSide) * 0.5f);
@@ -383,20 +215,15 @@ public sealed class LibraryWindow : Window
             foreach (var (kind, _, _, worldKind) in KindToggles)
                 allActive &= pane.KindFilterContains(kind, worldKind);
 
-            // The union is a true toggle: all on, or — pressed again while
-            // everything is on — all off (ruled 2026-09-01).
             ImGui.SetCursorScreenPos(seat);
             TemporaryIconToggle(
                 TablerIcon.LayersUnion,
                 allActive,
                 allActive ? pane.SetKindFilterNone : pane.SetKindFilterAll,
-                help: "Show every kind",
+                help: allActive ? "Hide all kinds" : "Show all kinds",
                 id: "##library-kind-all");
             seat.X += buttonSide + gap;
 
-            // An admitted kind is latched (the pill's white highlight); a
-            // filtered-out kind is dim but still CLICKABLE — the same press
-            // re-admits it (ruled 2026-09-01, reversing same-day "inert").
             foreach (var (kind, icon, name, worldKind) in KindToggles)
             {
                 bool latched = pane.KindFilterContains(kind, worldKind);

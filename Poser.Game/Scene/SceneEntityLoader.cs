@@ -42,20 +42,13 @@ internal sealed class SceneEntityLoader
     private readonly Poser.Game.Overlays.OverlayNodeService _overlays;
     private readonly ILightingService _lighting;
     private readonly IVirtualCameraService _cameras;
-    private readonly WorldObjects.WorldBorrowing _worldObjects;
+    private readonly WorldObjects.WorldObjectService _worldObjects;
     private readonly ICameraProjection _viewport;
-    private readonly GazeService _gaze;
-    private readonly Poser.Application.Integration.IntegrationReset _integration;
+    private readonly SceneClearer _clearer;
     private readonly IActorManager _actors;
     private readonly IPlaceService _place;
     private readonly IActorRemoveRestore _actorState;
     private readonly Poser.Game.Animation.AnimationSession _animation;
-    private sealed record BorrowedBaseline(WorldObjectState State);
-    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<SceneEntityHandle, BorrowedBaseline> _borrowedBaselines = new();
-
-    /// <summary>The selection, so removing something never leaves it
-    /// selected.</summary>
-    private readonly Poser.Application.Selection.CurrentSelection _selection;
 
     private readonly IPluginLog _log;
 
@@ -70,12 +63,9 @@ internal sealed class SceneEntityLoader
         Poser.Game.Overlays.OverlayNodeService overlays,
         ILightingService lighting,
         IVirtualCameraService cameras,
-        WorldObjects.WorldBorrowing worldObjects,
+        WorldObjects.WorldObjectService worldObjects,
         ICameraProjection viewport,
-        GazeService gaze,
-        Poser.Application.Integration.IntegrationReset integration,
-        IActorManager actors,
-        Poser.Application.Selection.CurrentSelection selection,
+        SceneClearer clearer, IActorManager actors,
         IPluginLog log, IPlaceService place, SceneLifecycleHistory lifecycle, Poser.Game.Animation.AnimationSession animation)
     {
         _handles = handles;
@@ -90,10 +80,8 @@ internal sealed class SceneEntityLoader
         _cameras = cameras;
         _worldObjects = worldObjects;
         _viewport = viewport;
-        _gaze = gaze;
-        _integration = integration;
+        _clearer = clearer;
         _actors = actors;
-        _selection = selection;
         _log = log;
         _place = place;
         _actorState = lifecycle.ActorStatePort;
@@ -150,7 +138,7 @@ internal sealed class SceneEntityLoader
 
     /// <summary>Remembers an actor the load reuses, so undo can put it back as it
     /// was without removing it.</summary>
-    public Action CaptureActorRestore(SceneEntityHandle token)
+    public Func<Task<string?>> CaptureActorRestore(SceneEntityHandle token)
     {
         var actor = _handles.Require<IActor>(token, SceneEntityKind.Actor);
         var state = _actorState.Read(actor);
@@ -160,11 +148,13 @@ internal sealed class SceneEntityLoader
         return () =>
         {
             bool Current() => ReferenceEquals(_handles.Resolve(token), actor) && _actors.IsAvailable(actor);
-            if (!Current()) return;
+            if (!Current()) return Task.FromResult<string?>("The reused actor is unavailable.");
             _actorState.SetName(actor, name);
             var restored = _animation.Restore(id, animation);
-            if (!restored.Success) _log.Warning(restored.Detail ?? "The actor's animation could not be restored.");
-            _actorState.Restore(actor, state, Current);
+            var completion = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _actorState.Restore(actor, state, Current, error => completion.TrySetResult(
+                error ?? (restored.Success ? null : restored.Detail ?? "The animation could not be restored.")));
+            return completion.Task;
         };
     }
 
@@ -230,20 +220,22 @@ internal sealed class SceneEntityLoader
     /// <summary>
     /// Restores borrowed map objects in place and creates saved spawned objects.
     /// </summary>
-    public SceneEntityHandle? AdoptWorldObject(SceneWorldObject data, uint territory, out string? detail)
+    public SceneEntityHandle? AdoptWorldObject(SceneWorldObject data, uint territory,
+        out WorldObjectState? baseline, out string? detail)
     {
-        detail = null;
+        baseline = null;
         if (!data.Spawned && territory != 0 && territory != _place.Current.TerritoryId)
         {
             detail = "This map object belongs to a different territory.";
             return null;
         }
-        var baseline = data.Spawned ? null : _worldObjects.BorrowedState(data.Path, data.MapPosition);
+        bool reused = false;
         var handle = data.Spawned
             ? _worldObjects.Spawn(data.Path, data.Transform, data.Visible, out detail)
-            : _worldObjects.RestoreBorrowed(data.Path, data.MapPosition, data.Transform, data.Visible, out detail);
+            : _worldObjects.BorrowForLoad(data.Path, data.MapPosition, out reused, out detail);
         if (handle == null) return null;
-        _worldObjects.RestoreState(handle, new WorldObjectState(
+        if (reused) baseline = WorldObjectState.Read(handle);
+        new WorldObjectState(
             handle.Address, data.Path, data.Spawned, data.Transform, data.Visible)
         {
             Name = data.Name.Length > 0 ? data.Name : null,
@@ -257,10 +249,8 @@ internal sealed class SceneEntityLoader
             VfxPaused = data.VfxPaused,
             NightState = data.NightState,
             AnimationPaused = data.AnimPaused,
-        });
-        var token = _handles.Track(SceneEntityKind.WorldObject, handle);
-        if (baseline is { } previous) _borrowedBaselines.Add(token, new(previous));
-        return token;
+        }.Apply(handle);
+        return _handles.Track(SceneEntityKind.WorldObject, handle);
     }
 
     /// <summary>Waits, up to <paramref name="bound"/>, for spawned map objects whose
@@ -299,16 +289,15 @@ internal sealed class SceneEntityLoader
 
     /// <summary>Gives one map object back: a borrowed object gets its earlier state
     /// back, and a spawned copy is removed. Undo of <see cref="AdoptWorldObject"/>.</summary>
-    public void ReleaseWorldObject(SceneEntityHandle token) =>
-        _handles.Remove<IWorldObject>(token, SceneEntityKind.WorldObject, _history.WorldObjects.Resolve, entity =>
+    public void ReleaseWorldObject((SceneEntityHandle Token, WorldObjectState? Previous) claim) =>
+        _handles.Remove<IWorldObject>(claim.Token, SceneEntityKind.WorldObject, _history.WorldObjects.Resolve, entity =>
         {
             var world = (WorldObjects.AdoptedWorldObject)entity;
             // The object was already taken over before this load: put back its
             // earlier state instead of letting it go.
-            if (_borrowedBaselines.TryGetValue(token, out var baseline))
+            if (claim.Previous is { } baseline)
             {
-                _worldObjects.RestoreState(world, baseline.State);
-                _borrowedBaselines.Remove(token);
+                baseline.Apply(world);
                 return;
             }
             if (!_worldObjects.Release(world) && _worldObjects.Adopted.Contains(world))
@@ -356,24 +345,10 @@ internal sealed class SceneEntityLoader
             return null;
         }
 
-        Lighting.LightDocument.Apply(document, light);
+        detail = Lighting.LightDocument.Apply(document, light, _lighting, catalogOnly: true).Detail;
         if (bone is not null)
             light.AttachedBone = bone;
 
-        // If the game no longer has the saved gobo, the light is still
-        // restored and the message names the gobo.
-        detail = null;
-        if (!string.IsNullOrEmpty(document.Gobo))
-        {
-            var gobo = _lighting.Gobos.FirstOrDefault(candidate =>
-                string.Equals(
-                    candidate.Path, document.Gobo,
-                    StringComparison.OrdinalIgnoreCase));
-            if (gobo == default)
-                detail = $"The saved gobo '{document.Gobo}' is not in the library.";
-            else if (!_lighting.ApplyGobo(light, gobo))
-                detail = $"The gobo '{gobo.Name}' could not be applied.";
-        }
         return _handles.Track(SceneEntityKind.Light, light);
     }
 
@@ -492,13 +467,8 @@ internal sealed class SceneEntityLoader
     public void DestroyActor(SceneEntityHandle actor) => _handles.Remove<IActor>(
         actor, SceneEntityKind.Actor, _history.Actors.Resolve, entity =>
     {
-        ActorRemovalCleanup.Prepare(entity, _gaze, _integration, _bindings,
-            refusal => _log.Warning($"Scene rollback: {refusal}"));
-        var lineage = _bindings.GetActorId(entity)?.LogicalId;
-        if (!_spawns.DestroyActor(entity) && _actors.Actors.Contains(entity))
+        if (!_clearer.RemoveActor(entity, spawnedOnly: true, refusal => _log.Warning($"Scene rollback: {refusal}")))
             throw new InvalidOperationException("The scene actor could not be destroyed.");
-        if (lineage is { } gone)
-            _selection.RemoveActorLineage(gone);
     });
 
     /// <summary>Removes an object the load spawned.</summary>

@@ -1,113 +1,88 @@
-using System.Reflection;
 using Dalamud.Game;
 using Dalamud.Memory;
 using Dalamud.Plugin.Services;
+using NSubstitute;
 using Poser.Game.Animation;
 
 namespace Poser.Game.Tests.Animation;
 
-/// <summary>
-/// Exercises <see cref="PhysicsFreezePatcher"/> against a fake native memory
-/// window. Checks a successful freeze, a failed second restore write, and
-/// a subsequent successful restore of the captured instruction bytes.
-/// </summary>
 public sealed class PhysicsFreezePatcherTests
 {
-    // Region 1 begins at the signature. Region 2 begins nine bytes earlier
-    // and has a fixed 0F 11 opcode. Its 0x77 operand verifies that restoration
-    // uses the captured bytes instead of a hard-coded instruction.
-    private static readonly byte[] Region1 = [0x0F, 0x11, 0x48, 0x10];
-    private static readonly byte[] Region2 = [0x0F, 0x11, 0x77];
-    private static readonly byte[] Nops1 = [0x90, 0x90, 0x90, 0x90];
-    private static readonly byte[] Nops2 = [0x90, 0x90, 0x90];
-[Fact]
-    public void Physics_patch_validates_bytes_and_restores_captured_bytes()
+    private static readonly byte[] Original = [0x0F, 0x11, 0x77, 0, 0, 0, 0, 0, 0, 0x0F, 0x11, 0x48, 0x10];
+    private static readonly byte[] Frozen = [0x90, 0x90, 0x90, 0, 0, 0, 0, 0, 0, 0x90, 0x90, 0x90, 0x90];
+
+    [Fact]
+    public void Interrupted_physics_changes_restore_both_instructions_and_page_permissions()
     {
-        var native = new FakeNative();
-        using var patcher = CreatePatcher(native, out var log);
-        Assert.True(patcher.IsAvailable);
-        Assert.True(patcher.SetFrozen(true).Success);
-        Assert.Equal(Nops1, native.At(FakeNative.Site, 4));
-        Assert.Equal(Nops2, native.At(FakeNative.Site - 0x9, 3));
-
-        Assert.True(patcher.SetFrozen(false).Success);
-        Assert.Equal(Region1, native.At(FakeNative.Site, 4));
-        Assert.Equal(Region2, native.At(FakeNative.Site - 0x9, 3));
-        Assert.Empty(log.Errors);
-    }
-private static PhysicsFreezePatcher CreatePatcher(FakeNative native, out LogProxy log)
-    {
-        log = LogProxy.Create();
-        return new PhysicsFreezePatcher(
-            DispatchProxy.Create<ISigScanner, DefaultProxy>(), log.Log, native);
-    }
-
-    /// <summary>
-    /// A 64-byte window standing in for the code pages around the freeze
-    /// site. Reads and writes index into it; a 1-based write number can be
-    /// made to fault. Permission changes always succeed in this fake.
-    /// </summary>
-    private sealed class FakeNative : IPhysicsPatchNative
-    {
-        public const nint Site = 0x2020;
-        public const MemoryProtection PreviousProtection = MemoryProtection.ExecuteRead;
-        private const nint Base = Site - 0x20;
-
-        private readonly byte[] _memory = new byte[0x40];
-
-        public FakeNative()
+        // Fail before and after each permission change and write, in both directions.
+        foreach (bool freeze in new[] { true, false })
+        for (int step = 1; step <= 12; ++step)
         {
-            WriteAt(Site, Region1);
-            WriteAt(Site - 0x9, Region2);
-        }
-
-        public void WriteAt(nint address, byte[] data) =>
-            data.CopyTo(_memory, (int)(address - Base));
-
-        public byte[] At(nint address, int length) =>
-            _memory[(int)(address - Base)..((int)(address - Base) + length)];
-
-        public bool TryScanFreezeSite(ISigScanner scanner, out nint address)
-        {
-            address = Site;
-            return true;
-        }
-
-        public byte[] ReadRaw(nint address, int length) => At(address, length);
-
-        public void WriteRaw(nint address, byte[] data) => WriteAt(address, data);
-
-        public MemoryProtection ChangePermission(
-            nint address, int length, MemoryProtection newProtection) =>
-            PreviousProtection;
-    }
-
-    private class LogProxy : DispatchProxy
-    {
-        public IPluginLog Log { get; private set; } = null!;
-        public List<string> Errors { get; } = new();
-
-        public static LogProxy Create()
-        {
-            var log = DispatchProxy.Create<IPluginLog, LogProxy>();
-            var proxy = (LogProxy)(object)log;
-            proxy.Log = log;
-            return proxy;
-        }
-
-        protected override object? Invoke(MethodInfo? method, object?[]? args)
-        {
-            if (method?.Name == "Error" && args is [string message, ..])
-                Errors.Add(message);
-            return null;
+            var memory = new PatchMemory();
+            using var patch = new PhysicsFreezePatcher(Substitute.For<ISigScanner>(), Substitute.For<IPluginLog>(), memory);
+            Assert.True(patch.SetFrozen(!freeze).Success);
+            memory.Fault = step;
+            Assert.False(patch.SetFrozen(freeze).Success);
+            Assert.Equal(!freeze, patch.IsFrozen);
+            Assert.Equal(freeze ? Original : Frozen, memory.Bytes);
+            Assert.Equal(MemoryProtection.ExecuteRead, memory.Protection);
+            Assert.True(patch.SetFrozen(freeze).Success);
+            Assert.Equal(freeze ? Frozen : Original, memory.Bytes);
+            patch.Dispose();
+            Assert.Equal(Original, memory.Bytes);
         }
     }
 
-    private class DefaultProxy : DispatchProxy
+    [Fact]
+    public void Recovery_retries_only_owned_writes_and_leaves_foreign_changes_alone()
     {
-        protected override object? Invoke(MethodInfo? method, object?[]? args) =>
-            method?.ReturnType is { IsValueType: true } type && type != typeof(void)
-                ? Activator.CreateInstance(type)
-                : null;
+        var memory = new PatchMemory { Fault = 9, Persist = true };
+        using var patch = new PhysicsFreezePatcher(Substitute.For<ISigScanner>(), Substitute.For<IPluginLog>(), memory);
+        Assert.False(patch.SetFrozen(true).Success);
+        Assert.False(patch.SetFrozen(false).Success);
+        memory.Persist = false;
+        memory.Fault = 0;
+        memory.Bytes[0] = 0x40;
+        Assert.False(patch.SetFrozen(false).Success);
+        Assert.Equal(0x40, memory.Bytes[0]);
+        Assert.Equal(Original[9..], memory.Bytes[9..]);
+        memory.Bytes[0] = Original[0];
+        patch.Dispose();
+        Assert.Equal(Original, memory.Bytes);
+    }
+
+    private sealed class PatchMemory : IPhysicsPatchNative
+    {
+        public readonly byte[] Bytes = [.. Original];
+        public MemoryProtection Protection = MemoryProtection.ExecuteRead;
+        public int Fault;
+        public bool Persist;
+
+        private void Step()
+        {
+            if (Fault > 0 && --Fault == 0)
+            {
+                if (Persist) Fault = 1;
+                throw new InvalidOperationException();
+            }
+        }
+
+        public bool TryScanFreezeSite(ISigScanner scanner, out nint address) { address = 9; return true; }
+        public byte[] ReadRaw(nint address, int length) => Bytes.AsSpan((int)address, length).ToArray();
+
+        public void WriteRaw(nint address, byte[] data)
+        {
+            Step();
+            data.CopyTo(Bytes, (int)address);
+            Step();
+        }
+
+        public void ChangePermission(nint address, int length, MemoryProtection protection, out MemoryProtection? previous)
+        {
+            Step();
+            previous = Protection;
+            Protection = protection;
+            Step();
+        }
     }
 }

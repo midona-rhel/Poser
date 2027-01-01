@@ -31,8 +31,8 @@ public static class CheckboxWidgets
     {
         var measured = MeasureCheckbox(style);
         disabled |= Interactive.GreyedOut;
-        var hit = Interactive.Reserve(id, measured, disabled);
-        if (hit.Clicked)
+        var hit = Interactive.Reserve(id, measured, disabled, activateOnSpace: true);
+        if (hit.Activated)
         {
             value = !value;
             onChange(value);
@@ -45,7 +45,7 @@ public static class CheckboxWidgets
         if (!string.IsNullOrEmpty(help) && HoverHelp.Gate(
                 hit, hit.Disabled, hit.ScreenMin, hit.ScreenMax))
             HoverHelp.Explain(id, hit.ScreenMin, hit.ScreenMax, help!);
-        return hit.Clicked;
+        return hit.Activated;
     }
 
     /// <summary>
@@ -63,7 +63,7 @@ public static class CheckboxWidgets
         var background = (value
             ? ActiveTheme.Chrome.Primary
             : ActiveTheme.Chrome.InputWell).Fade(opacity);
-        float radius = ActiveTheme.Radii.Medium * scale;
+        float radius = ActiveTheme.Radii.Control * 0.6f * scale;
         draw.AddRectFilled(
             boxMin,
             boxMax,

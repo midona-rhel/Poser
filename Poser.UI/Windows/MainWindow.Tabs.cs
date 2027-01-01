@@ -103,21 +103,7 @@ public partial class MainWindow
         };
     }
 
-    private string ContentKind(SelectionId? primary) => _properties.ContentKind(primary);
-    private string TitleEntity(SelectionId? primary) => _properties.TitleEntity(primary);
-    private void BuildTabs(SelectionId? primary)
-    {
-        _properties.ContentMode = _contentMode;
-        _properties.Refresh();
-    }
-    private void ApplyTabLayout(string tab) => _properties.ApplyTabLayout(tab);
-    private void DrawTabContent(Vector2 origin, Vector2 size) => _properties.DrawTabContent(origin, size);
-    private void OnTabClicked(int index) => _properties.OnTabClicked(index);
-    public void CycleTab(int delta) => _properties.CycleTab(delta);
-    private void ResyncTabLayout()
-    {
-        _properties.ContentMode = _contentMode;
-        BuildTabs(_selection.Primary);
-        ApplyTabLayout(_contentMode == 2 ? "Scene" : _activeTab);
-    }
+    public void CycleTab(int delta) => _poseInspector.CyclePage(delta);
+
+    private void RefreshProperties() => _properties.Refresh();
 }

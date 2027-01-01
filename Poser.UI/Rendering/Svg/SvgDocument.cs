@@ -174,8 +174,8 @@ public sealed class SvgDocument
     /// <paramref name="flipX"/> mirrors geometry inside the SVG viewBox.
     /// <paramref name="strokeWidth"/> (viewBox units) replaces every path's own
     /// stroke width, exactly like the Tabler React <c>stroke</c> prop.</summary>
-    public void Render(ImDrawListPtr drawList, Vector2 min, Vector2 max, Vector4? tint = null, bool flipX = false, float? strokeWidth = null)
-        => RenderCore(drawList, min, max, tint, flipX, strokeWidth, false);
+    public void Render(ImDrawListPtr drawList, Vector2 min, Vector2 max, Vector4? tint = null, bool flipX = false, float? strokeWidth = null, bool defer = false)
+        => RenderCore(drawList, min, max, tint, flipX, strokeWidth, false, defer: defer);
 
     internal void RenderComposited(
         ImDrawListPtr drawList, Vector2 min, Vector2 max,
@@ -188,7 +188,7 @@ public sealed class SvgDocument
     private void RenderCore(
         ImDrawListPtr drawList, Vector2 min, Vector2 max, Vector4? tint,
         bool flipX, float? strokeWidth, bool compositeStroke,
-        float groupOpacity = 1f, Vector4 groupBackground = default)
+        float groupOpacity = 1f, Vector4 groupBackground = default, bool defer = false)
     {
         if (!Fits(min, max)) return;
 
@@ -207,7 +207,7 @@ public sealed class SvgDocument
         // per-sub-path point buffers, no per-pixel rect.
         if (UiContext.Current.Icons.TryDraw(
                 drawList, this, min, max, tint, flipX, strokeWidth,
-                groupOpacity, groupBackground))
+                groupOpacity, groupBackground, defer))
             return;
 
         var (toScreen, scale) = Geometry(min, max, flipX);

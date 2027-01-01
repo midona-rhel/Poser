@@ -104,20 +104,6 @@ public sealed record McdfPackage(
 public sealed record McdfLook(string GlamourerData, string CustomizePlusData);
 
 /// <summary>
-/// Header information for the Library preview. Reading it does not extract files
-/// or apply appearance to an actor. MCDF headers do not contain a thumbnail.
-/// </summary>
-public sealed record McdfSummary(
-    string FileName,
-    string Description,
-    int FileCount,
-    long DeclaredBytes,
-    int SwapCount,
-    bool HasAppearance,
-    bool HasBodyProfile,
-    bool HasManipulations);
-
-/// <summary>
 /// A file's path, size, content hash and, where the file system has one, its own id
 /// for the file, taken when the export checks its files. The writer puts the hash in
 /// the package header and checks the path, size and id again before copying the file.

@@ -1,15 +1,17 @@
 # Scenes
 
-A scene is everything you've set up in GPose: the actors and their poses, objects, lights, cameras, the environment, overlays and groups. Poser saves it as one `.xivs` file that you can load again later, or share with someone else. Press **Scene** at the top of the main window to save and load scenes.
+A scene is everything you've set up in GPose: the actors and their poses, objects, lights, cameras, the environment, overlays and groups. Poser saves it as one `.xivs` file that you can load again later, or share with someone else. Open the toolbar menu and choose **Scene files** to save or load a scene.
 
 ## Saving a scene
 
-On the Scene page, type a **Description** if you want one and press **Save…** to choose where to save the file. Two options decide what goes into it:
+Choose **Save to file…** and enter a file name. You can add a **Description** below the file list. To save in the Library instead, choose **Save to library…**. If the file exists, press **Replace** to confirm. If another file takes a new name while Poser captures the scene, the save stops and leaves that file alone.
+
+Two options decide what goes into it:
 
 - **Include animation**, on by default, saves what each actor is playing, so the scene comes back moving. With it off, the scene only keeps how everything looks at the moment you save.
-- **Include appearance files**, off by default, saves each actor's appearance and the mods it needs into the file, so the scene looks the same on another computer. It makes the file a lot bigger, and **Size**, under the options, shows how big the next save will be.
+- **Include appearance files**, off by default, saves each actor's appearance and the mods it needs into the file, so the scene looks the same on another computer. Including mods can make the file much larger.
 
-The save window has the same two options under its list of files, and saving a scene from the Library has **Include appearance files** too.
+In **Save Scene**, the two switches sit side by side below the file list. The same options appear when you save a scene to the Library.
 
 A scene always keeps each actor's pose, position, visibility, gaze, companion and model, and the name of the Penumbra collection you chose for it. It doesn't keep the mods themselves, unless you include appearance files. With **Anonymous mode** on, actors are saved as "Actor 1", "Actor 2" and so on.
 
@@ -25,23 +27,27 @@ Actors a scene adds start out as copies of your own character. An actor that was
 
 ## Loading a scene
 
-Press **Load…** on the Scene page, or open the scene from the Library. Clicking a scene in the Library first shows what's in it: where and when it was saved, the weather and time of day, how many actors, MCDFs, objects, lights, cameras, overlays and groups it has, whether its animation is saved, whether it was saved on this computer, and how big it is.
+Choose **Scene files** → **Load from file…** in the toolbar menu, or open the scene from the Library. Clicking a scene in the Library first shows what's in it: where and when it was saved, the weather and time of day, how many actors, MCDFs, objects, lights, cameras, overlays and groups it has, whether its animation is saved, whether it was saved on this computer, and how big it is.
 
-The load options are on the Scene page and in the load window:
+Choose what to restore below the file list.
 
-- **Clear the session first** removes everything from your current scene before loading. This can't be undone. With it off, the loaded scene is added to what's already there.
-- **Placement** decides where the scene ends up. **As saved** puts it exactly where it was saved. **Relative to camera** and **Relative to selected actor** keep the same distance and direction from the camera or the selected actor as when it was saved. **In front of camera** puts it 3 yalms in front of the camera.
+- **Clear the session first** removes everything from your current scene after Poser checks the file. You cannot undo the removal. With it off, the loaded scene is added to what you already have.
+- **Placement** decides where the scene ends up. **As saved** puts it exactly where it was saved. **Relative to camera** and **Relative to selected actor** keep the same distance and direction from the camera or the selected actor as when it was saved. **In front of camera** puts it 3 yalms in front of the camera. If you choose a camera or actor that is unavailable, loading stops before the scene changes.
 - **Include** picks which parts of the scene to load: **Actors**, **Objects**, **Lights**, **Cameras**, **Environment**, **Overlays** and **World objects**.
 
 A scene saved in the area you're in starts on **As saved**, and anywhere else it starts on the **Placement** chosen in Settings › General. Characters from the scene that are already in GPose, like your own character, are used as they are instead of being added a second time.
 
-While a scene loads or saves, Poser's controls are greyed out. The **In progress** section on the Scene page shows each step, and its cancel button stops the load and removes what it had added so far. Afterwards, **Last result** lists anything that didn't load, with the reason and what to do about it.
+Loading a full scene returns borrowed scenery to the matching map object in the original area. Spawning an object or group from the Library creates a separate copy, even when the entry was saved from borrowed scenery. If the game cannot spawn that model, Poser reports the failure and leaves the map object alone.
+
+Poser reports the result when the operation finishes.
+
+If none of the selected items pass the file checks, Poser leaves the current scene in place. A saved environment can load by itself.
 
 Loading a scene is one step in the undo history. Ctrl+Z removes what the load added and puts back what it replaced, such as the camera that was live, and Ctrl+Y loads the file again. Undo can't bring back what **Clear the session first** removed.
 
 ## When part of a scene doesn't load
 
-Most problems leave the rest of the scene in place: the part that failed is named in **Last result**, and everything else stays as one undo step. A few problems stop the whole load instead.
+If only part of the scene loads, you can undo the restored items together.
 
 The load doesn't start, and nothing changes, when:
 
@@ -51,12 +57,12 @@ The load doesn't start, and nothing changes, when:
 The load stops and takes back what it had done when:
 
 - an actor can't be added at all;
-- you press cancel, or leave GPose, before it finishes;
+- you leave GPose before the load finishes;
 - something unexpected goes wrong, for example while setting the environment.
 
-Taking it back removes what the load added, puts back the environment and the cameras, and gives the actors it reused their earlier pose and position. It can't bring back what **Clear the session first** removed. If something can't be removed, **Last result** names it so you can remove it yourself.
+Taking it back removes what the load added, puts back the environment and the cameras, and gives the actors it reused their earlier pose and position. It can't bring back what **Clear the session first** removed.
 
-The load carries on, and **Last result** names what didn't come back, when:
+The following problems allow the rest of the scene to load.
 
 - one entry in the file is broken, for example an object with an impossible position. That entry is left out. For the rest of the load a broken actor counts as not loaded, as below.
 - an actor's body hasn't appeared after 10 seconds. The actor stays, but nothing more is done to it: it gets no pose, animation, name, gaze or companion, and its appearance may not be finished. For the rest of the load it counts as not loaded, as below.
@@ -76,10 +82,6 @@ Animations are looked up in the game and mods of whoever loads the scene, so the
 
 ## Automatic snapshots
 
-While you're in GPose, Poser saves your whole scene by itself every so often. You can change this under **Auto-save scenes** in Settings › General: **Every** sets how many seconds apart the saves are, and **Backups kept** how many are kept. An empty scene, or one that hasn't changed, isn't saved again. A snapshot that falls due while a scene is being saved or loaded, or while a pose is being imported, is skipped, so it never catches a scene or pose halfway through a change; the next one comes one interval later. Snapshots keep the sidebar groups and parent links, like a scene you save yourself. **Delete backups on exit** removes them when you leave GPose normally, but after a crash they're kept so you can get your scene back.
+While you're in GPose, Poser saves your whole scene by itself every so often. You can change this under **Auto-save scenes** in Settings › General: **Every** sets how many seconds apart the saves are, and **Backups kept** how many are kept. An empty scene, or one that hasn't changed, isn't saved again. A snapshot that falls due while a scene is being saved or loaded, or while a pose is being imported, is skipped, so it never catches a scene or pose halfway through a change; the next one comes one interval later. Snapshots keep the sidebar groups and parent links, like a scene you save yourself. Leaving GPose does not take another snapshot. **Delete backups on exit** removes existing backups and discards queued writes when you leave normally. After a crash, completed backups remain available.
 
-To open a snapshot, press **Snapshots…** on the Scene page, or go to the **Auto-saves** tab of the Library. A snapshot replaces the scene you have, as if **Clear the session first** were on with every kind picked, so loading several in a row doesn't pile them up. Undo can't bring back what it replaced.
-
-## Stagehand files
-
-**Export…** and **Import…**, in the **Stage** row of the Scene page, write and read Stagehand's stage files. After an import or export, Poser lists anything that couldn't be carried over.
+Open **Library** → **Auto-saves** and select a scene backup. Choose the placement and press **Load scene**. This replaces the current scene and restores every category. Undo cannot recover the scene it replaced.

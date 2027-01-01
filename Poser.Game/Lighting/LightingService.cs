@@ -1,3 +1,5 @@
+using Poser.Application.Presentation;
+using Poser.Domain;
 using System;
 using System.Collections.Generic;
 using System.Numerics;
@@ -56,7 +58,6 @@ public sealed unsafe class LightingService : ILightingService
         IGPoseService gPose,
         ICameraProjection camera,
         IEventBus events,
-        IObjectTable objects,
         IGameInteropProvider hooks,
         IWorldGraphReader worldGraph)
     {
@@ -75,9 +76,9 @@ public sealed unsafe class LightingService : ILightingService
             IsAvailable = true;
         }
 
-        _goboControl = new LightGoboController(sigScanner, framework, log);
+        _goboControl = new LightGoboController(sigScanner, log);
         _world = new WorldLightCapture(
-            sigScanner, framework, log, camera, objects, hooks, worldGraph,
+            sigScanner, framework, log, hooks, worldGraph,
             () => _disposed);
         _cameraLights = new GPoseCameraLights(
             sigScanner, hooks, log, gPose, events, _lights, _world, () => _disposed);
@@ -88,13 +89,9 @@ public sealed unsafe class LightingService : ILightingService
 
     public bool IsAvailable { get; }
 
-    /// <summary>False when the game's texture functions were not found or
-    /// Poser's gobo list is empty; lights still work.</summary>
-    public bool AreGobosAvailable => _goboControl.AreGobosAvailable;
-
     public IReadOnlyList<ILight> Lights => _lights;
 
-    public IReadOnlyList<GoboEntry> Gobos => _goboControl.Gobos;
+    public IReadOnlyList<LightGobo> Gobos { get; } = GoboLibrary.Load();
 
     internal static nint? TryScan(ISigScanner scanner, IPluginLog log, string name, params string[] patterns)
     {
@@ -152,7 +149,7 @@ public sealed unsafe class LightingService : ILightingService
             return;
 
         DestroyNative(typed);
-        _events.Publish(new LightListChangedEvent());
+        _events.Publish(new SceneBindingsChangedEvent());
     }
 
     public void ReleaseLight(ILight light)
@@ -165,7 +162,7 @@ public sealed unsafe class LightingService : ILightingService
             return;
 
         ReleaseInternal(typed);
-        _events.Publish(new LightListChangedEvent());
+        _events.Publish(new SceneBindingsChangedEvent());
     }
 
     public void DestroyAllLights()
@@ -191,7 +188,7 @@ public sealed unsafe class LightingService : ILightingService
         }
 
         _lights.Clear();
-        _events.Publish(new LightListChangedEvent());
+        _events.Publish(new SceneBindingsChangedEvent());
     }
 
     public bool IsSpawnedLight(ILight light) =>
@@ -213,9 +210,7 @@ public sealed unsafe class LightingService : ILightingService
     /// is only taken off the list.</summary>
     private void ReleaseInternal(Light light)
     {
-        if (light.WorldState is { } state &&
-            _world.IsCurrentWorldLight(light.WorldAddress, light.WorldGeneration))
-            state.Restore((GameLight*)light.WorldAddress);
+        _world.Restore(light);
         light.WorldState?.Dispose();
         light.WorldState = null;
         if (light.Ownership == LightOwnership.World)
@@ -277,15 +272,22 @@ public sealed unsafe class LightingService : ILightingService
 
         if (source != null)
         {
-            CopyProperties(source, light);
-            if (source.GoboPath is { } gobo)
-                _goboControl.ApplyGoboPath(light, gobo);
+            var copy = LightDocument.Capture(source);
+            copy.Name = light.Name;
+            var result = LightDocument.Apply(copy, light, this);
+            if (!result.Success)
+            {
+                _log.Warning($"Could not clone the light. {result.Detail}");
+                _lights.Remove(light);
+                DestroyNative(light);
+                return null;
+            }
         }
 
         light.NativePtr->Update();
 
         _log.Debug($"LightingService: spawned {kind} light '{light.Name}'");
-        _events.Publish(new LightListChangedEvent());
+        _events.Publish(new SceneBindingsChangedEvent());
         return light;
     }
 
@@ -344,27 +346,6 @@ public sealed unsafe class LightingService : ILightingService
         return light;
     }
 
-    private static void CopyProperties(Light source, Light target)
-    {
-        target.Kind = source.Kind;
-        target.IsOn = source.IsOn;
-        target.Color = source.Color;
-        target.Intensity = source.Intensity;
-        target.Range = source.Range;
-        target.Falloff = source.Falloff;
-        target.FalloffType = source.FalloffType;
-        target.SpotAngle = source.SpotAngle;
-        target.FalloffAngle = source.FalloffAngle;
-        target.AreaAngle = source.AreaAngle;
-        target.HasReflection = source.HasReflection;
-        target.CastsDynamicShadows = source.CastsDynamicShadows;
-        target.CastsCharacterShadow = source.CastsCharacterShadow;
-        target.CastsObjectShadow = source.CastsObjectShadow;
-        target.CharacterShadowRange = source.CharacterShadowRange;
-        target.ShadowPlaneNear = source.ShadowPlaneNear;
-        target.ShadowPlaneFar = source.ShadowPlaneFar;
-    }
-
     private static float DefaultRange(LightType type) => type switch
     {
         LightType.SpotLight => 15f,
@@ -396,23 +377,25 @@ public sealed unsafe class LightingService : ILightingService
         return Poser.Domain.Scene.EntityNames.Next(baseName, _lights.Select(x => x.Name));
     }
 
-    #region Gobos
-
-    public bool ApplyGobo(ILight light, GoboEntry gobo)
+    public Outcome ApplyGobo(ILight light, string? path, bool catalogOnly = false)
     {
-        if (light is not Light typed || !typed.IsValid)
-            return false;
-        return _goboControl.ApplyGobo(typed, gobo);
+        if (!OnOwnerThread(nameof(ApplyGobo)) || light is not Light typed || !typed.IsValid)
+            return new(false, "The light is no longer available.");
+        if (string.IsNullOrEmpty(path))
+        {
+            if (typed.GoboPath != null)
+                LightGoboController.ClearGoboNative(typed);
+            return Outcome.Ok();
+        }
+        if (catalogOnly)
+        {
+            var entry = Gobos.FirstOrDefault(g => string.Equals(g.Path, path, StringComparison.OrdinalIgnoreCase));
+            if (entry == null)
+                return new(false, $"The saved gobo '{path}' is not in the library.");
+            path = entry.Path;
+        }
+        return _goboControl.ApplyGoboPath(typed, path);
     }
-
-    public void ClearGobo(ILight light)
-    {
-        if (light is not Light typed)
-            return;
-        _goboControl.ClearGoboNative(typed);
-    }
-
-    #endregion
 
     #region Overworld capture
 
@@ -427,7 +410,7 @@ public sealed unsafe class LightingService : ILightingService
 
     public WorldLightCandidate? GetWorldSource(ILight light) =>
         light is Light { Ownership: LightOwnership.World } native && native.IsValid
-            ? new WorldLightCandidate(native.WorldAddress, 0, Generation: native.WorldGeneration)
+            ? new WorldLightCandidate(native.WorldAddress, Generation: native.WorldGeneration)
             : null;
 
     public ILight? CaptureWorldLight(WorldLightCandidate candidate)
@@ -435,21 +418,11 @@ public sealed unsafe class LightingService : ILightingService
         if (!CanSpawn() || !_world.HasDestructorHook)
             return null;
 
-        bool known = _world.IsCurrentWorldLight(candidate.Handle, candidate.Generation);
-        if (!known)
-        {
-            _log.Warning("LightingService: that world light no longer exists");
-            return null;
-        }
         if (IsListed(candidate.Handle))
         {
             _log.Warning("LightingService: that light is already in the light list");
             return null;
         }
-
-        var original = (GameLight*)candidate.Handle;
-        if (original->LightRenderObject == null)
-            return null;
 
         BorrowedLightState? state = null;
         Light? light = null;
@@ -458,10 +431,9 @@ public sealed unsafe class LightingService : ILightingService
             // As in Ktisis, the game keeps updating its own light, so Poser
             // makes a copy to edit and only hides the game's light.
             var name = Poser.Domain.Scene.EntityNames.Next("World Light", _lights.Select(x => x.Name));
-            state = new BorrowedLightState(original);
-            light = SpawnNative(Light.ToKind(original->LightRenderObject->EmissionType),
-                new PoserTransform(original->Transform.Position, original->Transform.Rotation,
-                    original->Transform.Scale), LightOwnership.World, name);
+            state = _world.Capture(candidate);
+            if (state == null) return null;
+            light = SpawnNative(state.Kind, state.Placement, LightOwnership.World, name);
             if (light == null)
             {
                 state.Dispose();
@@ -471,14 +443,19 @@ public sealed unsafe class LightingService : ILightingService
             light.WorldGeneration = candidate.Generation;
             light.WorldState = state;
             state.CopyTo(light.NativePtr);
-            _goboControl.AdoptGobo(light, original);
+            LightGoboController.AdoptGobo(light);
             light.NativePtr->UpdateRender();
             light.NativePtr->Update();
-            state.Suppress(original);
+            if (!_world.Suppress(light))
+            {
+                _lights.Remove(light);
+                ReleaseInternal(light);
+                return null;
+            }
 
             _log.Debug(
                 $"LightingService: captured world light {candidate.Handle:X} as '{light.Name}'");
-            _events.Publish(new LightListChangedEvent());
+            _events.Publish(new SceneBindingsChangedEvent());
             return light;
         }
         catch (Exception ex)
@@ -527,27 +504,16 @@ public sealed unsafe class LightingService : ILightingService
         for (var i = _lights.Count - 1; i >= 0; i--)
         {
             var light = _lights[i];
-            if (light.Ownership == LightOwnership.World)
+            if (light.Ownership == LightOwnership.World && !_world.Suppress(light))
             {
-                if (!_world.IsCurrentWorldLight(light.WorldAddress, light.WorldGeneration))
-                {
-                    _lights.RemoveAt(i);
-                    ReleaseInternal(light);
-                    detached = true;
-                    continue;
-                }
-                // Keep the source suppressed even while the editable copy is
-                // switched off. The game's own updates may show it again.
-                light.WorldState?.Suppress((GameLight*)light.WorldAddress);
+                _lights.RemoveAt(i);
+                ReleaseInternal(light);
+                detached = true;
+                continue;
             }
             if (!light.IsValid)
                 continue;
 
-
-            // A light switched away from spot or area cannot project, so the
-            // texture goes with the switch rather than lingering unused.
-            if (light.GoboPath != null && !LightGoboController.SupportsGobo(light.Kind))
-                _goboControl.ClearGoboNative(light);
 
             if (!light.IsOn)
                 continue;
@@ -558,7 +524,7 @@ public sealed unsafe class LightingService : ILightingService
         }
 
         if (detached)
-            _events.Publish(new LightListChangedEvent());
+            _events.Publish(new SceneBindingsChangedEvent());
     }
 
     private void OnGPoseStateChanged(GPoseStateChangedEvent evt)

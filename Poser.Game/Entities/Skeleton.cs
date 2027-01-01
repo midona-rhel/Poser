@@ -88,6 +88,15 @@ public class Skeleton : EntityBase, ISkeleton
     /// attempts with no native skeleton. Wrapper rebinds do not advance it.</summary>
     public long BuildRevision { get; private set; }
 
+    internal (long Frame, long Build, Matrix4x4? Model) DisplayFrame;
+    internal long SnapshotRevision;
+
+    public override void Dispose()
+    {
+        IsValid = false;
+        base.Dispose();
+    }
+
     private static long _buildCounter;
 
     /// <summary>Follows the actor MANAGER's wrapper for the same logical
@@ -213,24 +222,19 @@ public class Skeleton : EntityBase, ISkeleton
 
     private unsafe void BuildSkeleton()
     {
-        // Every (re)build is a cache invalidation: whatever pointers were
-        // handed out before this line are no longer this skeleton's view.
         BuildRevision = System.Threading.Interlocked.Increment(ref _buildCounter);
-        var gameSkeleton = GetGameSkeleton();
-        if (gameSkeleton != null)
-            BuildFromGameSkeleton(gameSkeleton);
+        CharacterBaseAddress = _resolveCharacterBase(Actor);
+        var body = (FFXIVClientStructs.FFXIV.Client.Graphics.Scene.CharacterBase*)CharacterBaseAddress;
+        if (body != null && body->Skeleton != null)
+            BuildFromGameSkeleton(body->Skeleton);
     }
 
     private unsafe GameSkeleton* GetGameSkeleton()
     {
-        // Slot-exact resolution: this skeleton reads ONLY its own slot's
-        // CharacterBase; there is no fallback to the Character slot.
-        var charaBase = (FFXIVClientStructs.FFXIV.Client.Graphics.Scene.CharacterBase*)
-            _resolveCharacterBase(Actor);
-        if (charaBase == null)
-            return null;
-        CharacterBaseAddress = (nint)charaBase;
-        return charaBase->Skeleton;
+        // Only a rebuild may adopt a different body. Otherwise a cache read
+        // could hide the replacement from SkeletonService.
+        var body = (FFXIVClientStructs.FFXIV.Client.Graphics.Scene.CharacterBase*)_resolveCharacterBase(Actor);
+        return body != null && (nint)body == CharacterBaseAddress ? body->Skeleton : null;
     }
 
     /// <summary>The current native skeleton pointer for this slot, or null
@@ -570,9 +574,8 @@ public class Skeleton : EntityBase, ISkeleton
             _resolveCharacterBase(Actor);
         ResolveTicks += System.Diagnostics.Stopwatch.GetTimestamp() - started;
         ResolveCalls++;
-        if (charaBase == null)
+        if (charaBase == null || (nint)charaBase != CharacterBaseAddress)
             return null;
-        CharacterBaseAddress = (nint)charaBase;
         var gameSkeleton = charaBase->Skeleton;
         if (gameSkeleton != null)
             RefreshWantedTransforms(gameSkeleton);

@@ -1,4 +1,4 @@
-using Dalamud.Plugin.Services;
+using Poser.Application.Events;
 using Poser.Application.Transforms;
 using Poser.Domain.Identity;
 using Poser.Domain.Transforms;
@@ -17,23 +17,24 @@ public sealed class ParentFollowTick : IDisposable
     private readonly TransformParenting _parents;
     private readonly Runtime.SceneFramePhaseService _phases;
     private readonly IKService _ik;
-    private readonly IFramework _framework;
+    private readonly IEventBus _events;
     private readonly IGPoseService _gpose;
     private readonly ILightingService _lights;
     private readonly IEntityBindings _bindings;
 
     public ParentFollowTick(TransformParenting parents, Runtime.SceneFramePhaseService phases,
-        IKService ik, IFramework framework, IGPoseService gpose, ILightingService lights, IEntityBindings bindings)
+        IKService ik, IEventBus events, IGPoseService gpose, ILightingService lights, IEntityBindings bindings)
     {
-        _parents = parents; _phases = phases; _ik = ik; _framework = framework; _gpose = gpose;
+        _parents = parents; _phases = phases; _ik = ik; _events = events; _gpose = gpose;
         _lights = lights; _bindings = bindings;
         phases.TransformUpdate += Tick;
         ik.BeforeCollisions += Tick;
         ik.ColliderParentSource = parents.AddColliderParents;
-        framework.Update += Framework;
+        events.Subscribe<GPoseExitingEvent>(OnExit);
     }
 
-    private void Framework(IFramework _) { if (!_gpose.IsGPosing) _parents.Clear(); }
+    private void OnExit(GPoseExitingEvent _) => _parents.Clear();
+
     private void Tick()
     {
         if (!_gpose.IsGPosing) return;
@@ -54,6 +55,7 @@ public sealed class ParentFollowTick : IDisposable
     {
         _phases.TransformUpdate -= Tick; _ik.BeforeCollisions -= Tick;
         _ik.ColliderParentSource = null;
-        _framework.Update -= Framework; _parents.Clear();
+        _events.Unsubscribe<GPoseExitingEvent>(OnExit);
+        _parents.Clear();
     }
 }

@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Text;
-using Poser.Game.Services;
+using Poser.Application.Presentation;
 
 namespace Poser.Game.Lighting;
 
@@ -15,25 +15,25 @@ internal static class GoboLibrary
 {
     private const string ResourceName = "Poser.Game.Lighting.Data.gobos.csv";
 
-    public static IReadOnlyList<GoboEntry> Load()
+    public static IReadOnlyList<LightGobo> Load()
     {
         try
         {
             using var stream = Assembly.GetExecutingAssembly()
                 .GetManifestResourceStream(ResourceName);
             return stream == null
-                ? Array.Empty<GoboEntry>()
-                : Parse(stream);
+                ? Array.Empty<LightGobo>()
+                : Parse(stream).AsReadOnly();
         }
         catch (Exception)
         {
-            return Array.Empty<GoboEntry>();
+            return Array.Empty<LightGobo>();
         }
     }
 
-    private static List<GoboEntry> Parse(Stream stream)
+    private static List<LightGobo> Parse(Stream stream)
     {
-        var result = new List<GoboEntry>();
+        var result = new List<LightGobo>();
         using var reader = new StreamReader(stream, new UTF8Encoding());
 
         // The header line is consumed unconditionally; a file whose first line
@@ -49,7 +49,7 @@ internal static class GoboLibrary
             var split = line.Split(',');
             if (split.Length != 2)
                 continue;
-            result.Add(new GoboEntry(split[0].Trim(), split[1].Trim()));
+            result.Add(new LightGobo(split[0].Trim(), split[1].Trim()));
         }
 
         return result;

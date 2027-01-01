@@ -6,12 +6,11 @@ using Dalamud.Interface.Windowing;
 using Poser.UI.Composition;
 using Poser.UI.Controls;
 using Poser.UI.Views;
+using Poser.UI.Widgets;
 using static Poser.UI.Widgets.Themes;
 
 namespace Poser.UI;
 
-// Position is in screen pixels; size is the expanded content size in logical
-// units. The collapsible inspector adds its own width, never shrinking content.
 internal readonly record struct PropertiesWindowPlacement(Vector2 Position, Vector2 Size);
 
 /// <summary>A pinned properties window that lasts for this session and has its own selection.</summary>
@@ -22,14 +21,9 @@ public sealed class PropertiesWindow : Window, IDisposable
     private readonly ManipulationState _manipulation;
     private readonly Action<PropertiesWindowPlacement> _rememberPlacement;
     private PropertiesWindowPlacement _reportedPlacement;
-    private bool _collapsed, _resize;
-    private bool _inspectorCollapsed;
-    private bool? _pendingInspectorCollapsed;
-    private float InspectorWidth => _inspectorCollapsed ? 0f : AppShellView.RailWidth;
-    private float _expandedHeight = 640f;
-    private float _width = 660f;
+    private readonly PanelSize _panel;
 
-    internal PropertiesWindow(PropertiesContentLease lease, Action settings,
+    internal PropertiesWindow(PropertiesContentLease lease,
         PropertiesWindowPlacement placement, Action<PropertiesWindowPlacement> rememberPlacement,
         ManipulationState manipulation)
         : base($"Properties###poser-properties-{Guid.NewGuid():N}",
@@ -40,20 +34,13 @@ public sealed class PropertiesWindow : Window, IDisposable
         _manipulation = manipulation;
         _rememberPlacement = rememberPlacement;
         _reportedPlacement = placement;
-        _width = placement.Size.X;
-        _expandedHeight = placement.Size.Y;
+        _panel = new PanelSize(placement.Size);
         _vm = new AppShellViewModel
         {
             OwnerId = WindowName,
-            Detached = true,
-            PropertiesOnly = true,
-            OnSettings = settings,
-            OnHideUi = () => IsOpen = false,
-            OnCollapse = next => { _collapsed = next; _resize = true; },
-            OnInspectorCollapseToggle = () => _pendingInspectorCollapsed = !_inspectorCollapsed,
         };
         lease.Content.Bind(_vm);
-        Size = placement.Size + new Vector2(InspectorWidth, 0f);
+        Size = placement.Size;
         SizeCondition = ImGuiCond.FirstUseEver;
         Position = placement.Position;
         PositionCondition = ImGuiCond.FirstUseEver;
@@ -63,55 +50,20 @@ public sealed class PropertiesWindow : Window, IDisposable
 
     public override void PreDraw()
     {
-        PositionCondition = ImGuiCond.FirstUseEver;
-        if (_pendingInspectorCollapsed is { } next)
-        {
-            _inspectorCollapsed = next;
-            _vm.InspectorCollapsed = next;
-            _pendingInspectorCollapsed = null;
-            _resize = true;
-            if (!next)
-            {
-                var viewport = ImGui.GetMainViewport();
-                var extent = new Vector2(_width + InspectorWidth,
-                    _collapsed ? AppShellView.CollapsedBarHeight : _expandedHeight) * ImGuiHelpers.GlobalScale;
-                Position = Vector2.Clamp(_reportedPlacement.Position, viewport.WorkPos,
-                    Vector2.Max(viewport.WorkPos, viewport.WorkPos + viewport.WorkSize - extent));
-                PositionCondition = ImGuiCond.Always;
-            }
-        }
-        float height = _collapsed ? AppShellView.CollapsedBarHeight : 340f;
-        SizeConstraints = new WindowSizeConstraints
-        {
-            MinimumSize = new(AppShellView.MinimumPropertiesWidth + InspectorWidth, height),
-            MaximumSize = new(float.MaxValue, _collapsed ? height : float.MaxValue),
-        };
-        if (_resize)
-        {
-            Size = new(_width + InspectorWidth, _collapsed ? height : _expandedHeight);
-            SizeCondition = ImGuiCond.Always;
-            _resize = false;
-        }
-        else SizeCondition = ImGuiCond.FirstUseEver;
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, ActiveTheme.Radii.Window * ImGuiHelpers.GlobalScale);
-        ResizeAccent.Push();
+        base.PreDraw();
+        _panel.Prepare(this, _panel.Expanded.X, _panel.Expanded.X, 340f);
+        FloatingSurface.PushPanelStyle();
     }
 
     public override void PostDraw()
     {
-        ResizeAccent.Pop();
-        ImGui.PopStyleVar(3);
+        FloatingSurface.PopPanelStyle();
+        base.PostDraw();
     }
 
     public override void Draw()
     {
-        float scale = ImGuiHelpers.GlobalScale;
-        _width = ImGui.GetWindowSize().X / scale - InspectorWidth;
-        if (!_collapsed) _expandedHeight = ImGui.GetWindowSize().Y / scale;
-        var placement = new PropertiesWindowPlacement(
-            ImGui.GetWindowPos(), new(_width, _expandedHeight));
+        var placement = new PropertiesWindowPlacement(ImGui.GetWindowPos(), _panel.Observe());
         // Only a geometry change updates the shared spawn anchor: draw order
         // must not let an untouched older window win over the one just moved.
         if (placement != _reportedPlacement)
@@ -119,14 +71,24 @@ public sealed class PropertiesWindow : Window, IDisposable
             _reportedPlacement = placement;
             _rememberPlacement(placement);
         }
-        _vm.Collapsed = _collapsed;
         _lease.Content.Refresh();
         if (!_manipulation.Hidden || _manipulation.ShellDragHeld)
         {
             using var manipulationFade = _manipulation.FadeScope();
-            AppShellView.Draw(_vm, ImGui.GetWindowPos(), ImGui.GetWindowSize());
+            using var inspector = UseInspectorLayout();
+            var min = ImGui.GetWindowPos();
+            InspectorPartWindow.DrawPanel(_vm, min, min + ImGui.GetWindowSize(), _panel.Collapsed,
+                _panel.Toggle, () => IsOpen = false);
         }
         _lease.Content.DrawDialogs();
+    }
+
+    internal string Subject => _vm.InspectorSubject;
+
+    internal void FocusPanel()
+    {
+        _panel.Expand();
+        BringToFront();
     }
 
     public void Dispose() => _lease.Dispose();
@@ -134,23 +96,18 @@ public sealed class PropertiesWindow : Window, IDisposable
     {
         _lease.Content.PumpInteraction(pointerHeld);
         _lease.Content.PumpInspectorInteraction(pointerHeld,
-            IsOpen && !_collapsed && !_inspectorCollapsed);
+            IsOpen && !_panel.Collapsed);
     }
 
-    internal static PropertiesWindowPlacement Cascade(
-        PropertiesWindowPlacement? previous, Vector2 firstAnchor)
+    internal static PropertiesWindowPlacement Cascade(PropertiesWindowPlacement? previous)
     {
         float scale = ImGuiHelpers.GlobalScale;
         var viewport = ImGui.GetMainViewport();
-        var minimum = new Vector2(AppShellView.MinimumPropertiesWidth, 340f);
-        var size = Vector2.Clamp(previous?.Size ?? new(660f, 640f),
-            minimum, Vector2.Max(minimum, viewport.WorkSize / scale - new Vector2(AppShellView.RailWidth, 0f)));
-        var offset = new Vector2(24f * scale);
-        var position = (previous?.Position ?? firstAnchor) + offset;
-        var last = Vector2.Max(viewport.WorkPos, viewport.WorkPos + viewport.WorkSize
-            - (size + new Vector2(AppShellView.RailWidth, 0f)) * scale);
-        // Restart each overflowing axis instead of stacking every new window
-        // against the same bottom/right edge.
+        var size = new Vector2(AppShellView.RailWidth + 2f,
+            Math.Clamp(previous?.Size.Y ?? 640f, 340f, MathF.Max(340f, viewport.WorkSize.Y / scale)));
+        var offset = new Vector2(ActiveTheme.Page.Inset * 2f * scale);
+        var position = (previous?.Position ?? viewport.WorkPos) + offset;
+        var last = Vector2.Max(viewport.WorkPos, viewport.WorkPos + viewport.WorkSize - size * scale);
         if (position.X > last.X) position.X = viewport.WorkPos.X + offset.X;
         if (position.Y > last.Y) position.Y = viewport.WorkPos.Y + offset.Y;
         return new(Vector2.Clamp(position, viewport.WorkPos, last), size);

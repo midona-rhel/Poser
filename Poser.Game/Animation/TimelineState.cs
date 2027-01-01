@@ -48,11 +48,8 @@ internal readonly unsafe struct TimelineState
         ? (*(nint*)(_tl + SelfHandleOffset), *(uint*)(_tl + IdOffset))
         : default;
     internal bool Loaded => Exists && *(int*)(_tl + LoadStateOffset) == 5;
-    internal bool Started => Exists && (_tl[Flags10] & 0x20) != 0;
-    internal bool Ended => Exists && (_tl[Flags273] & 0x20) != 0;
     internal bool Finished => Exists && ((_tl[Flags7C] & 0x40) != 0 || (_tl[Flags11] & 0x02) != 0);
     internal bool IntegerFrame => Exists && (_tl[Flags7C] & 0x20) != 0;
-    internal bool Paused => Exists && PauseMask != 0;
 
     /// <summary>Clock pause flags. Bit 2 is used by UpdateBanner and GPose motion freeze;
     /// Poser uses a separate high bit.</summary>
@@ -60,8 +57,6 @@ internal readonly unsafe struct TimelineState
 
     internal bool OneShot => Exists && *(int*)(_tl + PlayModeOffset) == 1;
 
-    internal bool Playing => Started && !Ended && (_tl[Flags11] & 0x02) == 0
-        && *(int*)(_tl + RunStateOffset) == 1;
 
     /// <summary>A one-shot stopped at its end: never finished, and its Havok controls
     /// free-run, so its clock means nothing to a seek (mount idles).</summary>

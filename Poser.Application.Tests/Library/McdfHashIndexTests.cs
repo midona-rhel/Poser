@@ -1,59 +1,32 @@
-﻿using System;
+﻿using Poser.Application.Tests.Files;
 using System.IO;
 using System.Security.Cryptography;
-using System.Threading;
 using Poser.Documents.Library;
 
 namespace Poser.Application.Tests.Library;
 
-/// <summary>
-/// The checksum index answers by file content, remembers what it read, and forgets
-/// the moment the file it read changes underneath it.
-/// </summary>
-public sealed class McdfHashIndexTests : IDisposable
+public sealed class McdfHashIndexTests
 {
-    private readonly string _root = Path.Combine(
-        Path.GetTempPath(), $"poser-mcdf-index-{Guid.NewGuid():N}");
-
-    public McdfHashIndexTests() => Directory.CreateDirectory(_root);
-
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(_root, recursive: true);
-        }
-        catch (Exception)
-        {
-            // A leftover temp folder is not a failed test.
-        }
-    }
-
     [Fact]
     public void A_package_replaced_in_place_cannot_serve_its_old_digest()
     {
+        using var fixture = new StoreFixture();
         var first = new byte[] { 1, 2, 3 };
-        var second = new byte[] { 4, 5, 6, 7 };
-        string path = Path.Combine(_root, "package.mcdf");
+        var second = new byte[] { 4, 5, 6 };
+        string path = Path.Combine(fixture.Root, "package.mcdf");
         File.WriteAllBytes(path, first);
 
-        var index = new McdfHashIndex(() => _root);
-        Assert.Equal(path, index.Find(Digest(first), Token));
+        var token = TestContext.Current.CancellationToken;
+        var index = new McdfHashIndex(() => fixture.Root);
+        Assert.Equal(path, index.Find(Digest(first), token));
 
-        // Same path, different bytes: the cache is keyed on the identity it
-        // read from, so the stale digest must stop matching and the new one
-        // must start.
+        var stamp = File.GetLastWriteTimeUtc(path);
         File.WriteAllBytes(path, second);
-        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(5));
+        File.SetLastWriteTimeUtc(path, stamp);
 
-        Assert.Null(index.Find(Digest(first), Token));
-        Assert.Equal(path, index.Find(Digest(second), Token));
+        Assert.Equal(path, index.Find(Digest(second), token));
+        Assert.Null(index.Find(Digest(first), token));
     }
-
-    /// <summary>The ambient test token, so a cancelled run stops inside a
-    /// multi-megabyte hash instead of after it.</summary>
-    private static CancellationToken Token =>
-        TestContext.Current.CancellationToken;
 
     private static string Digest(byte[] bytes) =>
         Convert.ToHexString(SHA256.HashData(bytes));

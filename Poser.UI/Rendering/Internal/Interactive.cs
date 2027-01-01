@@ -267,22 +267,7 @@ public static class Interactive
             $"Interaction owner stack mismatch for '{owner.Id}'.");
     }
 
-    public static void RegisterOccluder(Vector2 min, Vector2 max)
-    {
-        State.CurrentOccluders.Add(new Occluder(CurrentOwner, min, max));
-        ClearPointerQueries();
-    }
-
-    public static void RegisterOccluder(
-        InteractionOwner owner,
-        Vector2 min,
-        Vector2 max) =>
-        AddOccluder(owner, min, max);
-
-    private static void AddOccluder(
-        InteractionOwner owner,
-        Vector2 min,
-        Vector2 max)
+    public static void RegisterOccluder(InteractionOwner owner, Vector2 min, Vector2 max)
     {
         State.CurrentOccluders.Add(new Occluder(owner, min, max));
         ClearPointerQueries();
@@ -377,7 +362,8 @@ public static class Interactive
             return true;
         }
 
-        bool result = HighestAt(point, owner) is not null;
+        bool result = BlockedAt(State.CurrentOccluders, point, owner)
+            || BlockedAt(State.PreviousOccluders, point, owner);
         StorePointerQuery(owner, point, result);
         return result;
     }
@@ -505,10 +491,10 @@ public static class Interactive
         // either. Both apply to Enter and Space below, and to ImGui's own
         // keyboard activation, which arrives through `pressed` on the same frame.
         bool enterPressed = focused && !disabled
-            && (ImGui.IsKeyPressed(ImGuiKey.Enter)
-                || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter));
+            && (ImGui.IsKeyPressed(ImGuiKey.Enter, false)
+                || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter, false));
         bool spacePressed = focused && !disabled
-            && ImGui.IsKeyPressed(ImGuiKey.Space);
+            && ImGui.IsKeyPressed(ImGuiKey.Space, false);
         bool keyboardBlocked = (enterPressed || spacePressed)
             && (Blocked || KeyboardDisowned(owner)
                 || RectOccluded(owner, min, max));
@@ -532,27 +518,11 @@ public static class Interactive
             doubleClicked, dragBegan, dragEnded, dragDelta, owner, rightClicked);
     }
 
-    private static Occluder? HighestAt(
-        Vector2 point,
-        InteractionOwner candidate)
+    private static bool BlockedAt(List<Occluder> surfaces, Vector2 point, InteractionOwner candidate)
     {
-        Occluder? highest = null;
-        Consider(State.PreviousOccluders);
-        Consider(State.CurrentOccluders);
-        return highest;
-
-        void Consider(List<Occluder> occluders)
-        {
-            foreach (var occluder in occluders)
-            {
-                if (!Contains(occluder, point)
-                    || !Blocks(occluder, candidate))
-                    continue;
-                if (highest == null
-                    || IsHigher(occluder.Owner, highest.Value.Owner))
-                    highest = occluder;
-            }
-        }
+        foreach (var surface in surfaces)
+            if (Contains(surface, point) && Blocks(surface, candidate)) return true;
+        return false;
     }
 
     private static bool Blocks(
@@ -562,7 +532,9 @@ public static class Interactive
         if (occluder.Owner.SurfaceToken != 0
             && !SurfaceIsActive(occluder.Owner.SurfaceToken))
             return false;
-        return occluder.Owner.SurfaceToken != candidate.SurfaceToken
+        // ImGui handles ordinary window stacking. Help is drawn above those windows.
+        return (occluder.Owner.SurfaceToken != candidate.SurfaceToken
+                || occluder.Owner.Id == "hover-help")
             && !string.Equals(
                 occluder.Owner.Id,
                 candidate.Id,

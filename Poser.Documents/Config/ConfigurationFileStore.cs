@@ -22,6 +22,7 @@ public sealed class ConfigurationFileStore(string path)
     {
         PropertyNameCaseInsensitive = true,
         IncludeFields = true,
+        RespectNullableAnnotations = true,
         AllowTrailingCommas = true,
         ReadCommentHandling = JsonCommentHandling.Skip,
         NumberHandling = JsonNumberHandling.AllowReadingFromString
@@ -43,16 +44,30 @@ public sealed class ConfigurationFileStore(string path)
 
     public ConfigurationLoadResult Load()
     {
-        if (!File.Exists(path)) return new(new PoserConfiguration());
         try
         {
-            if (JsonNode.Parse(File.ReadAllText(path), documentOptions: DocumentOptions) is not JsonObject document
+            if (JsonNode.Parse(File.ReadAllText(path), new JsonNodeOptions { PropertyNameCaseInsensitive = true }, DocumentOptions) is not JsonObject document
                 || document["Version"] is null)
                 throw new JsonException("The file is not a Poser configuration.");
+            if (int.TryParse(document["Version"]?.ToString(), out int version)
+                && version > PoserConfiguration.LatestVersion)
+                return new(new(), "A newer Poser saved these settings. This version cannot overwrite them.", false);
             RemoveTypeMetadata(document);
             var config = document.Deserialize<PoserConfiguration>(JsonOptions)
                 ?? throw new JsonException("The configuration was empty.");
+            // Nullable annotations protect properties but do not cover collection entries.
+            if (config.Version < 1 || config.Library.Sources.Contains(null!)
+                || config.Skeleton.BoneVisibilityPresets.Any(p => p == null || p.Bones.Contains(null!))
+                || config.Skeleton.BoneMapPresets.Any(p => p == null || p.Points.Contains(null!))
+                || config.Skeleton.BoneMapDefaults.Contains(null!) || config.ReferenceImages.Images.Contains(null!)
+                || config.UI.Bindings.ContainsValue(null!) || config.UI.RadialActions.Contains(null!)
+                || config.UI.RadialSubmenus.Values.Any(items => items == null || items.Contains(null!)))
+                throw new JsonException("Invalid settings version or missing list entry.");
             return new(config);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new(new());
         }
         catch (Exception ex)
         {
@@ -60,12 +75,12 @@ public sealed class ConfigurationFileStore(string path)
             try
             {
                 var backup = path + ".bak-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
-                File.Copy(path, backup, overwrite: true);
+                File.Copy(path, backup);
                 return new(new PoserConfiguration(), detail + $" The old file was saved as {backup}.");
             }
             catch (Exception backupError)
             {
-                return new(new PoserConfiguration(), detail + " Backing the old file up also failed: " + backupError.Message);
+                return new(new PoserConfiguration(), detail + " Backing the old file up also failed: " + backupError.Message, false);
             }
         }
     }

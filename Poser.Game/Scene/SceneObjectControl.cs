@@ -80,12 +80,12 @@ public sealed class SceneObjectControl : ISceneObjectControl
     {
         if (Resolve(id) is not { } p) return new(false, PropUnavailable);
         var before = p.Model;
-        if (!p.Respawn(model, out var refusal)) return new(false, refusal);
+        if (!p.Respawn(model, out var detail)) return new(false, detail);
         _journal.Record(SelectionId.ForProp(id), "Change prop model", before, model,
             next => Current(p) is not { } live ? new(false, PropUnavailable)
-                : live.Respawn(next, out var why) ? Outcome.Ok() : new(false, why),
+                : new Outcome(live.Respawn(next, out var message), message),
             () => Current(p) is not null);
-        return Outcome.Ok();
+        return new(true, detail);
     }
 
     public Outcome SetFurnitureLight(WorldObjectId id, string key, bool enabled)

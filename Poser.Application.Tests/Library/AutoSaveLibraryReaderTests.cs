@@ -1,40 +1,51 @@
-using System;
+using Poser.Application.Tests.Files;
 using System.IO;
 using Poser.Documents.Files;
 using Poser.Documents.Library;
+using Poser.Application.Library;
 
 namespace Poser.Application.Tests.Library;
 
 /// <summary>The Auto-saves tab's listing of scene and old pose autosave folders.</summary>
-public sealed class AutoSaveLibraryReaderTests : IDisposable
+public sealed class AutoSaveLibraryReaderTests
 {
-    private readonly string _root = Path.Combine(
-        Path.GetTempPath(), $"poser-autosave-reader-{Guid.NewGuid():N}");
-
-    public AutoSaveLibraryReaderTests() => Directory.CreateDirectory(_root);
-
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(_root, recursive: true);
-        }
-        catch (Exception)
-        {
-            // A leftover temp folder is not a failed test.
-        }
-    }
-
     [Fact]
-    public void Scene_backups_are_listed_even_without_a_legacy_pose_directory()
+    public void Browsing_lists_scenes_without_a_pose_folder_and_leaves_legacy_backups_intact()
     {
-        var scenes = Path.Combine(_root, "scenes");
+        using var fixture = new StoreFixture();
+        var scenes = Path.Combine(fixture.Root, "scenes");
         var store = new Poser.Documents.AutoSave.SceneAutoSaveStore(scenes, _ => { });
         var scene = new SceneFile { SceneId = Guid.NewGuid() };
-        var (path, result) = store.Write(scene, DateTime.Now);
+        var now = new DateTime(2026, 1, 2, 3, 4, 5);
+        var (path, result) = store.Write(scene, now);
         Assert.True(result.Succeeded);
-        var entry = Assert.Single(Assert.Single(AutoSaveLibraryReader.Read(
-            Path.Combine(_root, "missing-legacy"), scenes)).Entries);
-        Assert.Equal(path, entry.FilePath);
+        var legacy = Path.Combine(fixture.Root, "legacy");
+        var library = new AutoSaveLibrary(legacy, scenes);
+        library.RequestScan();
+        List<AutoSaveFolder>? scan = null;
+        Assert.True(SpinWait.SpinUntil(() => (scan = library.TakeLatest()) != null, TimeSpan.FromSeconds(5)));
+        Assert.Equal(path, Assert.Single(Assert.Single(scan!).Entries).FilePath);
+        Assert.False(Directory.Exists(legacy));
+
+        var day = Directory.CreateDirectory(Path.Combine(legacy, "2026-01-01 01-02-03Z"));
+        var backup = Path.Combine(day.FullName, "01-02-03 Actor 1.pose");
+        File.WriteAllText(backup, "original");
+        var old = Path.Combine(scenes, "backup.poserscene");
+        File.WriteAllText(old, "scene");
+        library.RequestScan();
+        Assert.True(SpinWait.SpinUntil(() => (scan = library.TakeLatest()) != null, TimeSpan.FromSeconds(5)));
+        Assert.Contains(scan!.SelectMany(folder => folder.Entries), item => item.FilePath == backup);
+        var unrelated = Path.Combine(Path.GetDirectoryName(path)!, "manual.xivs");
+        File.WriteAllText(unrelated, "manual save");
+        var (latest, saved) = store.Write(scene, now);
+        Assert.True(saved.Succeeded);
+        Assert.NotEqual(path, latest);
+        File.SetLastWriteTimeUtc(latest, DateTime.UtcNow.AddMinutes(1));
+        store.Prune(1);
+        Assert.False(File.Exists(path));
+        Assert.True(File.Exists(latest));
+        Assert.Equal("manual save", File.ReadAllText(unrelated));
+        Assert.Equal("original", File.ReadAllText(backup));
+        Assert.Equal("scene", File.ReadAllText(old));
     }
 }

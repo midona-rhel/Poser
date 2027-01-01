@@ -1,100 +1,60 @@
 using Poser.Game.Animation;
-using Xunit;
+using static Poser.Game.Animation.TimelineState;
 
 namespace Poser.Game.Tests.Animation;
 
 public sealed unsafe class TimelineStateTests
 {
-    private sealed class Timeline
-    {
-        public readonly byte[] Bytes = new byte[0x280];
-
-        public Timeline Set<T>(int offset, T value) where T : unmanaged
-        {
-            fixed (byte* p = Bytes)
-                *(T*)(p + offset) = value;
-            return this;
-        }
-
-        public Timeline Bit(int offset, byte bit) { Bytes[offset] |= bit; return this; }
-
-        public R Read<R>(System.Func<TimelineState, R> read)
-        {
-            fixed (byte* p = Bytes)
-                return read(TimelineState.Of((nint)p));
-        }
-    }
-
-    private static Timeline Running() => new Timeline()
-        .Bit(TimelineState.Flags10, 0x20)
-        .Set(TimelineState.LoadStateOffset, 5)
-        .Set(TimelineState.RunStateOffset, 1)
-        .Set(TimelineState.BeginOffset, 0f)
-        .Set(TimelineState.EndOffset, 90f)
-        .Set(TimelineState.LengthOffset, 90f)
-        .Set(TimelineState.ClockOffset, 30f);
-
     [Fact]
-    public void No_timeline_is_in_no_state()
+    public void Scrubbing_follows_only_the_requested_playback_and_its_queued_loop()
     {
-        var none = TimelineState.Of(0);
-        Assert.False(none.Exists);
-        Assert.False(none.Loaded);
-        Assert.False(none.Seekable);
-        Assert.False(none.ClampedAtEnd);
+        var request = new TimelineSeekService.SeekTarget(1, 2, (3, 4), 5, 6, 1.5f, 0);
+        Assert.Equal(request, request.Match(1, 2, (3, 4), 5));
+        Assert.Null(request.Match(7, 2, (3, 4), 5));
+        Assert.Null(request.Match(1, 2, (8, 4), 5));
+        Assert.Null(request.Match(1, 9, (8, 4), 7));
+        var loop = request.Match(1, 9, (8, 10), 6);
+        Assert.True(loop.HasValue);
+        Assert.Equal(request.Seconds, loop.Value.Seconds);
+        Assert.Null(loop.Value.Match(1, 11, (12, 10), 6));
     }
 
     [Fact]
-    public void A_running_timeline_plays_and_seeks_on_its_float_clock()
+    public void Loading_and_finished_layers_refuse_seek_and_held_layers_use_their_own_clock()
     {
-        var tl = Running();
-        Assert.True(tl.Read(s => s.Playing));
-        Assert.True(tl.Read(s => s.Seekable));
-        Assert.False(tl.Read(s => s.ClampedAtEnd));
-        Assert.Equal(30f, tl.Read(s => s.Clock));
-    }
-
-    [Fact]
-    public void Loading_dead_and_finished_timelines_cannot_be_seeked()
-    {
-        Assert.False(Running().Set(TimelineState.LoadStateOffset, 4).Read(s => s.Seekable));
-        Assert.False(Running().Bit(TimelineState.Flags273, 0x01).Read(s => s.Seekable));
-        Assert.False(Running().Bit(TimelineState.Flags7C, 0x40).Read(s => s.Seekable));
-        Assert.False(Running().Bit(TimelineState.Flags11, 0x02).Read(s => s.Seekable));
-    }
-
-    [Fact]
-    public void Ended_is_the_games_end_bit_not_the_teardown_bit()
-    {
-        Assert.True(Running().Bit(TimelineState.Flags273, 0x20).Read(s => s.Ended));
-        Assert.False(Running().Bit(TimelineState.Flags273, 0x20).Read(s => s.Playing));
-        Assert.False(Running().Bit(TimelineState.Flags273, 0x01).Read(s => s.Ended));
-    }
-
-    [Fact]
-    public void The_clock_reads_the_integer_frame_or_the_frozen_length()
-    {
-        Assert.Equal(12f, Running().Bit(TimelineState.Flags7C, 0x20).Set(TimelineState.FrameOffset, 12u).Read(s => s.Clock));
-        Assert.Equal(90f, Running().Bit(TimelineState.Flags7C, 0x40).Read(s => s.Clock));
-    }
-
-    [Fact]
-    public void A_one_shot_at_its_end_is_clamped()
-    {
-        var tl = Running().Set(TimelineState.PlayModeOffset, 1).Set(TimelineState.RunStateOffset, 3)
-            .Set(TimelineState.ClockOffset, 90f);
-        Assert.True(tl.Read(s => s.OneShotClamped));
-        Assert.True(tl.Read(s => s.ClampedAtEnd));
-        Assert.False(tl.Bit(TimelineState.Flags7C, 0x40).Read(s => s.ClampedAtEnd));
-    }
-
-    [Fact]
-    public void A_hold_flag_counts_only_at_the_end_and_until_released()
-    {
-        // This bit may be set before the timeline reaches its end.
-        Assert.False(Running().Bit(TimelineState.Flags7D, 0x02).Read(s => s.HeldAtEnd));
-        var held = Running().Bit(TimelineState.Flags7D, 0x02).Set(TimelineState.ClockOffset, 90f);
-        Assert.True(held.Read(s => s.HeldAtEnd));
-        Assert.False(held.Bit(TimelineState.Flags7D, 0x04).Read(s => s.HeldAtEnd));
+        Assert.False(Of(0).Seekable);
+        Assert.False(Of(0).ClampedAtEnd);
+        byte* data = stackalloc byte[0x280];
+        new Span<byte>(data, 0x280).Clear();
+        var layer = Of((nint)data);
+        Assert.False(layer.Seekable);
+        *(int*)(data + LoadStateOffset) = 5;
+        *(float*)(data + ClockOffset) = 30f;
+        *(float*)(data + EndOffset) = *(float*)(data + LengthOffset) = 90f;
+        Assert.True(layer.Seekable);
+        Assert.Equal(30f, layer.Clock);
+        data[Flags273] = 1;
+        Assert.False(layer.Seekable);
+        data[Flags273] = 0;
+        data[Flags11] = 2;
+        Assert.False(layer.Seekable);
+        data[Flags11] = 0;
+        data[Flags7D] = 2;
+        Assert.False(layer.HeldAtEnd);
+        *(float*)(data + ClockOffset) = 90f;
+        Assert.True(layer.HeldAtEnd);
+        data[Flags7D] |= 4;
+        Assert.False(layer.HeldAtEnd);
+        *(int*)(data + PlayModeOffset) = 1;
+        *(int*)(data + RunStateOffset) = 3;
+        Assert.True(layer.ClampedAtEnd);
+        data[Flags7C] = 0x20;
+        *(uint*)(data + FrameOffset) = 12;
+        Assert.Equal(12f, layer.Clock);
+        *(float*)(data + ClockOffset) = 30f;
+        data[Flags7C] = 0x40;
+        Assert.False(layer.ClampedAtEnd);
+        Assert.False(layer.Seekable);
+        Assert.Equal(90f, layer.Clock);
     }
 }
