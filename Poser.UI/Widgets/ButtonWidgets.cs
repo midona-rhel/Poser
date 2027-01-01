@@ -261,6 +261,13 @@ public static class ButtonWidgets
         if (icon != null)
         {
             float s = ImGuiHelpers.GlobalScale;
+            if (label.Length == 0)
+            {
+                var size = new Vector2(ActiveTheme.Controls.IconSize * s);
+                var center = (hit.ScreenMin + hit.ScreenMax) / 2;
+                IconIn(center - size / 2, center + size / 2, icon, labelColor);
+                return;
+            }
             float side = ActiveTheme.Controls.SmallIconSize * s;
             float offset = side + ActiveTheme.Spacing.Six * s;
             float width = MeasureText(label, ButtonLabelStyle(style)).X + offset;

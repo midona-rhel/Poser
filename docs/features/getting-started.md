@@ -20,11 +20,11 @@ To pose a single bone, you first select it. There are two ways to do that.
 
 Whichever way you select a bone, the gizmo in the game view moves to it, and from then on it only changes that bone.
 
-The **+** beside **Scene** adds actors, props, lights and cameras. Hover over **Scene** to see actor and bone counts, the frame rate and the build branch when available. **World markers** on the toolbar lets you mark actors, lights, objects and effects in the game view. The number shows how many categories are on. **Library** at the bottom of the sidebar opens your saved poses, scenes, MCDFs and objects. The gear icon on the toolbar opens **Settings**.
+The **+** beside **Scene** adds actors, props, lights and cameras. Hover over **Scene** to see actor and bone counts, the frame rate and the build branch when available. **World markers** on the toolbar lets you mark actors, lights, objects and effects in the game view. Hover over the eye icon to see how many categories are on. **Library** at the bottom of the sidebar opens your saved poses, scenes, MCDFs and objects. The gear icon on the toolbar opens **Settings**.
 
 ## Scene controls
 
-Use **Physics On** or **Physics Off** on the toolbar to pause or resume physics for the whole scene. This affects movement such as swaying hair and clothes.
+Click the atom icon on the toolbar to pause or resume physics for the whole scene. Hover over it to see whether physics is on. This affects movement such as swaying hair and clothes.
 
 Select **Environment** above the scene tree to open Lighting, Sky, Atmosphere and World. Choose **File** → **Scene files** on the toolbar for **Load from file…**, **Save to file…** and **Save to library…**.
 

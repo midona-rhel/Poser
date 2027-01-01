@@ -137,6 +137,7 @@ public enum TablerIcon
     UserWithSlot,
     Couch,
     Cube,
+    BodyColliders,
 }
 
 /// <summary>
@@ -251,6 +252,7 @@ public static class Tabler
         TablerIcon.Moneybag        => "moneybag",
         TablerIcon.Plant           => "plant-2",
         TablerIcon.Couch           => "sofa",
+        TablerIcon.BodyColliders   => "body-colliders",
         TablerIcon.Cube            => "ik-collider",
         TablerIcon.LayersUnion     => "layers-union",
         TablerIcon.UserFromFile    => "user+file",
