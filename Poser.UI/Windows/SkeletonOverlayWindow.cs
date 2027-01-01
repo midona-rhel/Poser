@@ -178,6 +178,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         public readonly Dictionary<BoneId, int> Index = new(source.Count);
         public readonly int[] Parents = new int[source.Count];
         public readonly bool[] Visible = new bool[source.Count];
+        public int[]? LimbMarkers;
         public int? Version;
     }
 
@@ -491,6 +492,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
 
     internal void EndSession()
     {
+        _presentation.ShowLimbMarkers = false;
         _boneCaches.Clear();
         _bonePick.Cancel();
         _pressedWorldTarget = null;
@@ -786,9 +788,12 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         // Collect all bones that project to screen successfully — snapshot
         // descriptors give identity/hierarchy, the viewport projection gives
         // model-space facts, and the camera service projects to screen.
-        var onlyActor = Config.OnlyActiveActorBones ? SelectionActorLineage() : null;
+        bool markLimbs = _presentation.ShowLimbMarkers && !picking;
+        var onlyActor = Config.OnlyActiveActorBones || markLimbs ? SelectionActorLineage() : null;
+        var markerActor = markLimbs ? onlyActor : null;
+        Span<bool> markerOnly = stackalloc bool[Domain.Posing.IkChains.SupportedEndpoints.Count];
         bool hasProjection = _cameraService.TryGetProjection(out var projection);
-        if (drawArmature)
+        if (drawArmature || markerActor.HasValue)
         foreach (var actor in _scene.Snapshot.Actors)
         {
             // Bones of the active actor only: the one actor the selection
@@ -810,6 +815,8 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
             // hand, not the actor origin).
             foreach (var slotSkeleton in actor.Skeletons)
             {
+            bool markSlot = markerActor == actor.Id.LogicalId && slotSkeleton.Id.Slot == PoseSlot.Character;
+            if (!drawArmature && !markSlot) continue;
             var descriptors = slotSkeleton.Bones;
             if (descriptors.Count == 0)
                 continue;
@@ -892,6 +899,14 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
                     continue;
                 placed[b] = true;
             }
+            // Include the markers in the normal pose read, then remove any extra bones
+            // before building the list used for picking and skeleton lines.
+            ReadOnlySpan<int> markers = markSlot ? cache.LimbMarkers ??= IkCommands.LimbMarkers(descriptors) : [];
+            for (int i = 0; i < markers.Length; i++)
+            {
+                markerOnly[i] = !placed[markers[i]];
+                placed[markers[i]] = true;
+            }
             _viewport.ReadBonePositions(slotSkeleton.Id, descriptors, placed.AsSpan(0, count), world.AsSpan(0, count));
             for (int b = 0; b < count; b++)
             {
@@ -906,6 +921,16 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
                 screen[b] = viewportPos + screenPos;
                 world[b] = worldPos;
                 placed[b] = true;
+            }
+            for (int i = 0; i < markers.Length; i++)
+            {
+                int b = markers[i];
+                if (!placed[b]) continue;
+                float scale = ImGuiHelpers.GlobalScale;
+                float radius = (DotRadius + ActiveTheme.Floating.AnchorGap) * scale;
+                drawList.AddCircle(screen[b], radius, OutlineColor, 24, 4 * scale);
+                drawList.AddCircle(screen[b], radius, SelectedBoneColor, 24, 2 * scale);
+                if (markerOnly[i]) placed[b] = false;
             }
             for (int b = 0; b < count; b++)
             {

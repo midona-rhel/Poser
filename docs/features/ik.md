@@ -6,6 +6,8 @@ Turning IK on or off never moves anything. When you turn it off, the limb stays 
 
 On the same page, the **Actor** section contains the controls for the whole actor. **Enable all**, **Disable all** and **Bake all** work on every limb at once and **Show bones** highlights the bones IK moves. **All** in the Pose section turns IK off on every chain.
 
+Turn on **Limb markers** under **Actor** to see a ring at each wrist and ankle of the selected actor. The rings follow the pose even when the skeleton is hidden. They do not move bones, change selection or enable IK. Each ring needs its own complete arm or leg in one part of the skeleton. A missing limb leaves the other rings visible. The switch resets when you leave GPose.
+
 ## Solvers
 
 - **Two Joint** is for arms and legs, and is only offered on a hand or foot. Hands and feet start on it.

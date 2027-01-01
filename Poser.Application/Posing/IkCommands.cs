@@ -2,6 +2,7 @@ using Poser.Application.Scene;
 using Poser.Domain;
 using Poser.Domain.Identity;
 using Poser.Domain.Posing;
+using Poser.Domain.Scene;
 
 namespace Poser.Application.Posing;
 
@@ -18,7 +19,27 @@ public sealed class IkCommands(SceneSession scene, IIkConfigurationPort port, II
             .Union(Configured(actor)).ToArray();
     }
 
-    private IEnumerable<TransformTargetId> Configured(Poser.Domain.Scene.ActorDescriptor actor) =>
+    // A redraw can replace the bone list. The overlay keeps these indices only for that list.
+    public static int[] LimbMarkers(IReadOnlyList<BoneDescriptor> bones)
+    {
+        var endpoints = new Dictionary<string, int>();
+        for (int i = 0; i < bones.Count; i++)
+        {
+            var bone = bones[i];
+            if (bone.IsHidden || IkChains.ForEndpoint(bone.Id.CanonicalName) is not { } chain)
+                continue;
+            bool HasJoint(string name) => bones.Any(joint =>
+                joint.Id.PartialId == bone.Id.PartialId && joint.Id.CanonicalName == name);
+            if (!HasJoint(chain.FirstJoint) || !HasJoint(chain.SecondJoint)) continue;
+
+            // Prefer the standard endpoint when the skeleton also contains its alias.
+            if (bone.Id.CanonicalName == chain.Endpoint || !endpoints.ContainsKey(chain.Endpoint))
+                endpoints[chain.Endpoint] = i;
+        }
+        return endpoints.Values.ToArray();
+    }
+
+    private IEnumerable<TransformTargetId> Configured(ActorDescriptor actor) =>
         actor.Skeletons.SelectMany(skeleton => port.Chains(skeleton.Id))
             .Select(chain => TransformTargetId.ForBone(chain.Endpoint));
 
