@@ -19,6 +19,24 @@ public sealed class ActionContext(SceneSession scene, ICameraControl cameras,
         && scene.Selection.Selected.All(item => item.OwningActor == actor)
         && scene.Snapshot.FindActor(actor) != null ? actor : null;
 
+    public static IReadOnlyList<string> CameraTools { get; } = [KeybindRegistry.Dolly, KeybindRegistry.Portrait];
+    public static IReadOnlyList<string> ActorTools { get; } = [KeybindRegistry.Playback, KeybindRegistry.GeneratePhysics, KeybindRegistry.Center];
+    public static IReadOnlyList<string> IkTools { get; } = [KeybindRegistry.EnableIk, KeybindRegistry.BakeIk];
+    public static IReadOnlyList<string> LightTools { get; } = [KeybindRegistry.Light, KeybindRegistry.Shadows, KeybindRegistry.Reflections];
+    private static readonly string[] MixedTools = ["Deselect"];
+
+    public IReadOnlyList<string> SelectionTools => scene.Selection.Selected.Count > 1
+        ? MixedTools
+        : scene.Selection.Primary?.Kind switch
+        {
+            SceneEntityKind.Actor => ActorTools,
+            SceneEntityKind.Bone => IkTools,
+            SceneEntityKind.Light => LightTools,
+            SceneEntityKind.Camera when scene.Selection.Primary?.Camera == Live?.Id => CameraTools,
+            null => CameraTools,
+            _ => MixedTools,
+        };
+
     private readonly Lazy<CameraReading?> _live = new(() =>
         scene.Snapshot.Cameras.FirstOrDefault(camera => camera.IsLive) is { } live
             ? cameras.Read(live.Id) : null);

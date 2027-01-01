@@ -291,6 +291,7 @@ internal sealed class QuickActions(ICameraControl cameras, UserNotices notices)
         KeybindRegistry.Reflections => ("Reflections", TablerIcon.SelectMirror),
         KeybindRegistry.BakeIk => ("Bake IK", TablerIcon.BakeIk),
         KeybindRegistry.EnableIk => ("Enable IK", TablerIcon.Armature),
+        "Deselect" => ("Deselect", TablerIcon.X),
         "Translate mode" => ("Move", TablerIcon.ArrowsMove),
         "Rotate mode" => ("Rotate", TablerIcon.Rotate),
         "Scale mode" => ("Scale", TablerIcon.ArrowsDiagonal),
