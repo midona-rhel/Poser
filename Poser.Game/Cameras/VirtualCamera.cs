@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using Poser.Domain.Identity;
+using Poser.Application.Presentation;
 using Poser.Domain.Scene;
 
 using Poser.Domain.Cameras;
@@ -9,20 +10,11 @@ using Poser.Game.Entities;
 
 namespace Poser.Game.Cameras;
 
-/// <summary>
-/// One virtual camera over the game's active orbit camera.
-/// While live every orbit property routes straight to the native camera;
-/// while parked the same property is retained state, written back in one
-/// save/load exchange when the live camera switches. The service owns the
-/// native pointer and the delimit bookkeeping, because there is exactly one
-/// native camera however many virtual ones stand over it.
-/// </summary>
+/// <summary>The live camera reads and writes the game camera. Other cameras keep their settings here until selected.</summary>
 internal sealed unsafe class VirtualCamera : IVirtualCamera
 {
     private readonly VirtualCameraService _service;
 
-    // Parked state. While live these fields can be stale — the native
-    // camera is the truth, and SaveState refreshes them at deactivation.
     private Vector2 _angle;
     private Vector2 _pan;
     private float _roll;
@@ -55,11 +47,7 @@ internal sealed unsafe class VirtualCamera : IVirtualCamera
 
     private NativeCamera* Live => IsLive ? _service.Native : null;
 
-    // ── orbit state ──────────────────────────────────────────────────────
-
-    // Pan, roll and zoom retain one post-update reassertion. Orbit angles
-    // instead mark a native discontinuity so native correction and rendering
-    // consume the same authored angle during the update itself.
+    // The game overwrites these values during its update. Apply each edit again at the end of that frame.
     internal Vector2? PendingPan;
     internal float? PendingRoll;
     internal float? PendingZoom;
@@ -120,6 +108,7 @@ internal sealed unsafe class VirtualCamera : IVirtualCamera
                 native->Distance = value;
                 PendingZoom = value;
             }
+            DollyDepth = null;
             _zoom = value;
         }
     }
@@ -135,6 +124,53 @@ internal sealed unsafe class VirtualCamera : IVirtualCamera
         }
     }
 
+    internal Vector3 ViewBack
+    {
+        get
+        {
+            var view = Live->Camera.CameraBase.SceneCamera.ViewMatrix;
+            return Vector3.Normalize(new Vector3(view.M13, view.M23, view.M33));
+        }
+    }
+
+    // GPose eases the lens over several frames. Save the destination and
+    // adjust only the rendered view while the lens catches up.
+    internal float? DollyDepth;
+    private float _halfHeight;
+    private float _renderShift;
+
+    internal DollyFrame Dolly
+    {
+        get => new(Kind == CameraKind.Free ? Position : default, FoV, DollyDepth ?? Zoom,
+            Kind == CameraKind.Free ? null : Zoom);
+        set
+        {
+            if (value.OrbitDistance is { } distance)
+                Zoom = distance;
+            else
+                Position = value.Position;
+            FoV = value.FoV;
+            DollyDepth = value.Depth;
+            if (IsLive)
+                _halfHeight = value.Depth * MathF.Tan((BaseFoV + value.FoV) / 2);
+        }
+    }
+
+    internal float DollyShift(float projectionScale)
+    {
+        if (_halfHeight == 0 || Orthographic || DollyDepth is not { } depth)
+            return _renderShift = _halfHeight = 0;
+        _renderShift = _halfHeight * projectionScale - depth;
+        if (MathF.Abs(_renderShift) < 0.0001f)
+            _renderShift = _halfHeight = 0;
+        return _renderShift;
+    }
+
+    public float BaseFoV
+    {
+        get { var native = Live; return native != null ? native->FoV : 0f; }
+    }
+
     public float FoV
     {
         get { var native = Live; return native != null ? native->Zoom : _fov; }
@@ -143,6 +179,7 @@ internal sealed unsafe class VirtualCamera : IVirtualCamera
             var native = Live;
             if (native != null)
             {
+                _halfHeight = 0;
                 native->Zoom = value;
                 PendingFoV = value;
             }
@@ -156,8 +193,6 @@ internal sealed unsafe class VirtualCamera : IVirtualCamera
 
     public string TargetActorName { get; set; } = string.Empty;
 
-    /// <summary>The native reference retained for per-frame follow updates.
-    /// Exact target operations require this reference and its id to agree.</summary>
     public IActor? TargetActor { get; internal set; }
 
     public ActorId? TargetActorId { get; set; }
@@ -218,8 +253,6 @@ internal sealed unsafe class VirtualCamera : IVirtualCamera
         Roll += IsPortraitMode ? MathF.PI / 2f : -MathF.PI / 2f;
     }
 
-    // ── free-cam state ───────────────────────────────────────────────────
-
     public Vector3 Position { get; set; }
 
     public Vector3 SpawnPosition { get; internal set; }
@@ -234,24 +267,13 @@ internal sealed unsafe class VirtualCamera : IVirtualCamera
 
     public float MouseSensitivity { get; set; }
 
-    /// <summary>The configured starting fly speed, clamped to the range the
-    /// Speed row can show back — a hand-edited config must not create a
-    /// camera whose speed its own slider cannot reach.</summary>
-    private float DefaultSpeed => Math.Clamp(
-        _service.CameraSettings.DefaultMovementSpeed,
-        FreeCameraSpeed.Minimum,
-        FreeCameraSpeed.Maximum);
+    /// <summary>New cameras use the flight controls from Settings.</summary>
+    private float DefaultSpeed => _service.CameraSettings.DefaultMovementSpeed;
 
-    /// <summary>The configured starting look sensitivity, clamped to the
-    /// Sensitivity row's range for the same reason.</summary>
-    private float DefaultSensitivity => Math.Clamp(
-        _service.CameraSettings.DefaultMouseSensitivity,
-        0.001f,
-        0.2f);
+    /// <inheritdoc cref="DefaultSpeed"/>
+    private float DefaultSensitivity => _service.CameraSettings.DefaultMouseSensitivity;
 
     public bool DelimitAngle { get; set; }
-
-    // ── projection / tracking ────────────────────────────────────────────
 
     private bool _orthographic;
 
@@ -275,15 +297,10 @@ internal sealed unsafe class VirtualCamera : IVirtualCamera
 
     public IList<IBone> TrackedBones { get; } = new List<IBone>();
 
-    // ── live switch ──────────────────────────────────────────────────────
-
-    /// <summary>Copies the native camera into the parked fields — the last
-    /// step of being live.</summary>
+    /// <summary>Save the current view before switching cameras.</summary>
     internal void SaveState()
     {
         var native = _service.Native;
-        if (native == null)
-            return;
         _angle = native->Angle;
         _pan = native->Pan;
         _roll = native->Roll;
@@ -291,18 +308,13 @@ internal sealed unsafe class VirtualCamera : IVirtualCamera
         _fov = native->Zoom;
         _zoomLimits = new Vector2(native->MinDistance, native->MaxDistance);
         _lastWorldPosition = native->GetPosition();
+        _renderShift = _halfHeight = 0;
     }
 
-    /// <summary>Writes the parked fields onto the native camera — the first
-    /// step of becoming live. Delimit and orthographic are re-asserted from
-    /// their flags because both live on the ONE native camera and the
-    /// previous occupant may have left them differently. Orbit uses the native
-    /// discontinuity path; the remaining fields retain their queued reassertion.</summary>
+    /// <summary>All views share one game camera, so switching also restores limits and projection.</summary>
     internal void LoadState()
     {
         var native = _service.Native;
-        if (native == null)
-            return;
         native->SetOrbitAngle(_angle);
         native->Pan = _pan;
         native->Roll = _roll;
@@ -316,13 +328,10 @@ internal sealed unsafe class VirtualCamera : IVirtualCamera
         _service.ApplyOrthographic(_orthographic, OrthographicZoom);
     }
 
-    /// <summary>Seed both position and orientation from the same rendered
-    /// view, including pan, roll and an already-live free camera.</summary>
+    /// <summary>Start the free camera at the view the player currently sees.</summary>
     internal void SeedFreeCam()
     {
         var native = _service.Native;
-        if (native == null)
-            return;
         if (native->TryGetRenderedPose(out var position, out var rotation, out var roll))
         {
             Position = position;

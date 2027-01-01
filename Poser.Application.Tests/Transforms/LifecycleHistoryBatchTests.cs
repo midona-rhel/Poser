@@ -78,7 +78,7 @@ public sealed class LifecycleHistoryBatchTests
             // Undo journal: count refusals before the entry leaves history.
             var history = new EditHistory();
             var notices = new Fixtures.NoticeLog();
-            var journal = new UndoJournal(history, new Runner(history), _ => true, notices);
+            var journal = new UndoJournal(UndoJournalTests.CreateRunner(history), _ => true, notices);
             history.Append(Refusing(action));
             int journalRefusals = 0;
             while (history.CanUndo && journalRefusals < 3)
@@ -102,20 +102,6 @@ public sealed class LifecycleHistoryBatchTests
 
             Assert.Equal(expectedRefusals, journalRefusals);
             Assert.Equal(expectedRefusals, batchRefusals);
-        }
-    }
-
-    private sealed class Runner(EditHistory history) : IUndoRunner
-    {
-        public GestureResult? RecoverPending() => null;
-        public HistoryRunResult Replay(JournalStep step, bool before, SelectionId? entity) =>
-            new((before ? step.Undo() : step.Redo()) ? GestureResult.Ok() : GestureResult.Fail("Refused"), true);
-        public HistoryRunResult Run(HistoryEntry entry, bool undo, SelectionId? entity)
-        {
-            var inverse = (InverseEntry)entry;
-            if (!(undo ? inverse.Undo() : inverse.Redo())) return new(GestureResult.Fail("Refused"), true);
-            if (undo) history.CommitUndo(entry, entity); else history.CommitRedo(entry, entity);
-            return new(GestureResult.Ok(), true);
         }
     }
 

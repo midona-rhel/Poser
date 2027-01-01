@@ -18,8 +18,21 @@ internal static class GlassChrome
 
     private static GlassState State => UiContext.Current.Glass;
 
-    // Below this alpha, translucent surfaces no longer read reliably.
-    internal const float MinimumFillOpacity = 0.50f;
+    // Convert translucent theme overlays into the same visible colour on an opaque window.
+    internal static Theme ControlFills(in Theme theme)
+    {
+        float opacity = State.FillOpacity;
+        Vector4 Fill(Vector4 color, Vector4 surface) =>
+            ColorEx.FlattenOver(color, surface with { W = 1f }) with { W = opacity };
+        var chrome = theme.Chrome;
+        return theme with { Chrome = chrome with
+        {
+            SegmentSelected = theme.Accent with { W = 0.22f },
+            ControlFill = Fill(chrome.ControlFill, theme.Surface),
+            ControlHover = Fill(chrome.ControlHover, theme.Surface),
+            InputWell = Fill(chrome.InputWell, theme.Surface),
+        }};
+    }
 
     internal static bool ShouldPrependBackdropBlur => State.BackdropBlur;
 
@@ -29,22 +42,17 @@ internal static class GlassChrome
             new GlassBlurSubmission(1f, Vector4.Zero, Vector4.Zero, 0f),
         });
 
+    /// <summary>Takes the fill and blur from the settings, which already
+    /// keep the fill at or above <see cref="Poser.Documents.Config.UIConfiguration.MinimumFillOpacity"/>.</summary>
     public static void Configure(float fillOpacity, bool backdropBlur) =>
-        (State.FillOpacity, State.BackdropBlur) =
-            (ClampFillOpacity(fillOpacity), backdropBlur);
-
-    // UI callers can pass values that did not come from persisted settings.
-    internal static float ClampFillOpacity(float value) =>
-        float.IsFinite(value)
-            ? Math.Clamp(value, MinimumFillOpacity, 1f)
-            : 1f;
+        (State.FillOpacity, State.BackdropBlur) = (fillOpacity, backdropBlur);
 
     public static Vector4 BackgroundColor
     {
         get
         {
             var color = ActiveTheme.Glass.Background;
-            return color with { W = color.W * State.FillOpacity };
+            return color with { W = State.FillOpacity };
         }
     }
 

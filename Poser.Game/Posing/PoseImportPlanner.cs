@@ -351,7 +351,7 @@ internal sealed class PoseImportPlanner
         // First-built instance = partial 0's body head (Skeleton.cs:256),
         // matching Brio's Character-slot j_kao lookup; the face and hair
         // partial roots hang off it through the connected-parent attach.
-        if (skeleton.GetBone("j_kao") is not { } head || head is VirtualBone)
+        if (skeleton.GetBone("j_kao") is not { } head)
             return null;
 
         var poseInfo = _posing.GetPoseInfo(skeleton);
@@ -364,8 +364,7 @@ internal sealed class PoseImportPlanner
              !overridden && ancestor != null;
              ancestor = ancestor.ParentBone)
         {
-            overridden = ancestor is not VirtualBone &&
-                         HasInteractiveStacks(poseInfo, ancestor);
+            overridden = HasInteractiveStacks(poseInfo, ancestor);
         }
         if (!overridden)
             return null;
@@ -428,7 +427,7 @@ internal sealed class PoseImportPlanner
     private static void CollectSubtree(
         IBone bone, List<IBone> into, HashSet<IBone> seen)
     {
-        if (bone is VirtualBone || !seen.Add(bone))
+        if (!seen.Add(bone))
             return;
         into.Add(bone);
         foreach (var child in bone.ChildBones)
@@ -571,8 +570,7 @@ internal sealed class PoseImportPlanner
 
     /// <summary>The (partial, name)→bone map one stage resolves through,
     /// built from the live skeleton on that stage's own tick and discarded
-    /// with it. Virtual bones carry no stacks and have no stable binding,
-    /// so they are not addressable by an import.</summary>
+    /// with it.</summary>
     internal static Dictionary<(int Partial, string Bone), IBone> MapBones(
         ISkeleton skeleton)
     {
@@ -580,8 +578,7 @@ internal sealed class PoseImportPlanner
             skeleton.Bones.Count);
         foreach (var bone in skeleton.Bones)
         {
-            if (bone is not VirtualBone)
-                map[(bone.PartialId, bone.BoneName)] = bone;
+            map[(bone.PartialId, bone.BoneName)] = bone;
         }
         return map;
     }

@@ -1,6 +1,6 @@
 using System.Numerics;
-using System.Reflection;
-using Dalamud.Plugin.Services;
+using NSubstitute;
+using Poser.Domain.Scene;
 using Poser.Application.Transforms;
 using Poser.Domain.Identity;
 using Poser.Game.Cameras;
@@ -15,7 +15,7 @@ public sealed class CameraControlTests
     [Fact]
     public void Portrait_undo_restores_both_the_mode_and_the_authored_roll()
     {
-        var f = new Fixture();
+        using var f = new Fixture();
         f.Camera.Roll = .4f;
         Assert.True(f.Control.SetPortrait(f.Id, true).Success);
         Assert.True(f.Camera.IsPortraitMode);
@@ -32,7 +32,7 @@ public sealed class CameraControlTests
     [Fact]
     public void A_locked_camera_refuses_and_journals_nothing_but_still_switches_live()
     {
-        var f = new Fixture();
+        using var f = new Fixture();
         f.Camera.IsLocked = true;
         var refused = f.Control.Set(f.Id, CameraProperties.Position, Vector3.One);
         Assert.Equal((false, "Unlock the camera first."), (refused.Success, refused.Detail));
@@ -46,74 +46,106 @@ public sealed class CameraControlTests
         Assert.Same(f.Main, f.Live);
     }
 
-    private sealed class Fixture
+    [Fact]
+    public void Follow_and_tracking_edits_use_existing_history_and_respect_camera_lock()
     {
+        using var f = new Fixture();
+        Assert.True(f.Targets.Follow(f.Id, f.ActorId, "Actor 1").Success);
+        Assert.Equal(f.ActorId, f.Camera.TargetActorId);
+        var step = Assert.IsType<JournalStep>(f.History.PeekUndo());
+        Assert.True(step.Undo());
+        Assert.Null(f.Camera.TargetActorId);
+        Assert.True(step.Redo());
+        Assert.Equal(f.ActorId, f.Camera.TargetActorId);
+
+        Assert.True(f.Targets.SetTrackingMode(f.Id, CameraTrackingMode.Pan).Success);
+        step = Assert.IsType<JournalStep>(f.History.PeekUndo());
+        Assert.True(step.Undo());
+        Assert.Equal(CameraTrackingMode.None, f.Camera.TrackingMode);
+        Assert.True(step.Redo());
+        Assert.Equal(CameraTrackingMode.Pan, f.Camera.TrackingMode);
+        Assert.False(f.Targets.Recenter(f.Id, SelectionId.ForActor(f.ActorId)).Success);
+        f.Camera.IsLocked = true;
+        Assert.False(f.Targets.SetTracking(f.Id, true).Success);
+        Assert.False(f.Targets.ToggleTrackedBone(f.Id, f.BoneId).Success);
+        Assert.Empty(f.Camera.TrackedBones);
+        Assert.Same(step, f.History.PeekUndo());
+    }
+
+    [Fact]
+    public void Undoing_stop_following_brings_back_the_locked_target_locked()
+    {
+        // Undo must restore both the followed actor and its target lock (#489).
+        using var f = new Fixture();
+        Assert.True(f.Targets.Follow(f.Id, f.ActorId, "Actor 1").Success);
+        f.Camera.IsTargetLocked = true;
+        Assert.True(f.Targets.SetTargetLocked(f.Id, false).Success);
+        Assert.Null(f.Camera.TargetActorId);
+        Assert.False(f.Camera.IsTargetLocked);
+
+        var step = Assert.IsType<JournalStep>(f.History.PeekUndo());
+        Assert.True(step.Undo());
+        Assert.Equal(f.ActorId, f.Camera.TargetActorId);
+        Assert.True(f.Camera.IsTargetLocked);
+        Assert.True(step.Redo());
+        Assert.Null(f.Camera.TargetActorId);
+        Assert.False(f.Camera.IsTargetLocked);
+    }
+
+    private sealed class Fixture : IDisposable
+    {
+        private readonly VirtualCameraService _service = VirtualCameraServiceTests.NewService().Service;
+        public void Dispose() => _service.Dispose();
         public readonly CameraId Id = new(Guid.NewGuid(), 0);
-        public CameraId CurrentId;
-        public readonly IVirtualCamera Camera = CameraStub(false);
-        public readonly IVirtualCamera Main = CameraStub(true);
-        public IVirtualCamera? Live;
+        public readonly ActorId ActorId = ActorId.New();
+        public readonly BoneId BoneId;
+        // Inactive cameras store edits locally without touching a native camera.
+        public readonly VirtualCamera Camera;
+        public readonly VirtualCamera Main;
+        public IVirtualCamera Live;
         public readonly EditHistory History = new();
-        public readonly ValueJournal Journal;
         public readonly CameraControl Control;
+        public readonly CameraTargetControl Targets;
 
         public Fixture()
         {
-            CurrentId = Id;
+            Camera = new(_service, CameraKind.Game, false);
+            Main = new(_service, CameraKind.Game, true);
             Live = Main;
-            var bindings = Stub<IEntityBindings>((m, a) =>
-                m.Name switch
-                {
-                    "Resolve" => (CameraId)a![0]! == CurrentId
-                        ? new BindingResult<IVirtualCamera>(BindingStatus.Success, Camera)
-                        : new BindingResult<IVirtualCamera>(BindingStatus.StaleTarget),
-                    "GetCameraId" => CurrentId,
-                    _ => throw new InvalidOperationException(m.Name),
-                });
-            var cameras = Stub<IVirtualCameraService>((m, a) =>
+            BoneId = new(new(ActorId, PoseSlot.Character, 0), 0, 1, "j_kao");
+            var actor = Substitute.For<IActor>();
+            actor.Name.Returns("Actor 1");
+            var bindings = Substitute.For<IEntityBindings>();
+            bindings.GetCameraId(Camera).Returns(Id);
+            bindings.GetActorId(actor).Returns(ActorId);
+            bindings.Resolve(Id).Returns(new BindingResult<IVirtualCamera>(BindingStatus.Success, Camera));
+            bindings.Resolve(ActorId).Returns(new BindingResult<IActor>(BindingStatus.Success, actor));
+            var cameras = Substitute.For<IVirtualCameraService>();
+            cameras.IsAvailable.Returns(true);
+            cameras.Cameras.Returns([Main, Camera]);
+            cameras.LiveCamera.Returns(_ => Live);
+            cameras.When(c => c.SetLive(Arg.Any<IVirtualCamera>())).Do(c => Live = c.Arg<IVirtualCamera>());
+            cameras.SetTargetActor(Camera, actor, ActorId, Arg.Any<string>()).Returns(_ =>
             {
-                if (m.Name == "get_IsAvailable") return true;
-                if (m.Name == "get_Cameras") return new[] { Main, Camera };
-                if (m.Name == "get_LiveCamera") return Live;
-                if (m.Name == "SetLive") { Live = (IVirtualCamera)a![0]!; return null; }
-                throw new InvalidOperationException(m.Name);
+                Camera.TargetActorId = ActorId;
+                Camera.TargetActor = actor;
+                return true;
             });
-            Journal = new(History);
-            Control = new(bindings, Stub<IFramework>((_, _) => true), cameras, Journal);
-        }
-    }
-
-    private static IVirtualCamera CameraStub(bool main)
-    {
-        var state = new Dictionary<string, object?> { ["IsValid"] = true, ["IsDefault"] = main };
-        return Stub<IVirtualCamera>((m, a) =>
-        {
-            if (m.Name.StartsWith("set_")) { state[m.Name[4..]] = a![0]; return null; }
-            if (m.Name == "TogglePortraitMode")
+            cameras.When(c => c.ClearTargetActor(Camera)).Do(_ =>
             {
-                bool portrait = !(state.TryGetValue("IsPortraitMode", out var p) && (bool)p!);
-                state["IsPortraitMode"] = portrait;
-                state["Roll"] = (state.TryGetValue("Roll", out var r) ? (float)r! : 0f) +
-                    (portrait ? MathF.PI / 2 : -MathF.PI / 2);
-                return null;
-            }
-            if (m.Name.StartsWith("get_"))
-                return state.TryGetValue(m.Name[4..], out var value) ? value :
-                    m.ReturnType.IsValueType ? Activator.CreateInstance(m.ReturnType) : null;
-            throw new InvalidOperationException(m.Name);
-        });
-    }
-
-    private static T Stub<T>(Func<MethodInfo, object?[]?, object?> call) where T : class
-    {
-        var proxy = DispatchProxy.Create<T, StubProxy>();
-        ((StubProxy)(object)proxy).Call = call;
-        return proxy;
-    }
-
-    public class StubProxy : DispatchProxy
-    {
-        public Func<MethodInfo, object?[]?, object?> Call = null!;
-        protected override object? Invoke(MethodInfo? method, object?[]? args) => Call(method!, args);
+                Camera.TargetActorId = null;
+                Camera.TargetActor = null;
+                Camera.IsTargetLocked = false;
+            });
+            var actors = Substitute.For<IActorManager>();
+            actors.GetGPoseTarget().Returns(actor);
+            var cameraHistory = Substitute.For<IEntityHistoryResolver<IVirtualCamera>>();
+            cameraHistory.Resolve(Camera).Returns(Camera);
+            var actorHistory = Substitute.For<IEntityHistoryResolver<IActor>>();
+            actorHistory.Resolve(actor).Returns(actor);
+            var journal = new ValueJournal(History);
+            Control = new(bindings, cameras, journal, cameraHistory, actorHistory);
+            Targets = new(bindings, cameras, actors, null!, journal, Control, cameraHistory, actorHistory);
+        }
     }
 }

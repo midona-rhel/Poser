@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using Poser.Domain.Identity;
 using Poser.Domain.Scene;
+using Poser.Game.Entities;
 
 namespace Poser.Game;
 
@@ -15,7 +16,6 @@ internal sealed class GazeEntry
     /// Configured mode, retained when every body part is disabled.
     /// </summary>
     public GazeTargetMode Mode;
-    public bool PoseAware;
     public GazeTargetType Parts = GazeTargetType.All;
 
     /// <summary>The body this entry drives; the detour's lookup key.</summary>
@@ -30,6 +30,9 @@ internal sealed class GazeEntry
     /// GameObjectId written to the native target field. ActorId identifies the target in Poser.
     /// </summary>
     public ulong TargetId;
+
+    /// <summary>The followed actor, whose head Poser reads to aim at.</summary>
+    public IActor? TargetBody;
 
     /// <summary>
     /// The remembered target failed reconciliation. Selecting a live target clears this flag.
@@ -89,6 +92,16 @@ internal sealed class GazeEntryStore
         foreach (var (id, entry) in _entries)
             snapshot.Add((id, entry.TargetActor));
         return snapshot;
+    }
+
+    /// <summary>The bodies whose game target gaze set.</summary>
+    public HashSet<nint> AppliedTargetBodies()
+    {
+        var bodies = new HashSet<nint>();
+        foreach (var entry in _entries.Values)
+            if (entry.AppliedTargetId != 0)
+                bodies.Add(entry.Address);
+        return bodies;
     }
 
     public void Clear()

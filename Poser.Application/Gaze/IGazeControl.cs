@@ -5,13 +5,25 @@ using Poser.Domain.Scene;
 
 namespace Poser.Application.Gaze;
 
+public static class GazePoints
+{
+    public static GazeTargetType Target(this GazePart part) => part switch
+    {
+        GazePart.Eyes => GazeTargetType.Eyes,
+        GazePart.Head => GazeTargetType.Head,
+        GazePart.Body => GazeTargetType.Body,
+        _ => GazeTargetType.None,
+    };
+
+    public static bool Includes(this GazeTargetType parts, GazePart part) =>
+        part == GazePart.Anchor || (parts & part.Target()) != 0;
+}
+
 public readonly record struct GazeSettings(
     GazeTargetMode Mode, GazeTargetType TargetType,
     Vector3 Position, Vector3 EyesPosition, Vector3 HeadPosition, Vector3 BodyPosition,
     bool EyesLocked, bool HeadLocked, bool BodyLocked)
 {
-    public bool PoseAware { get; init; }
-
     public bool IsPartLocked(GazeTargetType part) =>
         ((part & GazeTargetType.Eyes) != 0 && EyesLocked) ||
         ((part & GazeTargetType.Head) != 0 && HeadLocked) ||
@@ -36,7 +48,6 @@ public interface IGazeControl
     string? UnavailableDetail { get; }
     GazeReading? Read(ActorId actor);
     Outcome SetMode(ActorId actor, GazeTargetMode mode);
-    Outcome SetPoseAware(ActorId actor, bool enabled);
     Outcome SetParts(ActorId actor, GazeTargetType parts);
     Outcome SetTarget(ActorId actor, ActorId target);
     Outcome SetPartLock(ActorId actor, GazeTargetType part, bool locked);
@@ -44,5 +55,14 @@ public interface IGazeControl
     Outcome Reset(ActorId actor);
     Outcome SetGazePosition(ActorId actor, Vector3 position);
     Outcome SetPartPosition(ActorId actor, GazeTargetType part, Vector3 position);
+    /// <summary>The actor's game target, which the game turns the head toward,
+    /// matched against <paramref name="candidates"/>; null when it has none.</summary>
+    GameTargetReading? ReadGameTarget(ActorId actor, IReadOnlyList<ActorId> candidates);
+    /// <summary>Clears the actor's game target, as one undo step.</summary>
+    Outcome ClearGameTarget(ActorId actor);
     void Seal();
 }
+
+/// <param name="Actor">The candidate the target names, or null when it names
+/// no actor in the scene.</param>
+public sealed record GameTargetReading(ActorId? Actor);

@@ -1,3 +1,6 @@
+using Poser.Application.Appearance;
+using Poser.Application.Posing;
+using Poser.Application.Transforms;
 using System.Reflection;
 using Poser.Application.Integration;
 using Poser.Application.Lifecycle;
@@ -30,13 +33,13 @@ public sealed class GlamourerAccessTests
     }
 
     [Fact]
-    public async Task Removal_capture_omits_an_unreadable_look_but_keeps_a_foreign_hold_refusal()
+    public async Task Removal_capture_omits_a_look_Glamourer_cannot_read_or_another_plugin_holds()
     {
         var (session, port) = Create();
         var actor = ActorId.New();
         port.Access = _ => new(GlamourerAccessKind.Unavailable, "unreadable");
         Assert.False(session.TryCaptureHistory(actor).Success);
-        var removal = session.TryCaptureHistory(actor, omitUnreadableLook: true);
+        var removal = session.TryCaptureHistory(actor, omitUnreadable: true);
         Assert.True(removal.Success);
         Assert.True(removal.Value!.LookOmitted);
         Assert.Null(removal.Value.StateJson);
@@ -44,7 +47,8 @@ public sealed class GlamourerAccessTests
         Assert.True((await session.RestoreHistoryAndWait(ActorId.New(), removal.Value, () => true, CancellationToken.None)).Success);
         Assert.DoesNotContain(nameof(IIntegrationRuntimeFake.ApplyGlamourerStateJson), port.Calls);
         port.Access = _ => GlamourerAccess.ForeignHeld;
-        Assert.False(session.TryCaptureHistory(actor, omitUnreadableLook: true).Success);
+        Assert.False(session.TryCaptureHistory(actor).Success);
+        Assert.True(session.TryCaptureHistory(actor, omitUnreadable: true).Value!.LookOmitted);
     }
 
     [Fact]
@@ -60,7 +64,6 @@ public sealed class GlamourerAccessTests
         AssertRefused(session.ApplyStateJson(actor, "{}"));
         AssertRefused(session.RevertState(actor));
         AssertRefused(session.ApplyDesign(actor, Guid.NewGuid(), "design"));
-        AssertRefused(session.OwnLook(actor));
         Assert.Equal(GlamourerAccessKind.ForeignHeld, session.SaveActorDesign(actor, "design").AppearanceRefusal);
         Assert.Equal(GlamourerAccessKind.ForeignHeld, session.GetStateJson(actor).AppearanceRefusal);
         Assert.Equal(GlamourerAccessKind.ForeignHeld, session.ReadWardrobe(actor).AppearanceRefusal);
@@ -88,7 +91,7 @@ public sealed class GlamourerAccessTests
         // Keep another appearance component alive so design reset cannot hide
         // stale fields by removing the whole actor record.
         Assert.True(session.ApplyBodyProfileJson(actor, "{}", "Body").Success);
-        Assert.True(session.OwnLook(actor).Success);
+        Assert.True(session.ApplyStateJson(actor, "{}").Success);
         Assert.Equal("Actor", session.OverridesFor(actor).DesignActorName);
         port.Access = _ => GlamourerAccess.ForeignHeld;
         AssertRefused(session.ResetDesign(actor));
@@ -100,9 +103,47 @@ public sealed class GlamourerAccessTests
         Assert.NotNull(session.OverridesFor(actor).TemporaryBodyProfile);
         Assert.Null(session.OverridesFor(actor).DesignActorName);
         port.ActorName = "Renamed actor";
-        Assert.True(session.OwnLook(actor).Success);
+        Assert.True(session.ApplyStateJson(actor, "{}").Success);
         Assert.Equal("Renamed actor", session.OverridesFor(actor).DesignActorName);
         Assert.Contains(nameof(IIntegrationRuntimeFake.RestoreGlamourerState), port.Calls);
+    }
+
+    [Fact]
+    public void Refused_reads_and_writes_leave_no_reset_or_undo_work()
+    {
+        var (session, port) = Create();
+        var history = new EditHistory();
+        var journal = new ValueJournal(history);
+        var wardrobe = new WardrobeSession(journal, session, null!, new SameActor());
+        var customize = new CustomizeSession(journal, session, null!, new SameActor());
+        var actor = ActorId.New();
+        port.RefuseRead = true;
+        IntegrationResult[] results =
+        [
+            wardrobe.SetItem(actor, EquipSlot.Head, 1, 0, 0, "item"),
+            wardrobe.SetDye(actor, EquipSlot.Head, 0, 1, "dye"),
+            wardrobe.SetFacewear(actor, 1, "facewear"),
+            wardrobe.SetSwitch(actor, MetaSwitch.HatVisible, true),
+            wardrobe.SetOutfit(actor, "outfit", _ => new WardrobeSlot(1, 0, 0)),
+            customize.Set(actor, CustomizeKey.Height, 50, "height"),
+#if DEBUG
+            customize.SetMany(actor, new Dictionary<CustomizeKey, int>(), "look"),
+#endif
+        ];
+        Assert.All(results, AssertRefused);
+        port.RefuseRead = false;
+        AssertRefused(customize.Set(actor, CustomizeKey.SkinColor, 8, "Skin"));
+#if DEBUG
+        AssertRefused(customize.SetMany(actor, new Dictionary<CustomizeKey, int> { [CustomizeKey.SkinColor] = 9 }, "Skin"));
+#endif
+        AssertRefused(session.SetItem(actor, EquipSlot.Head, 1, 0, 0));
+        Assert.False(session.OverridesFor(actor).HasAny);
+        Assert.False(history.CanUndo);
+    }
+
+    private sealed class SameActor : IActorReplacements
+    {
+        public Func<ActorId?> Track(ActorId actor) => () => actor;
     }
 
     private static void AssertRefused(IntegrationResult result)
@@ -126,6 +167,7 @@ public sealed class GlamourerAccessTests
     {
         public Func<ActorId, GlamourerAccess> Access = _ => GlamourerAccess.Editable;
         public IntegrationValue<string> StateResult = IntegrationValue<string>.Ok("{}");
+        public bool RefuseRead;
         public string ActorName = "Actor";
         public string? AppliedState;
         public (string State, string Name)? SavedDesign;
@@ -152,6 +194,13 @@ public sealed class GlamourerAccessTests
                 return Access((ActorId)args![0]!);
             if (name == nameof(IIntegrationRuntimeFake.IsResolvable))
                 return false;
+            if (name == nameof(IIntegrationRuntimeFake.GetWardrobeState))
+                return IntegrationValue<WardrobeState>.Refused(GlamourerAccess.ForeignHeld);
+            if (name == nameof(IIntegrationRuntimeFake.GetCustomizeState))
+                return RefuseRead ? IntegrationValue<CustomizeState>.Refused(GlamourerAccess.ForeignHeld)
+                    : IntegrationValue<CustomizeState>.Ok(new(new Dictionary<CustomizeKey, int> { [CustomizeKey.SkinColor] = 7 }, 0));
+            if (name is nameof(IIntegrationRuntimeFake.SetCustomize) or nameof(IIntegrationRuntimeFake.SetItem))
+                return IntegrationResult.Refused(GlamourerAccess.ForeignHeld);
             if (name == nameof(IIntegrationRuntimeFake.CaptureGlamourerState))
                 return IntegrationValue<string>.Ok("baseline");
             if (name == nameof(IIntegrationRuntimeFake.GetActorName))

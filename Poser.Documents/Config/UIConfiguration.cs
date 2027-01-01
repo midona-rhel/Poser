@@ -14,7 +14,7 @@ public enum UITheme
 
 public class UIConfiguration
 {
-    // Below this alpha, translucent surfaces no longer read reliably.
+    /// <summary>The Window opacity slider and saved settings share this lower limit.</summary>
     public const float MinimumFillOpacity = 0.25f;
 
     private float _fillOpacity = 1f;
@@ -26,10 +26,8 @@ public class UIConfiguration
         set => _fillOpacity = ClampFillOpacity(value);
     }
     public bool BackdropBlur { get; set; } = true;
-    // Config files may be edited outside the slider's range.
-    public static float ClampFillOpacity(float value) =>
+    private static float ClampFillOpacity(float value) =>
         float.IsFinite(value) ? Math.Clamp(value, MinimumFillOpacity, 1f) : 1f;
-    public bool DetachedShell { get; set; }
     public bool HideHandlesByDefault { get; set; }
 
     public System.Collections.Generic.Dictionary<string, bool> SectionDisclosure { get; set; } = new();
@@ -52,10 +50,6 @@ public class UIConfiguration
     /// running game.</summary>
     public bool ShowNativeCheck { get; set; }
 
-    /// <summary>Which panel the inspector shows: 0 the selected target,
-    /// 1 the environment, 2 the scene. Selecting any entity snaps back
-    /// to the target panel.</summary>
-    public int InspectorMode { get; set; }
 
 
     /// <summary>Hide the windows while a gizmo drag is held (#77) — the
@@ -70,9 +64,6 @@ public class UIConfiguration
     /// Scale or Universal, by the tool enum's name.</summary>
     public string LastTransformTool { get; set; } = "Rotate";
 
-    /// <summary>The inspector rail lives in its own window — the third
-    /// split, beside the detached shell.</summary>
-    public bool SplitInspector { get; set; }
 
     /// <summary>The dependent option: the world gizmo's chrome hides with
     /// the shell — the drag's own sweep and readout never do.</summary>
@@ -81,13 +72,17 @@ public class UIConfiguration
     public bool KeepIkGizmoVisibleWhileManipulating { get; set; } = true;
 
     /// <summary>
-    /// The pre-dual-slot single binding per action. Kept so a config written
-    /// before the second slot existed still deserializes; emptied by
-    /// <see cref="MigrateKeybindsToSlots"/> the first time such a config
-    /// loads, and never written again — one live home for a binding.
+    /// One key binding per action, as settings files older than version 3
+    /// stored them. Read from such a file and moved into
+    /// <see cref="Bindings"/> by <see cref="MigrateKeybindsToSlots"/>; never
+    /// written to the file.
     /// </summary>
     public System.Collections.Generic.Dictionary<string, string> Keybinds { get; set; } = new();
     public System.Collections.Generic.Dictionary<string, KeybindSlots> Bindings { get; set; } = new();
+    /// <summary>Each digit in a submenu path is a direction clockwise from the top, starting at zero.</summary>
+    public System.Collections.Generic.Dictionary<string, string[]> RadialSubmenus { get; set; } = new();
+    public string[] RadialActions { get; set; } = [.. KeybindRegistry.DefaultWheel];
+
     public void MigrateKeybindsToSlots()
     {
         foreach (var (action, chord) in Keybinds)

@@ -17,6 +17,7 @@ public interface IEntityBindings
     OverlayId? GetOverlayId(IOverlayNode overlay);
 
     BindingResult<IActor> Resolve(ActorId id);
+
     BindingResult<IBone> Resolve(BoneId id);
     BindingResult<ILight> Resolve(LightId id);
     BindingResult<IVirtualCamera> Resolve(CameraId id);

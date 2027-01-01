@@ -13,7 +13,7 @@ namespace Poser.Game.Services;
 /// Owns the virtual cameras over the game's one orbit camera (Brio's overlay
 /// model). Entering GPose creates the default camera; leaving GPose
 /// destroys every camera and restores the native state. Publishes
-/// <c>CameraListChangedEvent</c> on any list change.
+/// <c>SceneBindingsChangedEvent</c> on any list change.
 /// </summary>
 public interface IVirtualCameraService : IDisposable
 {
@@ -76,6 +76,10 @@ public interface IVirtualCameraService : IDisposable
     /// camera. This moves the existing orbit framing only; it never changes
     /// follow, target, link, parent, or ownership state.</summary>
     Outcome CenterOnActor(IActor actor);
+
+    /// <summary>Why the live camera can't be centred on this actor right now,
+    /// or null when it can.</summary>
+    string? CenterRefusal(IActor actor);
 
     /// <summary>Frames an exact, currently drawn bone through the live Game
     /// camera using its current world transform. Like actor centering, this

@@ -10,23 +10,27 @@ using Poser.Application.Scene;
 using Poser.Application.Transforms;
 using Poser.Domain.Identity;
 using Poser.Domain.Transforms;
+using Poser.Game.Transforms;
+using Poser.Documents.Files;
 
 namespace Poser.Bridge;
 
 public sealed partial class DebugBridge
 {
     private readonly TransformParenting _parenting;
-    private readonly IParentingRuntime _parentingRuntime;
     private readonly SceneSession _sceneSession;
     private readonly Application.Posing.IActorColliderCapture _bodyColliders;
 
     private async Task<string> CreateBodyColliders(Dictionary<string, string> query)
     {
+        string? refusal = null;
         var actor = await _framework.RunOnFrameworkThread(() =>
         {
+            refusal = HeldByRunningAction("/bodycolliders", query);
             var live = FindActor(query.GetValueOrDefault("actor", "0"));
             return live == null ? (ActorId?)null : _bindings.GetActorId(live);
         });
+        if (refusal != null) return refusal;
         if (actor == null) return Json(new { error = "No such actor." });
         var result = await _bodyColliders.CreateAsync(actor.Value, "Parenting test");
         var group = result.Group;
@@ -82,22 +86,30 @@ public sealed partial class DebugBridge
                 else return Json(new { error = "Use the actor lifecycle route for actors." });
                 return Json(new { ok = true });
             }
-            if (GroupTransformCoordinator.Target(child) is { } targetId && _parentingRuntime.Read(child) is { } world)
+            if (child.Bone == null && TransformTargetResolver.Target(child) is { } targetId && _parenting.ReadWorld(child) is { } world)
             {
-                float Number(string key) => float.Parse(query.GetValueOrDefault(key, "0"), CultureInfo.InvariantCulture);
+                // dx, dy and dz move the entity, yaw turns it by that many degrees about
+                // the up axis, and scale sets the same scale on all three axes.
+                float Number(string key, float missing = 0) => query.TryGetValue(key, out var text)
+                    ? float.Parse(text, CultureInfo.InvariantCulture) : missing;
+                var turn = Quaternion.CreateFromAxisAngle(Vector3.UnitY, Number("yaw") * MathF.PI / 180f);
                 return Json(_transforms.SetAbsolute(targetId, world with
-                { Position = world.Position + new Vector3(Number("dx"), Number("dy"), Number("dz")) }, "Move parenting test entity"));
+                {
+                    Position = world.Position + new Vector3(Number("dx"), Number("dy"), Number("dz")),
+                    Rotation = Quaternion.Normalize(turn * world.Rotation),
+                    Scale = query.ContainsKey("scale") ? new Vector3(Number("scale")) : world.Scale,
+                }, "Move parenting test entity"));
             }
         }
-        _parentingRuntime.BeginRead();
+        _parenting.RefreshBoneReads();
         return JsonSerializer.Serialize(entities.Where(e => e.Id.Bone == null || query.ContainsKey("bones")).Select(e =>
         {
             var link = _parenting.Read(e.Id);
-            return new { id = e.Id.ToString(), e.Name, world = _parentingRuntime.Read(e.Id),
+            return new { id = e.Id.ToString(), e.Name, world = _parenting.ReadWorld(e.Id),
                 parent = link?.Target.ToString(), offset = link?.Offset,
-                parentWorld = link == null ? null : _parentingRuntime.Read(link.Target),
+                parentWorld = link == null ? null : _parenting.ReadWorld(link.Target),
                 collider = e.Id.Overlay is { } overlay ? _viewport.GetCollider(overlay) : null };
-        }).ToArray(), new JsonSerializerOptions { IncludeFields = true });
+        }).ToArray(), BridgeJsonFields);
     }
 }
 #endif

@@ -8,35 +8,33 @@ using FFXIVClientStructs.FFXIV.Client.Graphics.Scene;
 using Poser.Application.Animation;
 using Poser.Domain;
 using Poser.Domain.Animation;
+using Poser.Domain.Collections;
 using Poser.Domain.Identity;
 using Poser.Game.Bindings;
 
 namespace Poser.Game.Animation;
 
-/// <summary>Native animation speed writes and the hooks that enforce them.</summary>
-public sealed unsafe class AnimationSpeedRuntimePort : IAnimationSpeedPort, IDisposable
+/// <summary>
+/// Animation speed and layer weight, for the whole actor and per layer. Each
+/// change is stored first, with the value from before Poser's first change for
+/// Reset, then written to the game; two hooks hold the stored values every frame.
+/// </summary>
+public sealed unsafe class AnimationSpeedRuntimePort : IDisposable
 {
     private readonly IFramework _framework;
     private readonly IPluginLog _log;
     private readonly StableBindingRegistry _bindings;
     private readonly AnimationNativeState _native;
-    // Requested overrides, keyed by stable actor id.
-    private readonly Dictionary<ActorId, Enforcement> _enforcement = new();
-    // Address lookup rebuilt from the requested overrides for native hooks.
-    private readonly Dictionary<nint, Enforcement> _byAddress = new();
+    // What Poser holds for each actor. The hooks read it every frame.
+    private readonly AnimationOverrideStore _store;
+    // Which actor is at which address, for the actors the store holds something
+    // for. Rebuilt whenever the store or the scene changes.
+    private readonly Dictionary<nint, ActorId> _byAddress = new();
 
     // Managed exceptions in Poser's override logic are logged once per hook.
     // The original native calls run outside these catch blocks.
     private bool _speedFaultLogged;
     private bool _slotSpeedFaultLogged;
-
-    private sealed class Enforcement
-    {
-        public float? OverallSpeed;
-        public readonly Dictionary<int, float> SlotSpeeds = new();
-        public readonly Dictionary<int, float> SlotWeights = new();
-        public bool IsEmpty => OverallSpeed == null && SlotSpeeds.Count == 0 && SlotWeights.Count == 0;
-    }
 
     private delegate bool CalculateAndApplyOverallSpeedDelegate(TimelineContainer* container);
     private readonly Hook<CalculateAndApplyOverallSpeedDelegate>? _speedHook;
@@ -52,68 +50,65 @@ public sealed unsafe class AnimationSpeedRuntimePort : IAnimationSpeedPort, IDis
         IPluginLog log,
         StableBindingRegistry bindings,
         AnimationNativeState native,
-        TimelineSeekService seek)
+        TimelineSeekService seek,
+        AnimationOverrideStore store)
     {
         _seek = seek;
+        _store = store;
         _framework = framework;
         _log = log;
         _bindings = bindings;
         _native = native;
+        if (native.Available)
+        {
+            try
+            {
+                _speedHook = hooking.HookFromAddress<CalculateAndApplyOverallSpeedDelegate>(
+                    native.OverallSpeedFunction, OverallSpeedDetour);
+                _slotSpeedHook = hooking.HookFromAddress<SetSlotSpeedDelegate>(
+                    native.SlotSpeedFunction, SlotSpeedDetour);
+                _speedHook.Enable();
+                _slotSpeedHook.Enable();
+            }
+            catch
+            {
+                ReleaseHooks();
+                throw;
+            }
+        }
+        _store.MembershipChanged += SyncEnforcementIndex;
 #if DEBUG
         // Report the requested override; the native speed field may change between updates.
         native.ProbeEnforcedSpeeds = actor =>
         {
-            if (!_enforcement.TryGetValue(actor, out var enforced))
+            if (!_store.TryGet(actor, out var held))
                 return null;
-            return (enforced.OverallSpeed, enforced.SlotSpeeds);
+            var slots = new Dictionary<int, float>();
+            foreach (var (slot, speed) in held.SlotSpeeds)
+                slots[(int)slot] = speed.Current;
+            return (held.OverallSpeed, slots);
         };
 #endif
-
-        // Both functions are part of animation control's start-up check; while it is
-        // off no actor resolves here, so nothing below uses the hooks.
-        if (native.Available)
-        {
-            _speedHook = hooking.HookFromAddress<CalculateAndApplyOverallSpeedDelegate>(
-                native.OverallSpeedFunction, OverallSpeedDetour);
-            _speedHook.Enable();
-            _slotSpeedHook = hooking.HookFromAddress<SetSlotSpeedDelegate>(
-                native.SlotSpeedFunction, SlotSpeedDetour);
-            _slotSpeedHook.Enable();
-        }
     }
 
-    // ── Enforcement index ─────────────────────────────────────────────
-
-    private Enforcement EnforcementFor(ActorId actor)
-    {
-        if (!_enforcement.TryGetValue(actor, out var value))
-            _enforcement[actor] = value = new Enforcement();
-        return value;
-    }
-
-    private void PruneEnforcement(ActorId actor)
-    {
-        if (_enforcement.TryGetValue(actor, out var value) && value.IsEmpty)
-            _enforcement.Remove(actor);
-        SyncEnforcementIndex();
-    }
+    // ── Actor index ───────────────────────────────────────────────────
 
     /// <summary>
-    /// Rebuilds the detour-facing address index from the stable-id table.
-    /// Must run on the framework thread; called after every override
-    /// change and once per structural scene change, which is what keeps a
-    /// redrawn actor from inheriting the previous body's enforcement.
+    /// Rebuilds the address index from the stable-id table. Must run on the
+    /// framework thread when an actor gains or loses its last override and on a structural
+    /// scene change, which is what keeps a redrawn actor from inheriting the
+    /// previous body's speeds.
     /// </summary>
     public void SyncEnforcementIndex()
     {
         if (!_framework.IsInFrameworkUpdateThread)
             return;
         _byAddress.Clear();
-        foreach (var (id, enforcement) in _enforcement)
+        foreach (var id in _store.Actors)
         {
             var resolved = _bindings.Resolve(id);
             if (resolved.Success && resolved.Value is { } legacy && legacy.Address != nint.Zero)
-                _byAddress[legacy.Address] = enforcement;
+                _byAddress[legacy.Address] = id;
         }
     }
 
@@ -139,27 +134,29 @@ public sealed unsafe class AnimationSpeedRuntimePort : IAnimationSpeedPort, IDis
     {
         var owner = (nint)container->OwnerObject;
         if (owner != nint.Zero &&
-            _byAddress.TryGetValue(owner, out var enforcement))
+            _byAddress.TryGetValue(owner, out var actor) &&
+            _store.TryGet(actor, out var held))
         {
-            if (enforcement.OverallSpeed is { } speed)
+            if (held.OverallSpeed is { } speed)
             {
                 // Run after the game's calculation so the override wins
                 // whatever the game just decided.
                 container->OverallSpeed = speed;
                 result = true;
-                _seek.HoldActorSpeed((Character*)owner, speed, enforcement.SlotSpeeds);
+                _seek.HoldActorSpeed((Character*)owner, speed, held.SlotSpeeds.ContainsKey(AnimationSlot.Base));
             }
             // Layer speeds go onto the slot timelines (and the layer's prop
             // controls) natively each tick; the props of an actor paused as a
             // whole follow the game's own per-frame push of the overall speed.
-            if (enforcement.SlotSpeeds.Count > 0)
+            if (held.SlotSpeeds.Count > 0)
             {
-                _seek.HoldSlotSpeeds((Character*)owner, enforcement.SlotSpeeds, enforcement.OverallSpeed ?? 1f);
+                _seek.HoldSlotSpeeds((Character*)owner, held);
                 result = true;
             }
             // Layer weights: new holders start at 1, so this runs every tick.
-            if (enforcement.SlotWeights.Count > 0)
-                _seek.ApplySlotWeights((Character*)owner, enforcement.SlotWeights);
+            if (held.SlotWeights.Count > 0)
+                foreach (var (layer, weight) in held.SlotWeights)
+                    _seek.ApplySlotWeight((Character*)owner, layer, weight, held.EndedSlots);
         }
         return result;
     }
@@ -171,12 +168,13 @@ public sealed unsafe class AnimationSpeedRuntimePort : IAnimationSpeedPort, IDis
         {
             var owner = (nint)sequencer->Parent;
             if (owner != nint.Zero &&
-                _byAddress.TryGetValue(owner, out var enforcement) &&
-                enforcement.SlotSpeeds.TryGetValue((int)slot, out var overrideSpeed))
+                _byAddress.TryGetValue(owner, out var actor) &&
+                _store.TryGet(actor, out var held) &&
+                held.SlotSpeeds.TryGetValue((AnimationSlot)slot, out var overrideSpeed))
             {
                 // A layer's speed scales with Poser's overall speed (the whole-
                 // actor pause stops a layer that has its own speed too).
-                finalSpeed = overrideSpeed * (enforcement.OverallSpeed ?? 1f);
+                finalSpeed = overrideSpeed.Current * (held.OverallSpeed ?? 1f);
             }
         }
         catch (Exception ex)
@@ -190,118 +188,168 @@ public sealed unsafe class AnimationSpeedRuntimePort : IAnimationSpeedPort, IDis
         _slotSpeedHook!.Original(sequencer, slot, finalSpeed);
     }
 
-    // ── Speed ─────────────────────────────────────────────────────────
+    // ── Whole actor ───────────────────────────────────────────────────
 
-    public Outcome SetOverallSpeed(ActorId actor, float speed)
+    public Outcome SetSpeed(ActorId actor, float? speed)
     {
         var character = _native.Resolve(actor, out var detail);
         if (character == null)
             return Outcome.Fail(detail!);
-        if (!float.IsFinite(speed))
-            return Outcome.Fail("Speed must be a finite number.");
-
-        var enforcement = EnforcementFor(actor);
-        enforcement.OverallSpeed = speed;
-        SyncEnforcementIndex();
-        ApplySpeedNow(character, speed);
-        ApplySameTickEdges(character, speed, enforcement);
+        if (speed == null && _store.For(actor).OverallSpeed == null)
+            return Outcome.Ok();
+        var held = _store.Mutate(actor, o => o with { OverallSpeed = speed });
+        // On release the game updates the container, but the controls can stay paused.
+        ApplySpeedNow(character, speed ?? 1f);
+        ApplySameTickEdges(character, speed ?? 1f, held);
         return Outcome.Ok();
     }
 
+    /// <summary>Resumes paused animation layers and clears the whole-actor speed override.
+    /// A held facial expression stays in place until the Facial controls release it.</summary>
+    public Outcome Resume(ActorId actor)
+    {
+        var current = _store.For(actor);
+        foreach (var slot in current.SlotSpeeds.Keys)
+        {
+            if (slot == AnimationSlot.Facial && current.HeldExpression != null)
+                continue;
+            var resumed = ResumeSlotSpeedCore(actor, slot);
+            if (!resumed.Success) return resumed;
+        }
+        return SetSpeed(actor, null);
+    }
+
+    /// <summary>True when a layer has an animation that Poser does not hold
+    /// still and the whole actor is not paused. It reads what the game plays,
+    /// not whether bones move.</summary>
+    public bool AnyPlaying(ActorId actor)
+    {
+        var owned = _store.For(actor);
+        if (owned.IsPaused)
+            return false;
+        var character = _native.Resolve(actor, out _);
+        if (character == null)
+            return false;
+        foreach (var slot in AnimationSlots.All)
+        {
+            if (character->Timeline.TimelineSequencer.TimelineIds[(int)slot] != 0
+                && owned.SpeedFor(slot) != 0f)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Pauses the other live layers at their current frames, then
+    /// clears the whole-actor speed override so the chosen layer can play.</summary>
+    public Outcome ResumeLayer(ActorId actor, AnimationSlot playing)
+    {
+        var current = _store.For(actor);
+        if (!current.IsPaused)
+            return ResumeSlotSpeedCore(actor, playing);
+        var character = _native.Resolve(actor, out var detail);
+        if (character == null)
+            return Outcome.Fail(detail!);
+        foreach (var slot in AnimationSlots.All)
+        {
+            if (slot == playing || character->Timeline.TimelineSequencer.TimelineIds[(int)slot] == 0 ||
+                current.SpeedFor(slot) == 0f)
+                continue;
+            var held = SetSlotSpeed(actor, slot, 0f);
+            if (!held.Success)
+                return held;
+        }
+        var lifted = SetSpeed(actor, null);
+        return lifted.Success ? ResumeSlotSpeedCore(actor, playing) : lifted;
+    }
+
+    // ── One layer ─────────────────────────────────────────────────────
+
+    /// <summary>Holds a layer at a speed. <paramref name="firstCapture"/> is the
+    /// speed Reset puts back, when it is not the layer's current one.</summary>
+    public Outcome SetSlotSpeed(
+        ActorId actor, AnimationSlot slot, float speed, float? firstCapture = null)
+    {
+        var character = _native.Resolve(actor, out var detail);
+        if (character == null)
+            return Outcome.Fail(detail!);
+        var current = _store.For(actor);
+        if (!AnimationSlots.IsKnown((int)slot))
+            return Outcome.Fail("Unknown animation layer.");
+        if (!current.SlotSpeeds.TryGetValue(slot, out var previous))
+        {
+            float live = character->Timeline.TimelineSequencer.TimelineSpeeds[(int)slot];
+            float original = firstCapture ?? live;
+            previous = new LayerSpeed(live, original, live > 0f ? live : original > 0f ? original : 1f);
+        }
+        var changed = previous with { Current = speed, Resume = speed > 0f ? speed : previous.Resume };
+        var held = _store.Mutate(actor, o => o with { SlotSpeeds = o.SlotSpeeds.With(slot, changed) });
+        character->Timeline.TimelineSequencer.SetSlotSpeed((uint)slot, speed);
+        _seek.HoldSlotSpeeds(character, held, (slot, speed));
+        return Outcome.Ok();
+    }
+
+    /// <summary>Lets the game drive the layer's speed again, from the speed it
+    /// had before Poser's first change.</summary>
+    public Outcome ClearSlotSpeed(ActorId actor, AnimationSlot slot)
+    {
+        var character = _native.Resolve(actor, out var detail);
+        if (character == null)
+            return Outcome.Fail(detail!);
+        var held = _store.For(actor);
+        if (!held.SlotSpeeds.TryGetValue(slot, out var speed))
+            return Outcome.Ok();
+        _store.Mutate(actor, o => o.WithoutSlotSpeed(slot));
+        float overall = held.OverallSpeed ?? 1f;
+        character->Timeline.TimelineSequencer.SetSlotSpeed((uint)slot, speed.Original * overall);
+        _seek.HoldSlotSpeeds(character, held, (slot, speed.Original));
+        _seek.ApplyVfxSpeed(character, overall);
+        return Outcome.Ok();
+    }
+
+    private Outcome ResumeSlotSpeedCore(ActorId actor, AnimationSlot slot) =>
+        _store.For(actor).SlotSpeeds.TryGetValue(slot, out var speed) && speed.Current == 0f
+            ? SetSlotSpeed(actor, slot, speed.Resume)
+            : Outcome.Ok();
+
+    /// <summary>Holds a layer's blend weight in [0, 1]; 1 lets the game's 1 back.</summary>
     public Outcome SetSlotWeight(ActorId actor, AnimationSlot slot, float weight)
     {
+        if (weight >= 1f && !_store.For(actor).SlotWeights.ContainsKey(slot))
+            return Outcome.Ok();
         var character = _native.Resolve(actor, out var detail);
         if (character == null)
             return Outcome.Fail(detail!);
-        if (!_seek.Available)
-            return Outcome.Fail("Layer weight is unavailable: the native timeline layout is not resolved.");
-        EnforcementFor(actor).SlotWeights[(int)slot] = Math.Clamp(weight, 0f, 1f);
-        SyncEnforcementIndex();
-        _seek.ApplySlotWeights(character, EnforcementFor(actor).SlotWeights);
-        return Outcome.Ok();
-    }
-
-    public Outcome ClearSlotWeight(ActorId actor, AnimationSlot slot)
-    {
-        if (!_enforcement.TryGetValue(actor, out var enforcement) || !enforcement.SlotWeights.Remove((int)slot))
-            return Outcome.Ok();
-        PruneEnforcement(actor);
-        var character = _native.Resolve(actor, out _);
-        if (character != null)
-            _seek.ApplySlotWeights(character, new Dictionary<int, float> { [(int)slot] = 1f });
-        return Outcome.Ok();
-    }
-
-    public void Forget(ActorId actor)
-    {
-        if (_enforcement.Remove(actor))
-            SyncEnforcementIndex();
-    }
-
-    public Outcome ClearOverallSpeed(ActorId actor)
-    {
-        var character = _native.Resolve(actor, out var detail);
-        if (character == null)
-            return Outcome.Fail(detail!);
-
-        // Resolve ownership before dropping enforcement. The hand-back write
-        // runs only for a speed Poser enforced.
-        if (!_enforcement.TryGetValue(actor, out var enforcement) ||
-            enforcement.OverallSpeed == null)
-            return Outcome.Ok();
-
-        enforcement.OverallSpeed = null;
-        PruneEnforcement(actor);
-        // Hand the actor back at normal speed. The container write alone
-        // is not enough: the game re-drives the container but not every
-        // Havok control, so a Poser pause (controls at 0) is released
-        // here or not at all.
-        ApplySpeedNow(character, 1f);
-        ApplySameTickEdges(character, 1f, enforcement);
-        return Outcome.Ok();
-    }
-
-    // All 14 sequencer slots: GPose's own speed push (FUN_1408BDB50) only sets
-    // 0/1/2/3/6, so Lips (7) and slots 4, 5, 8–13 kept moving under Poser's pause.
-    private static readonly int[] EdgeSlots = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 };
-
-    /// <summary>
-    /// #533: Poser writes the Havok controls now, the game gives the prop
-    /// timelines the speed on the next container update and the slot timelines
-    /// one Advance after that (via seq+0x154 + dirty). Give all of them the edge
-    /// on this tick instead: the value each slot will hold is what this hook's
-    /// detour would let through (the slot override × the overall, else the overall), written
-    /// into seq+0x154 through the original and onto the slot timeline directly.
-    /// </summary>
-    private void ApplySameTickEdges(Character* character, float overall, Enforcement enforcement)
-    {
-        if (!_seek.Available)
-            return;
-        // Actor resolution requires the framework thread. RunOnFrameworkThread
-        // keeps these scheduler writes on that thread, alongside the control writes.
-        var values = new (int Slot, float Value)[EdgeSlots.Length];
-        for (int i = 0; i < EdgeSlots.Length; i++)
-            values[i] = (EdgeSlots[i], enforcement.SlotSpeeds.TryGetValue(EdgeSlots[i], out var held) ? held * overall : overall);
-        var address = (nint)character;
-        var heldSlots = new Dictionary<int, float>(enforcement.SlotSpeeds);
-        _framework.RunOnFrameworkThread(() =>
+        if (weight < 1f && !_seek.Available)
+            return Outcome.Fail("Layer weight is unavailable because the native timeline layout is unresolved.");
+        float held = Math.Clamp(weight, 0f, 1f);
+        var stored = _store.Mutate(actor, o => o with
         {
-            var live = (Character*)address;
-            if (live->GameObject.DrawObject == null)
-                return;
-            var sequencer = &live->Timeline.TimelineSequencer;
-            foreach (var (slot, value) in values)
-            {
-                _slotSpeedHook!.Original(sequencer, (uint)slot, value);
-                _seek.ApplySlotSpeed(sequencer, slot, value);
-            }
-            _seek.ApplyPropSpeed(live, overall);
-            _seek.ApplyVfxSpeed(live, overall);
-            // A layer with its own speed keeps it on its props and effects (the two
-            // lines above give every prop the plain overall).
-            if (heldSlots.Count > 0)
-                _seek.HoldSlotSpeeds(live, heldSlots, overall);
+            SlotWeights = held == 1f ? o.SlotWeights.Without(slot) : o.SlotWeights.With(slot, held),
         });
+        _seek.ApplySlotWeight(character, slot, held, stored.EndedSlots);
+        return Outcome.Ok();
+    }
+
+    /// <summary>Apply a speed change to every slot, prop and effect on this tick.
+    /// The game's next update would skip some slots, including Lips.</summary>
+    private void ApplySameTickEdges(Character* character, float overall, AnimationOverrides held)
+    {
+        if (!_seek.Available || character->GameObject.DrawObject == null)
+            return;
+        var slotSpeeds = held.SlotSpeeds;
+        var sequencer = &character->Timeline.TimelineSequencer;
+        for (int slot = 0; slot < sequencer->TimelineIds.Length; slot++)
+        {
+            float value = slotSpeeds.TryGetValue((AnimationSlot)slot, out var layer) ? layer.Current * overall : overall;
+            _slotSpeedHook!.Original(sequencer, (uint)slot, value);
+            _seek.ApplySlotSpeed(sequencer, slot, value);
+        }
+        _seek.ApplyPropSpeed(character, overall);
+        _seek.ApplyVfxSpeed(character, overall);
+        // A layer with its own speed keeps it on its props and effects (the two
+        // lines above give every prop the plain overall).
+        if (slotSpeeds.Count > 0)
+            _seek.HoldSlotSpeeds(character, held);
     }
 
     /// <summary>Writes the container speed and every Havok control's
@@ -328,64 +376,24 @@ public sealed unsafe class AnimationSpeedRuntimePort : IAnimationSpeedPort, IDis
         return Outcome.Ok();
     }
 
-    public Outcome SetSlotSpeed(ActorId actor, AnimationSlot slot, float speed)
+    private void ReleaseHooks()
     {
-        var character = _native.Resolve(actor, out var detail);
-        if (character == null)
-            return Outcome.Fail(detail!);
-        if (!float.IsFinite(speed))
-            return Outcome.Fail("Speed must be a finite number.");
-
-        var enforcement = EnforcementFor(actor);
-        enforcement.SlotSpeeds[(int)slot] = speed;
-        SyncEnforcementIndex();
-        character->Timeline.TimelineSequencer.SetSlotSpeed((uint)slot, speed);
-        // Same tick: the slot timeline, its props and effects now, not on the
-        // sequencer's next consume.
-        var address = (nint)character;
-        var held = new Dictionary<int, float> { [(int)slot] = speed };
-        float overall = enforcement.OverallSpeed ?? 1f;
-        _framework.RunOnFrameworkThread(() => _seek.HoldSlotSpeeds((Character*)address, held, overall));
-        _log.Debug(
-            $"[AnimState] native SetSlotSpeed slot={(int)slot} speed={speed:0.##}; "
-            + $"field now {character->Timeline.TimelineSequencer.TimelineSpeeds[(int)slot]:0.##}");
-        return Outcome.Ok();
+        try { _slotSpeedHook?.Dispose(); }
+        finally { _speedHook?.Dispose(); }
     }
 
-    public Outcome ClearSlotSpeed(
-        ActorId actor, AnimationSlot slot, float restoreSpeed = 1f)
-    {
-        var character = _native.Resolve(actor, out var detail);
-        if (character == null)
-            return Outcome.Fail(detail!);
-
-        // Remove Poser's override before restoring the supplied speed, so the hook
-        // does not replace the restoration value.
-        if (!_enforcement.TryGetValue(actor, out var enforcement) ||
-            !enforcement.SlotSpeeds.Remove((int)slot))
-            return Outcome.Ok();
-
-        float overall = enforcement.OverallSpeed ?? 1f;
-        PruneEnforcement(actor);
-        character->Timeline.TimelineSequencer.SetSlotSpeed((uint)slot, restoreSpeed * overall);
-        // Nothing holds the layer any more: hand its timeline, props and effects
-        // back at the restored speed on this tick (the wand lagged at x0.5 when
-        // only the field was restored).
-        var address = (nint)character;
-        var restored = new Dictionary<int, float> { [(int)slot] = restoreSpeed };
-        _framework.RunOnFrameworkThread(() =>
-        {
-            _seek.HoldSlotSpeeds((Character*)address, restored, overall);
-            _seek.ApplyVfxSpeed((Character*)address, overall);
-        });
-        return Outcome.Ok();
-    }
+    private bool _disposed;
 
     public void Dispose()
     {
-        _speedHook?.Dispose();
-        _slotSpeedHook?.Dispose();
-        _enforcement.Clear();
+        if (_disposed)
+            return;
+        _disposed = true;
+#if DEBUG
+        _native.ProbeEnforcedSpeeds = null;
+#endif
+        _store.MembershipChanged -= SyncEnforcementIndex;
         _byAddress.Clear();
+        ReleaseHooks();
     }
 }

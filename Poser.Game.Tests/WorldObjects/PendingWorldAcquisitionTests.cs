@@ -15,7 +15,7 @@ public sealed class PendingWorldAcquisitionTests
         Assert.False(f.Pending.Completion.IsCompleted);
         f.Bound = true;
         Assert.True(f.Pending.Tick(true));
-        Assert.Equal(new[] { "commit", "claim" }, f.Events);
+        Assert.Equal(new[] { "commit", "publish" }, f.Events);
         Assert.True((await f.Pending.Completion).Success);
         Assert.True(f.Pending.Tick(false));
         Assert.Equal(2, f.Events.Count);
@@ -28,7 +28,7 @@ public sealed class PendingWorldAcquisitionTests
         Assert.True(f.Pending.Tick(false));
         Assert.Equal(new[] { "rollback" }, f.Events);
         Assert.False((await f.Pending.Completion).Success);
-        Assert.Null((await f.Pending.Completion).Claim);
+        Assert.Null((await f.Pending.Completion).Entity);
         Assert.True(f.Pending.Tick(true));
         Assert.Equal(new[] { "rollback" }, f.Events);
     }
@@ -43,7 +43,7 @@ public sealed class PendingWorldAcquisitionTests
             () => Bound ? SelectionId.ForEnvironment() : null,
             () => Events.Add("commit"),
             () => { Events.Add("rollback"); return true; }),
-            entity => { Events.Add("claim"); return new(WorldCommandStatus.Applied, new(Guid.NewGuid()), entity); },
+            entity => { Events.Add("publish"); return new(WorldCommandStatus.Applied, entity); },
             _ => { });
     }
 }

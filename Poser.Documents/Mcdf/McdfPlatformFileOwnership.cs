@@ -106,6 +106,25 @@ internal static class McdfPlatformFileOwnership
         return $"{info.VolumeSerialNumber:X8}:{info.FileIndexHigh:X8}{info.FileIndexLow:X8}";
     }
 
+    // ChangeTime also changes when another program restores the previous last-write time.
+    internal static string? Revision(SafeFileHandle handle) =>
+        TryGetIdentity(handle) is { } id
+        && GetFileInformationByHandleEx(handle, 0, out var info, Marshal.SizeOf<FileBasicInfo>())
+        && (info.Attributes & FileAttributes.ReparsePoint) == 0
+            ? $"{id}:{info.ChangeTime}" : null;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileBasicInfo
+    {
+        public long CreationTime, LastAccessTime, LastWriteTime, ChangeTime;
+        public FileAttributes Attributes;
+    }
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(
+        SafeFileHandle file, int informationClass, out FileBasicInfo information, int size);
+
     internal static SafeFileHandle OpenFencedDirectory(string path)
     {
         var handle = CreateFile(
@@ -133,12 +152,13 @@ internal static class McdfPlatformFileOwnership
         return handle;
     }
 
+    // Keep the admitted file from being changed or renamed until this handle closes.
+    // Open the link itself so Revision can refuse it before a rename or deletion.
     internal static SafeFileHandle OpenDestinationForCommit(string path)
     {
         var handle = CreateFile(
             path, GenericRead | ReadAttributes | Delete,
-            ShareRead | ShareWrite | ShareDelete, IntPtr.Zero,
-            OpenExisting, FileAttributeNormal, IntPtr.Zero);
+            ShareRead, IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero);
         if (handle.IsInvalid)
         {
             handle.Dispose();

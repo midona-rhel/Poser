@@ -1,32 +1,24 @@
 namespace Poser.Application.Scene;
 
 /// <summary>
-/// Framework-thread refresh queue. A notification only marks work pending; the
-/// owner's frame tick drains it with at most one pass. However many
-/// notifications a frame carries (a clear-first load publishes per spawn and
-/// per delete), it costs one refresh, and none ever runs inside the
-/// publisher's call stack — which may be a native hook.
+/// Collects requests for a refresh and runs at most one per frame. A request
+/// only marks that a refresh is wanted; the owner runs it in its frame update.
+/// However many requests come in one frame (a load that clears first sends one
+/// for each actor it adds and removes), there is one refresh. It never runs
+/// inside the code that asked for it, which may be a game hook.
 /// </summary>
 public sealed class CoalescedRefresh
 {
-    private bool _pending;
+    private int _pending;
     private volatile bool _stopped;
 
-    public void Request()
-    {
-        if (!_stopped)
-            _pending = true;
-    }
+    public void Request() => Interlocked.Exchange(ref _pending, 1);
 
-    /// <summary>Runs one pass when work is pending. A request made during the
-    /// pass waits for the next drain.</summary>
-    public void Drain(Action refresh)
-    {
-        if (!_pending || _stopped) return;
-        _pending = false;
-        refresh();
-    }
+    /// <summary>Take the request before reading bindings so changes discovered during
+    /// that read will trigger another pass on the next frame.</summary>
+    public bool TryTake() => !_stopped && Volatile.Read(ref _pending) != 0
+        && Interlocked.Exchange(ref _pending, 0) != 0;
 
-    public void Cancel() => _pending = false;
-    public void Stop() { _stopped = true; Cancel(); }
+    public void Cancel() => Interlocked.Exchange(ref _pending, 0);
+    public void Stop() => _stopped = true;
 }

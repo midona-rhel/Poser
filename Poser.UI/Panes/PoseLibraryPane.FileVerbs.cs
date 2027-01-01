@@ -36,8 +36,6 @@ public sealed partial class PoseLibraryPane
         // Show a separate notice only if the file is still invalid.
         if (result.ProbeStatus != PoseLibraryMetadataStatus.Valid)
             _notices.Report(Outcome.Fail(StatusText(result.ProbeStatus!.Value, result.Detail)), "Retry read");
-        // Refresh the tile's status after either result.
-        _library.RequestScan();
     }
 
     private void QuarantineFile(string path)
@@ -48,9 +46,9 @@ public sealed partial class PoseLibraryPane
             _notices.Report(new Outcome(false, result.Detail), "Quarantine");
             return;
         }
+        if (result.Warning != null) _notices.Note(result.Warning);
         _notices.Done("Moved into "
             + PoseLibraryFileActions.QuarantineFolderName + ".");
-        _library.RequestScan();
     }
 
     private ContextMenuItem[] BuildMoveSubmenu(string path)
@@ -88,27 +86,21 @@ public sealed partial class PoseLibraryPane
         return items.ToArray();
     }
 
-    private readonly List<string> _deleteMore = new();
-
     private readonly List<string> _moveMore = new();
 
     private void MoveToFolder(string path, string destination)
     {
         _movePath = null;
-        foreach (var more in _moveMore)
-        {
-            var moved = _fileOperations.Move(more, destination);
-            if (!moved.Succeeded)
-                _notices.Report(new Outcome(false, moved.Detail), "Move to folder");
-        }
+        if (TargetsStillVisible(_moveMore.Append(path)))
+            foreach (var target in _moveMore.Append(path).Distinct(StringComparer.OrdinalIgnoreCase))
+                ReportChange(_fileOperations.Move(target, destination), "Move to folder");
         _moveMore.Clear();
-        var result = _fileOperations.Move(path, destination);
-        if (result.Succeeded)
-        {
-            _library.RequestScan();
-        }
-        else
-            _notices.Report(new Outcome(false, result.Detail), "Move to folder");
+    }
+
+    private void ReportChange(PoseLibraryFileActionResult result, string action)
+    {
+        if (!result.Succeeded) _notices.Report(Outcome.Fail(result.Detail), action);
+        if (result.Warning != null) _notices.Note(result.Warning);
     }
 
     /// <summary>Opens Explorer with the file selected. A refusal is stated,
@@ -152,12 +144,7 @@ public sealed partial class PoseLibraryPane
             name =>
             {
                 var result = _fileOperations.Rename(path, name);
-                if (result.Succeeded)
-                {
-                    _library.RequestScan();
-                }
-                else
-                    _notices.Report(new Outcome(false, result.Detail), "Rename");
+                ReportChange(result, "Rename");
             },
             confirm: "Rename",
             validate: name =>
@@ -195,12 +182,17 @@ public sealed partial class PoseLibraryPane
         var tile = _vm.Tiles[index];
         if (tile.Favorite == favorite)
             return;
-        _fileOperations.SetFavorite(tile.ThumbKey, favorite);
+        var result = _fileOperations.SetFavorite(tile.Id, favorite);
+        if (!result.Success)
+        {
+            _notices.Report(result, favorite ? "Favorite" : "Unfavorite");
+            return;
+        }
         tile.Favorite = favorite;
 
 
         // Only the scanned rails carry the synthetic Favorites head; the
-        // auto-save tab's row 1 is a day and a place.
+        // auto-save tab's row 1 is a day.
         var row = _vm.RailHeads > 1 && _vm.Folders.Count > 1
             ? _vm.Folders[1]
             : null;

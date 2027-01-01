@@ -1,22 +1,23 @@
-using System.Numerics;
 using Poser.Domain.Identity;
 using Poser.Domain.Operations;
 using Poser.Domain.Presentation;
 using Poser.Domain.Scene;
-using TransformMath = Poser.Domain.Transforms.TransformMath;
 
 namespace Poser.Application.Scene;
 
 /// <summary>
-/// Schema and topology validation for one candidate scene snapshot. It fills
-/// the staged indexes it is given and reports the first violation; it reads
-/// no committed state, so a rejected candidate leaves the session untouched.
-/// Generation floors are committed state and stay with <see cref="SceneSession"/>.
+/// Checks a new picture of the scene before it is taken: that every entry is
+/// complete and its values are in range, that no id appears twice, that there
+/// is one Main Camera and one live camera, and that everything an entry points
+/// at (an owner, a gaze, camera or light target) is in the picture. It fills the lists it is given and returns the first
+/// problem. It reads nothing of the current picture, so a refused one changes
+/// nothing. The check against older generations is done by
+/// <see cref="SceneSession"/>.
 /// </summary>
 internal static class SceneSnapshotValidator
 {
-    /// <summary>One admission's candidate indexes; nothing reads them until
-    /// the commit swaps them in.</summary>
+    /// <summary>The new picture's lists, by id. Nothing reads them until the
+    /// picture is taken.</summary>
     internal sealed record Candidate(
         EntityIndex<ActorId, ActorDescriptor>.Staged Actors,
         Dictionary<BoneId, BoneDescriptor> Bones,
@@ -24,11 +25,10 @@ internal static class SceneSnapshotValidator
         EntityIndex<CameraId, CameraDescriptor>.Staged Cameras,
         EntityIndex<PropId, PropDescriptor>.Staged Props,
         EntityIndex<WorldObjectId, WorldObjectDescriptor>.Staged WorldObjects,
-        EntityIndex<OverlayId, OverlayDescriptor>.Staged Overlays,
-        Dictionary<ActorId, GazeDescriptor> Gazes);
+        EntityIndex<OverlayId, OverlayDescriptor>.Staged Overlays);
 
-    /// <summary>Validates <paramref name="snapshot"/> and fills the staged
-    /// indexes of <paramref name="candidate"/>.</summary>
+    /// <summary>Checks <paramref name="snapshot"/> and fills the lists of
+    /// <paramref name="candidate"/>, the new picture being built.</summary>
     public static bool TryBuildIndexes(
         SceneSnapshot snapshot,
         Candidate candidate,
@@ -170,8 +170,6 @@ internal static class SceneSnapshotValidator
             return false;
         if (!TryBuildCameraIndexes(
                 snapshot,
-                actors,
-                bones,
                 candidate.Cameras,
                 out validationError))
             return false;
@@ -181,95 +179,6 @@ internal static class SceneSnapshotValidator
             return false;
         if (!TryBuildOverlayIndexes(snapshot, candidate.Overlays, out validationError))
             return false;
-
-        var gazeActors = new HashSet<Guid>();
-        foreach (var gaze in snapshot.GazeStates)
-        {
-            if (gaze is null)
-                return Fail("Scene contains a null gaze descriptor.", out validationError);
-            if (!actors.Contains(gaze.Actor))
-                return Fail(
-                    $"Gaze state refers to missing actor {gaze.Actor}.",
-                    out validationError);
-            if (!gazeActors.Add(gaze.Actor.LogicalId))
-                return Fail(
-                    $"Scene contains duplicate gaze state for {gaze.Actor.LogicalId:N}.",
-                    out validationError);
-            if (!Enum.IsDefined(typeof(GazeMode), gaze.Mode))
-                return Fail(
-                    $"Gaze state for {gaze.Actor} has unknown mode {gaze.Mode}.",
-                    out validationError);
-            if ((gaze.Parts & ~GazeParts.All) != GazeParts.None)
-                return Fail(
-                    $"Gaze state for {gaze.Actor} has unknown part bits.",
-                    out validationError);
-            if ((gaze.LockedParts & ~GazeParts.All) != GazeParts.None ||
-                (gaze.LockedParts & ~gaze.Parts) != GazeParts.None)
-                return Fail(
-                    $"Gaze state for {gaze.Actor} has an invalid lock mask.",
-                    out validationError);
-            if (gaze.Parts == GazeParts.None &&
-                (gaze.Mode != GazeMode.Off ||
-                 gaze.LockedParts != GazeParts.None))
-                return Fail(
-                    $"Gaze state for {gaze.Actor} has parts disabled outside Off mode.",
-                    out validationError);
-            if (gaze.Mode != GazeMode.Off && gaze.Parts == GazeParts.None)
-                return Fail(
-                    $"Gaze state for {gaze.Actor} is active without participating parts.",
-                    out validationError);
-            if (gaze.Mode == GazeMode.Off &&
-                gaze.LockedParts != GazeParts.None)
-                return Fail(
-                    $"Gaze state for {gaze.Actor} locks parts while Off.",
-                    out validationError);
-            if (gaze.Mode == GazeMode.Actor)
-            {
-                if (gaze.TargetActor is not { } target)
-                    return Fail(
-                        $"Actor gaze state for {gaze.Actor} has no target.",
-                        out validationError);
-                if (target == gaze.Actor)
-                    return Fail(
-                        $"Actor gaze state for {gaze.Actor} targets itself.",
-                        out validationError);
-                if (!actors.Contains(target))
-                    return Fail(
-                        $"Gaze state for {gaze.Actor} refers to missing target {target}.",
-                        out validationError);
-            }
-            else if (gaze.TargetActor is not null)
-            {
-                return Fail(
-                    $"Only Actor gaze mode may carry TargetActor for {gaze.Actor}.",
-                    out validationError);
-            }
-            if (!TransformMath.IsFinite(gaze.Anchor) ||
-                !TransformMath.IsFinite(gaze.EyesPosition) ||
-                !TransformMath.IsFinite(gaze.HeadPosition) ||
-                !TransformMath.IsFinite(gaze.BodyPosition))
-                return Fail(
-                    $"Gaze state for {gaze.Actor} contains a non-finite position.",
-                    out validationError);
-            candidate.Gazes.Add(gaze.Actor, gaze);
-        }
-
-        if (snapshot.Environment is { } environment)
-        {
-            if (environment.MinuteOfDay is < 0 or > 1439)
-                return Fail(
-                    $"Environment minute {environment.MinuteOfDay} is outside 0..1439.",
-                    out validationError);
-            if (environment.DayOfMonth is < 1 or > 31)
-                return Fail(
-                    $"Environment day {environment.DayOfMonth} is outside 1..31.",
-                    out validationError);
-            if ((environment.HeldSections & ~EnvironmentSection.All) !=
-                EnvironmentSection.None)
-                return Fail(
-                    "Environment contains unknown held-section bits.",
-                    out validationError);
-        }
 
         validationError = null;
         return true;
@@ -308,8 +217,6 @@ internal static class SceneSnapshotValidator
 
     private static bool TryBuildCameraIndexes(
         SceneSnapshot snapshot,
-        EntityIndex<ActorId, ActorDescriptor>.Staged actors,
-        Dictionary<BoneId, BoneDescriptor> bones,
         EntityIndex<CameraId, CameraDescriptor>.Staged cameras,
         out string? validationError)
     {
@@ -336,38 +243,6 @@ internal static class SceneSnapshotValidator
             {
                 defaultCount++;
                 defaultCamera = camera;
-            }
-            if (!TransformMath.IsFinite(camera.TargetOffset))
-                return Fail(
-                    $"Camera {camera.Id} contains a non-finite target offset.",
-                    out validationError);
-
-            if (camera.TargetActor is null && camera.TargetBone is null)
-            {
-                if (camera.TargetOffset != Vector3.Zero)
-                    return Fail(
-                        $"Camera {camera.Id} has an offset without a target.",
-                        out validationError);
-            }
-            else
-            {
-                if (camera.TargetActor is { } targetActor &&
-                    !actors.Contains(targetActor))
-                    return Fail(
-                        $"Camera {camera.Id} refers to missing target actor {targetActor}.",
-                        out validationError);
-                if (camera.TargetBone is { } targetBone)
-                {
-                    if (!bones.ContainsKey(targetBone))
-                        return Fail(
-                            $"Camera {camera.Id} refers to missing target bone {targetBone}.",
-                            out validationError);
-                    if (camera.TargetActor is { } representedActor &&
-                        targetBone.Skeleton.Actor != representedActor)
-                        return Fail(
-                            $"Camera {camera.Id} has contradictory actor and bone targets.",
-                            out validationError);
-                }
             }
         }
 
@@ -412,8 +287,8 @@ internal static class SceneSnapshotValidator
         return true;
     }
 
-    /// <summary>Validates world-object IDs and rejects duplicate logical IDs
-    /// before the candidate index can become the current scene.</summary>
+    /// <summary>Checks the world-object ids and refuses two entries with the
+    /// same logical id, before the new picture can be taken.</summary>
     private static bool TryBuildWorldObjectIndexes(
         SceneSnapshot snapshot,
         EntityIndex<WorldObjectId, WorldObjectDescriptor>.Staged worldObjects,

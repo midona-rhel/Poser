@@ -4,15 +4,14 @@ using Poser.Domain.Scene;
 
 namespace Poser.Application.Presentation;
 
-/// <summary>Every value a surface sets on a camera, in native units. Portrait
-/// is the mode and the roll together: toggling the mode turns the roll, so
-/// one step must restore both.</summary>
+/// <summary>Camera settings that can be edited and undone together or individually.</summary>
 public static class CameraProperties
 {
     public static readonly EntityProperty<CameraId, bool> IsLocked = new("IsLocked", on => on ? "Lock camera" : "Unlock camera");
     public static readonly EntityProperty<CameraId, string> Name = new("Name", "Rename camera");
     public static readonly EntityProperty<CameraId, float> Zoom = new("Zoom", "Set camera zoom");
     public static readonly EntityProperty<CameraId, float> FoV = new("FoV", "Set camera FoV");
+    public static readonly EntityProperty<CameraId, DollyFrame> DollyZoom = new("DollyZoom", "Dolly zoom");
     public static readonly EntityProperty<CameraId, float> Roll = new("Roll", "Set camera roll");
     public static readonly EntityProperty<CameraId, Vector2> Angle = new("Angle", "Turn camera");
     public static readonly EntityProperty<CameraId, Vector2> Pan = new("Pan", "Pan camera");
@@ -36,13 +35,15 @@ public static class CameraProperties
 
     public static readonly IReadOnlyList<EntityProperty> All =
     [
-        IsLocked, Name, Zoom, FoV, Roll, Angle, Pan, PositionOffset, FixedPosition, Position, Rotation,
+        IsLocked, Name, Zoom, FoV, DollyZoom, Roll, Angle, Pan, PositionOffset, FixedPosition, Position, Rotation,
         DisableCollision, DelimitCamera, MovementEnabled, Move2D, MovementSpeed, MouseSensitivity,
         DelimitAngle, Orthographic, OrthographicZoom, Portrait, IsTracking, TrackingMode, IsTargetLocked,
     ];
 
-    /// <summary>A locked camera keeps its framing: it takes no value but the
-    /// lock itself. Only the first write is checked; undo and redo replay.</summary>
+    private static readonly HashSet<EntityProperty> Placement =
+        [Zoom, DollyZoom, Roll, Angle, Pan, PositionOffset, FixedPosition, Position, Rotation, Portrait];
+
+    /// <summary>Locking a camera prevents new moves. Undo and redo can still restore earlier positions.</summary>
     public static string? RefuseWhileLocked(IEntityValueTarget<CameraId> camera, EntityProperty property) =>
-        property != IsLocked && camera.Read(IsLocked) ? "Unlock the camera first." : null;
+        Placement.Contains(property) && camera.Read(IsLocked) ? "Unlock the camera first." : null;
 }

@@ -16,7 +16,7 @@ A command that carries an old generation is refused. It never moves on to whatev
 
 `SceneSession` holds one picture of the scene at a time, with a revision number. `Poser.Game` finds actors, skeletons and objects on the game's main thread and hands `SceneSession` a new picture when something changes. However many changes arrive in one frame, it builds at most one new picture per frame. While nothing happens it checks once a second whether actors, their equipment slots or what is attached to them changed.
 
-`SelectionSession` holds what is selected, in the order it was selected. The interface keeps only how things are shown: search filters, which rows are expanded, hover, and open pickers.
+`CurrentSelection` holds what is selected, in the order it was selected. The interface keeps only how things are shown: search filters, which rows are expanded, hover, and open pickers.
 
 ## Undo and redo
 
@@ -53,7 +53,7 @@ The gate is for what a person starts. Poser's own work each frame, autosave, and
 
 1. Build the service container. It checks at build time that every service can be created.
 2. Load the settings and apply the colour theme.
-3. Start the services that must run before the interface draws. Each feature registers its own; `StartStage` in `Poser/Composition/Startables.cs` is the one list of their order.
+3. Start the services that must run before the interface draws. `StartServices` in `Poser/Composition/ServiceRegistration.cs` lists them in startup order.
 4. Load the fonts, start drawing the interface, and register `/poser`.
 
 If any step fails, what was already started is undone in reverse.
@@ -84,3 +84,9 @@ A nickname you give an actor lasts until you leave GPose. So does the numbered l
 - An actor that vanishes for a moment, for example during a redraw, keeps its name. So does one you remove and bring back with undo.
 - A saved scene keeps its names in the file. Loading the scene brings them back.
 - Poser never changes a character's real name in the game.
+
+## World object ownership
+
+WorldObjectService owns map objects, spawned models and furniture. Scene loading calls it directly. WorldBorrowing connects a selected scene item to the same service and records the change in history. WorldObjectState holds the values used for scene rollback and undo.
+
+Before using a borrowed address, WorldGraphWalker checks membership in the current framework update. These reads share a walk that skips names and file paths. A missing world or an incomplete walk leaves restoration pending. A complete walk can establish that the object is gone. Poser checks the resource and generation too, but cannot distinguish replacements at the same address with the same resource between observations.

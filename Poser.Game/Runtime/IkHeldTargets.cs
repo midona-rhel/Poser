@@ -15,6 +15,7 @@ using Poser.Domain.Posing;
 using Poser.Domain.Transforms;
 using Poser.Domain.Identity;
 using Poser.Game.Entities;
+using Poser.Game.Services;
 
 using GameSkeleton = FFXIVClientStructs.FFXIV.Client.Graphics.Render.Skeleton;
 
@@ -28,17 +29,42 @@ namespace Poser.Game;
 /// world, an offset from a bone or another object in the scene, or a point
 /// fixed to the actor. Each frame it turns that record into a position
 /// relative to the actor's model. It keeps nothing of its own.
+/// A target is where the end bone is shown, after Customize+ has changed the pose.
+/// The solve converts it to the pose it works in (<see cref="CustomizePlusPose"/>).
 /// </summary>
 internal sealed unsafe class IkHeldTargets
 {
     private readonly PoseStackStore _stacks;
     private readonly Poser.Game.Bindings.StableBindingRegistry _bindings;
+    private readonly ISkeletonService _skeletons;
+    private readonly UnposedSkeletons _unposed;
 
-    public IkHeldTargets(PoseStackStore stacks, Poser.Game.Bindings.StableBindingRegistry bindings)
+    public IkHeldTargets(PoseStackStore stacks, Poser.Game.Bindings.StableBindingRegistry bindings,
+        CustomizePlusPose customizePlus, ISkeletonService skeletons, UnposedSkeletons unposed)
     {
         _stacks = stacks;
         _bindings = bindings;
+        _skeletons = skeletons;
+        _unposed = unposed;
+        CustomizePlus = customizePlus;
     }
+
+    /// <summary>Whether a switched-on IK chain moves a bone. Set by the chain registry,
+    /// which keeps the chains.</summary>
+    internal Func<IBone, bool> MovedByChain = _ => false;
+
+    /// <summary>Where Customize+ shows a bone, and the way back.</summary>
+    public CustomizePlusPose CustomizePlus { get; }
+
+    /// <summary>The bone a chain follows, found by partial and name in the skeleton its
+    /// actor has now. A redraw builds a new skeleton and makes <paramref name="id"/> stale,
+    /// but the actor and the bone's name stay, so the chain keeps following the bone.
+    /// Null when the actor, the slot or the bone is gone.</summary>
+    public Bone? FindBone(BoneId id) =>
+        _bindings.Resolve(id.Skeleton.Actor) is { Success: true, Value: { } actor }
+        && _skeletons.GetSkeleton(actor, id.Slot) is Skeleton { IsValid: true } skeleton
+            ? skeleton.GetBoneByName(id.CanonicalName, id.PartialId)
+            : null;
 
     public HeldTarget? CaptureEntityOffset(IBone endpoint, SelectionId target, IkChainState? previous = null)
     {
@@ -59,12 +85,8 @@ internal sealed unsafe class IkHeldTargets
     }
 
     /// <summary>Captures the held point relative to another bone.</summary>
-    public HeldTarget? CaptureBoneOffset(IBone endpoint, IBone target, IkChainState? previous = null)
-    {
-        _ = target.LastTransform;
-        RefreshCache(target);
-        return CaptureOffset(endpoint, BoneWorld.Of(target), previous);
-    }
+    public HeldTarget? CaptureBoneOffset(IBone endpoint, IBone target, IkChainState? previous = null) =>
+        CaptureOffset(endpoint, BoneWorld.ReadCurrent(target), previous);
 
     // Changing what a chain follows keeps its target where the IK solver had it.
     // A chain that was just turned on starts at the bone as shown, and is lined up
@@ -105,7 +127,7 @@ internal sealed unsafe class IkHeldTargets
         IkChainState ik, IBone endpoint, Vector3 authoredPosition, Quaternion authoredRotation, hkaPose* pose = null,
         bool lastSolved = false)
     {
-        if (lastSolved && ik.SolveTarget is { } lastTarget)
+        if (lastSolved && ik.Build.SolveTarget is { } lastTarget)
             return lastTarget;
         if (pose != null)
             RecordSolveParent(ik, endpoint, pose);
@@ -120,8 +142,8 @@ internal sealed unsafe class IkHeldTargets
                     * Quaternion.Inverse(capture.RotationDelta) * authoredRotation));
         if (ik.Config is { TargetMode: IkTargetMode.Actor, ActorAnchor: { } actorAnchor })
         {
-            var actorTarget = actorAnchor.Resolve(authoredPosition, authoredRotation, ik.SolveParentFrame);
-            if (pose != null) ik.SolveTarget = actorTarget;
+            var actorTarget = actorAnchor.Resolve(authoredPosition, authoredRotation, ik.Build.SolveParentFrame);
+            if (pose != null) ik.Build.SolveTarget = actorTarget;
             return actorTarget;
         }
         Vector3 worldPosition;
@@ -133,12 +155,8 @@ internal sealed unsafe class IkHeldTargets
                 worldRotation = capture.Rotation;
                 break;
             case Poser.Domain.Posing.IkTargetMode.Bone:
-                if (ik.TargetBone is not { } targetBone
-                    || targetBone.Skeleton is not global::Poser.Game.Entities.Skeleton targetSkeleton
-                    || !targetSkeleton.IsValid)
-                    return null;
-                targetSkeleton.UpdateBoneTransforms(global::Poser.Game.Entities.BoneCacheTypes.LastTransform);
-                if (global::Poser.Game.Entities.BoneWorld.Of(targetBone) is not { } anchor)
+                if (ik.TargetBone is not { } targetId || FindBone(targetId) is not { } targetBone
+                    || ReadFollowed(endpoint, targetBone, inPass: pose != null) is not { } anchor)
                     return null;
                 (worldPosition, worldRotation) = FromRelative(anchor, capture.Target, capture.Rotation);
                 break;
@@ -166,13 +184,34 @@ internal sealed unsafe class IkHeldTargets
             * Quaternion.Inverse(capture.RotationDelta) * authoredRotation);
         if (!global::Poser.Domain.Transforms.TransformMath.IsFinite(position) || !global::Poser.Domain.Transforms.TransformMath.IsFinite(rotation))
             return null;
-        if (pose != null) ik.SolveTarget = (position, rotation);
+        if (pose != null) ik.Build.SolveTarget = (position, rotation);
         return (position, rotation);
     }
 
-    /// <summary>Aligns a newly enabled target with the bone before solving.
-    /// Customize+ edits the pose after this stage, so a capture taken from the screen is not
-    /// where the solver sees the bone.</summary>
+    /// <summary>Where a followed bone is in the world. The apply pass solves a chain when it
+    /// reaches the chain's end bone. During the pass, a bone that has no edits from this frame
+    /// yet is read where the last pass left it, which is a frame late while that bone moves.
+    /// That is a bone on a skeleton the pass has not posed yet, or a bone on the chain's own
+    /// skeleton that the pass reaches later, as long as the last pass posed that skeleton.
+    /// A bone that an IK chain moves is read from the pose as it is now instead, which is
+    /// without this frame's edits: where the last pass left it holds that chain's last
+    /// solve, and when two chains follow each other, each frame would start from the last
+    /// one and the limbs would run away. Of two chains that follow each other, the one
+    /// solved first therefore misses the other's edits.</summary>
+    private Transform? ReadFollowed(IBone endpoint, IBone followed, bool inPass) =>
+        inPass && (_unposed.Contains(followed.Skeleton) || ReachedLater(endpoint, followed))
+            && _unposed.PosedLastPass(followed.Skeleton) && !MovedByChain(followed)
+            ? BoneWorld.LastPass(followed)
+            : BoneWorld.ReadCurrent(followed);
+
+    /// <summary>Whether the pass reaches <paramref name="followed"/> after the chain's end bone
+    /// on the same skeleton: in a later partial, or with a higher number in the same partial.</summary>
+    private static bool ReachedLater(IBone endpoint, IBone followed) =>
+        ReferenceEquals(followed.Skeleton, endpoint.Skeleton)
+        && (followed.PartialId, followed.BoneIndex).CompareTo((endpoint.PartialId, endpoint.BoneIndex)) > 0;
+
+    /// <summary>Aligns a newly enabled target with the end bone as it will be shown, before
+    /// the first solve. A capture read from the screen can be a frame old.</summary>
     private void Seat(IkChainState ik, IBone endpoint, Vector3 authoredPosition, Quaternion authoredRotation, hkaPose* pose)
     {
         // Each path clears its mark only once the target is lined up: a target
@@ -180,7 +219,9 @@ internal sealed unsafe class IkHeldTargets
         var native = Poser.Game.Entities.NativePoseRead.Model(pose, endpoint.BoneIndex);
         if (native == null)
             return;
-        var end = BoneApplyPass.ReadTransform(native);
+        var posed = BoneApplyPass.ReadTransform(native);
+        var shift = CustomizePlus.For(endpoint);
+        var end = new Transform(shift.Shown(posed.Position), shift.Shown(posed.Rotation), posed.Scale);
         // Include the existing handle offset when enabling IK after a drag.
         var target = ik.PendingRetarget?.Position ?? end.Position + authoredPosition;
         var rotation = ik.PendingRetarget?.Rotation ?? end.Rotation;
@@ -191,14 +232,14 @@ internal sealed unsafe class IkHeldTargets
             var seated = anchor.ParentUnseated
                 ? anchor with
                 {
-                    ParentTransform = anchor.ParentName == null ? null : ik.SolveParentFrame,
+                    ParentTransform = anchor.ParentName == null ? null : ik.Build.SolveParentFrame,
                     ParentUnseated = false,
                 }
                 : anchor with
                 {
                     Position = target, Rotation = end.Rotation,
                     AuthoredPosition = authoredPosition, AuthoredRotation = authoredRotation,
-                    ParentTransform = anchor.ParentName == null ? null : ik.SolveParentFrame,
+                    ParentTransform = anchor.ParentName == null ? null : ik.Build.SolveParentFrame,
                     Unseated = false,
                 };
             if (!seated.IsValid)
@@ -244,72 +285,17 @@ internal sealed unsafe class IkHeldTargets
 
     private static void RecordSolveParent(IkChainState ik, IBone endpoint, hkaPose* pose)
     {
-        if (ik.SolveParent == null)
+        if (ik.Build.FirstMember == null)
         {
-            var parent = NativeIkMembers(endpoint, ik.Config).FirstOrDefault()?.ParentBone;
-            ik.SolveParent = parent?.PartialId == endpoint.PartialId ? parent : null;
+            ik.Build.FirstMember = NativeIkMembers(endpoint, ik.Config).FirstOrDefault();
+            var parent = ik.Build.FirstMember?.ParentBone;
+            ik.Build.SolveParent = parent?.PartialId == endpoint.PartialId ? parent : null;
         }
-        if (ik.SolveParent is not { } solveParent)
+        if (ik.Build.SolveParent is not { } solveParent)
             return;
         var native = Poser.Game.Entities.NativePoseRead.Model(pose, solveParent.BoneIndex);
-        ik.SolveParentFrame = native == null ? null : AnchorPose(BoneApplyPass.ReadTransform(native));
+        ik.Build.SolveParentFrame = native == null ? null : AnchorPose(BoneApplyPass.ReadTransform(native));
     }
-
-    /// <summary>
-    /// How a move in the pose the last solve produced appears on screen, and the reverse.
-    /// Customize+ edits the pose after the solve. An edit that is passed down (Propagate) moves
-    /// every bone below the edited one: scaled along the model axes about that bone, by the
-    /// bone's scale or its separate child scale, then turned about it. An edit that is not
-    /// passed down changes only its own bone. So no bone's own scale says how the limb below it
-    /// is displayed.
-    /// This measures it instead: the linear map that carries each step from bone to bone, from
-    /// the bone above the chain down to the end, from the solved pose to the screen. Where the
-    /// steps don't span a direction (a straight limb), the limb's length on screen over its
-    /// solved length is used.
-    /// Both are identity before the first solve, for a chain whose parent bone is in another part
-    /// of the skeleton (such as the face), and when the map can't be inverted.
-    /// </summary>
-    public (Matrix4x4 ToDisplayed, Matrix4x4 ToSolve) DisplayedFrame(IkChainState ik, IBone endpoint)
-    {
-        var none = (Matrix4x4.Identity, Matrix4x4.Identity);
-        if (ik.SolveParent is not { } parent || ik.SolveParentFrame == null)
-            return none;
-        var bones = NativeIkMembers(endpoint, ik.Config);
-        bones.Insert(0, parent);
-        foreach (var bone in bones) _ = bone.LastTransform;
-        RefreshCache(parent);
-        // Least squares for the map in "solved step × map = displayed step":
-        // (Σ solvedᵀ solved) × map = Σ solvedᵀ displayed.
-        Matrix4x4 solvedSquare = default, solvedByDisplayed = default;
-        float solvedLength = 0, displayedLength = 0;
-        for (int i = 1; i < bones.Count; i++)
-        {
-            var solved = _stacks.ToApplySpace(bones[i], bones[i].LastRawTransform).Position
-                - _stacks.ToApplySpace(bones[i - 1], bones[i - 1].LastRawTransform).Position;
-            var displayed = _stacks.ToApplySpace(bones[i], bones[i].LastTransform).Position
-                - _stacks.ToApplySpace(bones[i - 1], bones[i - 1].LastTransform).Position;
-            solvedSquare += Outer(solved, solved);
-            solvedByDisplayed += Outer(solved, displayed);
-            solvedLength += solved.Length();
-            displayedLength += displayed.Length();
-        }
-        // A weak pull toward the plain length ratio settles the directions the steps don't span.
-        float pull = 1e-4f * (solvedSquare.M11 + solvedSquare.M22 + solvedSquare.M33) / 3;
-        if (!Matrix4x4.Invert(solvedSquare + Matrix4x4.CreateScale(pull), out var inverse))
-            return none;
-        var toDisplayed = inverse
-            * (solvedByDisplayed + Matrix4x4.CreateScale(pull * displayedLength / solvedLength));
-        // Zero-scaled bones exist (a limb hidden by Customize+, a collapsed leash link) and give a
-        // map with no way back. A solver that returned NaN gives a NaN map, which Invert accepts.
-        return float.IsFinite(toDisplayed.GetDeterminant()) && Matrix4x4.Invert(toDisplayed, out var toSolve)
-            ? (toDisplayed, toSolve) : none;
-    }
-
-    private static Matrix4x4 Outer(Vector3 a, Vector3 b) => new(
-        a.X * b.X, a.X * b.Y, a.X * b.Z, 0,
-        a.Y * b.X, a.Y * b.Y, a.Y * b.Z, 0,
-        a.Z * b.X, a.Z * b.Y, a.Z * b.Z, 0,
-        0, 0, 0, 0);
 
     public IkActorAnchor CaptureActorAnchor(IBone endpoint, IkChainConfig config)
     {
@@ -334,14 +320,16 @@ internal sealed unsafe class IkHeldTargets
         var authored = _stacks.GetIkModification(endpoint) ?? Transform.Identity;
         // Convert the solver's held target, rather than recapturing the pose before IK bends the limb.
         return ResolveHeld(previous, endpoint, authored.Position, authored.Rotation, lastSolved: true) is { } target
-            ? AnchorAt(endpoint, config, target, previous.SolveParentFrame) : config;
+            ? AnchorAt(endpoint, config, target, previous.Build.SolveParentFrame) : config;
     }
 
     /// <summary>Puts a Two Joint or CCD target on the end bone where the last solve left it.
     /// For a chain coming from FABRIK or Rope, which keep no held target of their own.</summary>
     public IkChainConfig AnchorOnSolvedEnd(IBone endpoint, IkChainConfig config)
     {
-        var end = _stacks.ToApplySpace(endpoint, endpoint.LastRawTransform);
+        var posed = _stacks.ToApplySpace(endpoint, endpoint.LastRawTransform);
+        var shift = CustomizePlus.For(endpoint);
+        var end = new Transform(shift.Shown(posed.Position), shift.Shown(posed.Rotation), posed.Scale);
         var parent = NativeIkMembers(endpoint, config).FirstOrDefault()?.ParentBone;
         // An anchor left from when the chain last used Two Joint describes a pose that has
         // since changed.

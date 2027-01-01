@@ -22,11 +22,10 @@ namespace Poser.UI;
 public sealed partial class PropertiesContent
 {
     public PropertiesContext Context { get; }
-    private SelectionScope _selection => Context.Selection;
+    private CurrentSelection _selection => Context.Selection;
     private readonly SceneSession _scene;
     private readonly ConfigurationService _configuration;
-    private readonly IGPoseService _gPoseService;
-    private readonly ISceneObjectControl _objectControl;
+    private readonly PoseRailPane _rail;
     private readonly SceneGroups _groups;
     private readonly GroupSteps _groupSteps;
     private readonly ISelectionPlacement _placement;
@@ -50,40 +49,20 @@ public sealed partial class PropertiesContent
 
     // Expose this window's panes so its actions use the same inspector the user sees.
     public PoseInspectorPane PoseInspector => _poseInspector;
-    public AnimationPane AnimationPanel => _animationPane;
     public AppearancePane AppearancePanel => _appearancePane;
     public LightPane LightPanel => _lightPane;
     public CameraPane CameraPanel => _cameraPane;
     public EnvironmentPane EnvironmentPanel => _environmentPane;
     public ScenePane ScenePanel => _scenePane;
-    public PropsPane PropsPanel => _propsPane;
-    public WorldObjectsPane WorldObjectsPanel => _worldObjectsPane;
-    public OverlayPane OverlayPanel => _overlayPane;
     public PoseFileInspectorSection PoseFiles => _poseFiles;
     public GraphicalBonePane BoneMap => _map;
     public EntityNameModal Names => _names;
 
-    private AppShellViewModel _vm = new();
-    private PropertiesContext? _inspectorContext;
-    private PoseInspectorPane? _pinnedInspector;
-    private PoseRailPane? _pinnedRail;
-    private string _activeTab = "Pose", _activeStrip = "actor";
-    private int _contentMode;
-    public string ActiveTab { get => _activeTab; set => _activeTab = value; }
-    public int ContentMode { get => _contentMode; set => _contentMode = value; }
+    private AppShellViewModel _vm = null!;
     public Func<ActorDescriptor, IReadOnlyList<BoneChoice>> BuildBoneChoices { get; set; } = _ => Array.Empty<BoneChoice>();
     private readonly int[] _multiCounts = new int[5];
     private readonly string[] _multiCountText = new string[5];
     private static readonly string[] MultiKindLabels = ["Actors", "Objects", "Lights", "Cameras", "Overlays"];
-    private readonly ShellTab[] _multiselectTabs = [new() { Label = "Selection" }];
-    private readonly ShellTab[] _selectionTabs = [new() { Label = "Pose" }, new() { Label = "Animation" }, new() { Label = "Actor" }];
-    private readonly ShellTab[] _propTabs = [new() { Label = "Object" }];
-    private readonly ShellTab[] _lightTabs = [new() { Label = "Light" }];
-    private readonly ShellTab[] _cameraTabs = [new() { Label = "Camera" }];
-    private readonly ShellTab[] _overlayTabs = [new() { Label = "Overlay" }];
-    private readonly ShellTab[] _worldObjectTabs = [new() { Label = "Object" }];
-    private readonly ShellTab[] _furnitureTabs = [new() { Label = "Furniture" }];
-    private readonly ShellTab[] _environmentTabs = [new() { Label = "Lighting" }, new() { Label = "Sky" }, new() { Label = "Atmosphere" }, new() { Label = "World" }];
     private static readonly string[] CameraTrackingModeOptions = ["Follow", "Pan", "Follow and pan", "None"];
     private readonly SearchPicker<BoneChoice> _cameraTrackingBonePicker = new("camera-tracking-bones");
     private IReadOnlyList<BoneChoice> _cameraBoneChoices = Array.Empty<BoneChoice>();
@@ -92,7 +71,7 @@ public sealed partial class PropertiesContent
     private readonly Controls.BonePick _bonePick;
 
     public PropertiesContent(PropertiesContext context, SceneSession scene, ConfigurationService configuration,
-        IGPoseService gPoseService, ISceneObjectControl objectControl, SceneGroups groups, GroupSteps groupSteps,
+        PoseRailPane rail, SceneGroups groups, GroupSteps groupSteps,
         ISelectionPlacement placement, UserNotices notices, EntityNameModal names,
         ICameraTargetControl cameraTargets, IAnimationCatalogLoader animationCatalog, IAnimationPlayback animation,
         PoseInspectorPane poseInspector, AnimationPane animationPane, AppearancePane appearancePane,
@@ -102,22 +81,20 @@ public sealed partial class PropertiesContent
         Controls.BonePick bonePick)
     {
         _bonePick = bonePick;
-        Context = context; _scene = scene; _configuration = configuration; _gPoseService = gPoseService;
+        Context = context; _scene = scene; _configuration = configuration; _rail = rail;
         _animation = animation;
-        _objectControl = objectControl; _groups = groups; _groupSteps = groupSteps; _placement = placement;
+        _groups = groups; _groupSteps = groupSteps; _placement = placement;
         _notices = notices; _names = names; _cameraTargets = cameraTargets; _animationCatalog = animationCatalog;
         _poseInspector = poseInspector; _animationPane = animationPane; _appearancePane = appearancePane;
         _lightPane = lightPane; _cameraPane = cameraPane; _environmentPane = environmentPane; _scenePane = scenePane;
         _propsPane = propsPane; _worldObjectsPane = worldObjectsPane; _overlayPane = overlayPane;
         _poseFiles = poseFiles; _map = map;
-        poseInspector.DrawMapInline = map.DrawInline;
-        poseInspector.HasHumanoidMap = () => _selection.PrimaryActor is { } actor && map.IsHumanoid(actor);
+        BindInspectorPages(poseInspector);
         poseInspector.DrawExpressionRow = animationPane.DrawExpressionRow;
         poseInspector.BuildBoneChoices = actor => BuildBoneChoices(actor);
         lightPane.BuildBoneChoices = actor => BuildBoneChoices(actor);
         cameraPane.DrawTrackingActors = DrawCameraTrackingActors;
-        poseInspector.GetMapMirror = () => map.SidesSwapped;
-        poseInspector.SetMapMirror = on =>
+        map.SetMirror = on =>
         {
             map.SidesSwapped = on;
             configuration.Config.UI.MapMirrorSelection = on;
@@ -132,12 +109,10 @@ public sealed partial class PropertiesContent
     public void Bind(AppShellViewModel vm)
     {
         _vm = vm;
+        _poseInspector.Glass = vm.InspectorGlass;
         vm.SectionDisclosure = new(_configuration.Config.UI.SectionDisclosure);
-        vm.DrawContent = DrawTabContent;
-        if (_pinnedRail != null) vm.DrawRail = DrawPinnedInspector;
-        vm.OnTab = OnTabClicked;
-        vm.DrawFooterMiddle = DrawFooterMiddle;
-        vm.OnPhysics = on => _animation.SetScenePhysicsFrozen(!on);
+        vm.DrawRail = DrawInspector;
+        vm.OnPhysics = on => _notices.Report(_animation.SetScenePhysicsFrozen(!on), "Physics");
         vm.OnAnimation = on =>
         {
             if (_selection.PrimaryActor is not { } actor) return;
@@ -146,63 +121,64 @@ public sealed partial class PropertiesContent
         };
     }
 
-    public void AttachInspector(PropertiesContext context, PoseInspectorPane inspector, PoseRailPane rail,
-        CameraPane cameraPane)
+    private void BindInspectorPages(PoseInspectorPane inspector)
     {
-        _inspectorContext = context;
-        _pinnedInspector = inspector;
-        _pinnedRail = rail;
-        inspector.BuildBoneChoices = actor => BuildBoneChoices(actor);
-        inspector.GetSwapRotationXY = () => _configuration.Config.UI.SwapRotationXY;
-        inspector.DrawExpressionRow = _animationPane.DrawExpressionRow;
-        cameraPane.DrawTrackingActors = DrawCameraTrackingActors;
+        inspector.InspectorMap = _map;
+        inspector.DrawItemPage = DrawSelectionPage;
+        inspector.DrawActorTabs = _appearancePane.DrawTabs;
+        inspector.DrawActorPage = _appearancePane.DrawBody;
+        inspector.DrawEquipment = _appearancePane.DrawInspectorEquipment;
+        inspector.DrawAnimation = (origin, size) =>
+        {
+            _animationCatalog.EnsureLoaded();
+            if (_vm.AnimationAvailable)
+            {
+                float height = Widgets.Themes.ActiveTheme.Controls.NavigationHeight * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+                Widgets.ActionBarWidgets.ActionBar("inspector-playback", origin, new Vector2(size.X, height),
+                    static _ => { }, right => right.Switch("Animation", _vm.AnimationOn, _vm.OnAnimation!,
+                        "Pause or resume the selected actor"), ActionBarSeparator.Bottom);
+                origin.Y += height;
+                size.Y -= height;
+            }
+            _animationPane.Draw(origin, size);
+        };
     }
 
-    private void DrawPinnedInspector(Vector2 origin, Vector2 size)
+    internal void CopyInspectorPage(PoseInspectorPane source) => _poseInspector.CopyPage(source);
+
+    private void DrawInspector(Vector2 origin, Vector2 size)
     {
-        if (_inspectorContext?.IsAvailable != true)
+        if (Context.IsPinned && !Context.IsAvailable)
         {
-            _pinnedInspector?.CancelInteraction();
+            _poseInspector.CancelInteraction();
             TextAt(origin, "Target unavailable", new TextStyle());
             return;
         }
-        _pinnedRail!.Draw(origin, size);
+        _rail.Draw(origin, size);
     }
 
     public void PumpInspectorInteraction(bool pointerHeld, bool visible)
     {
-        if (!visible || _inspectorContext?.IsAvailable != true)
-            _pinnedInspector?.CancelInteraction();
+        if (!visible || Context.IsPinned && !Context.IsAvailable)
+            _poseInspector.CancelInteraction();
         else
-            _pinnedInspector?.PumpInteraction(pointerHeld);
+            _poseInspector.PumpInteraction(pointerHeld);
     }
 
     public void Refresh()
     {
         _map.SidesSwapped = _configuration.Config.UI.MapMirrorSelection;
         var actor = _selection.PrimaryActor;
+        _vm.InspectorSubject = _selection.Primary == null ? "" : TitleEntity(_selection.Primary);
         _vm.AnimationAvailable = actor is { } id && _animation.IsSupported(id);
         _vm.AnimationOn = actor is not { } playing || _animation.OverridesFor(playing).OverallSpeed is not 0f;
         _vm.PhysicsOn = !_animation.IsPhysicsFrozen;
-        _vm.TitleEntity = _contentMode switch { 1 => "Environment", 2 => "Scene", _ => TitleEntity(_selection.Primary) };
-        _vm.ContentKind = ContentKind(_selection.Primary);
-        BuildTabs(_selection.Primary);
-        ApplyTabLayout(_contentMode == 2 ? "Scene" : _activeTab);
+        _vm.CanPopOut = _selection.Primary is { Kind: not SceneEntityKind.Environment };
     }
 
-    public void ConfigureNavigation(Action openLibrary, Action<ActorId?> openActorLibrary)
+    public void ConfigureNavigation(Action<ActorId?> openActorLibrary)
     {
-        _scenePane.OpenLibrary = openLibrary;
         _poseFiles.OnLibraryRequested += openActorLibrary;
-    }
-
-    public void DrawFooterMiddle(Vector2 origin, Vector2 size)
-    {
-        if (_activeTab != "Pose" || (Context.IsPinned && !Context.IsAvailable)
-            || _selection.PrimaryActor is not { } actorId) return;
-        var slot = _selection.Primary?.Bone?.Slot ?? PoseSlot.Character;
-        if (_scene.Snapshot.FindActor(actorId)?.GetSkeleton(slot) is { } skeleton)
-            _poseInspector.DrawParentingBar(origin, size, skeleton);
     }
 
     public void DrawDialogs()
@@ -217,7 +193,6 @@ public sealed partial class PropertiesContent
         _names.Draw();
     }
 
-    public void DrawBoneMapEditor() => _map.DrawEditor();
 
     public void PumpInteraction(bool pointerHeld) => _animationPane.PumpInteraction(pointerHeld);
 

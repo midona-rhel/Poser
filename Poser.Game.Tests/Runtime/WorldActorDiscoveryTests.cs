@@ -5,11 +5,8 @@ using Poser.Game;
 using Poser.Application.Transforms;
 using Poser.Game.Journal;
 using Poser.Game.Scene;
-using Poser.Application.Presentation;
 using Poser.Domain.Identity;
-using Poser.Domain.Presentation;
 using System.Numerics;
-using System.Reflection;
 using Poser.Application.Lifecycle;
 using Poser.Domain.Transforms;
 using Poser.Documents.Files;
@@ -17,81 +14,44 @@ using Poser.Application.Events;
 using Poser.Game.Core;
 using Poser.Game.Entities;
 using Poser.Game.Services;
+using NSubstitute;
 
 namespace Poser.Game.Tests.Runtime;
 
 public sealed class WorldActorDiscoveryTests
 {
     [Fact]
-    public void Gpose_exit_restores_tint_after_capture_before_binding_removal()
+    public void Gpose_exit_finishes_autosaves_then_restores_and_removes_actors()
     {
-        var framework = new FakeFramework();
+        var framework = Substitute.For<IFramework>();
+        framework.IsInFrameworkUpdateThread.Returns(true);
         var inGpose = true;
-        var client = DispatchProxy.Create<IClientState, ExitProxy>();
-        ((ExitProxy)(object)client).Handle = name => name == "get_IsGPosing" ? inGpose : null;
-        var log = DispatchProxy.Create<IPluginLog, ExitProxy>();
+        var client = Substitute.For<IClientState>();
+        client.IsGPosing.Returns(_ => inGpose);
+        var log = Substitute.For<IPluginLog>();
         var bus = new EventBus(log);
-        var id = new ActorId(Guid.NewGuid(), 1);
-        var incoming = new Vector4(0.8f, 0.7f, 0.6f, 1f);
-        var authored = new Vector4(1f, 0.2f, 0.3f, 1f);
-        var port = new TintPort { Tint = incoming };
-        var presentation = new ActorPresentationSession(port);
         var order = new List<string>();
-        Vector4? captured = null;
-        Vector4? atRemoval = null;
-        var lifecycle = new SessionLifecycleCoordinator(new ExitCapture(() =>
-        {
-            captured = port.Tint;
-            order.Add("capture");
-        }));
+        var lifecycle = new SessionLifecycleCoordinator(() => order.Add("cleanup"));
         using var gpose = new GPoseService(client, framework, bus, log, lifecycle);
 
-        // Simulate binding removal on the state-change event. Restoration must
-        // happen first through the separate GPoseExitingEvent.
+        // Bindings are removed on the state-change event. Features put the
+        // actors' own values back on GPoseExitingEvent, so it has to come first.
         bus.Subscribe<GPoseStateChangedEvent>(evt =>
         {
-            if (evt.IsGPosing) return;
-            atRemoval = port.Tint;
-            port.Supported = false;
-            order.Add("remove");
+            if (!evt.IsGPosing) order.Add("remove");
         });
-        bus.Subscribe<GPoseExitingEvent>(_ =>
-        {
-            presentation.ResetAll();
-            order.Add("restore");
-        });
-        framework.RaiseUpdate();
-        Assert.True(presentation.SetTint(id, PresentationModel.Character, authored).Success);
+        bus.Subscribe<GPoseExitingEvent>(_ => order.Add("restore"));
+        framework.Update += Raise.Event<IFramework.OnUpdateDelegate>(framework);
         inGpose = false;
-        framework.RaiseUpdate();
+        framework.Update += Raise.Event<IFramework.OnUpdateDelegate>(framework);
         // Neither repeated observation nor the subsequent unload repeats exit.
-        framework.RaiseUpdate();
+        framework.Update += Raise.Event<IFramework.OnUpdateDelegate>(framework);
         gpose.ExitForUnload();
-        Assert.Equal(new[] { "capture", "restore", "remove" }, order);
-        Assert.Equal(authored, captured);
-        Assert.Equal(incoming, atRemoval);
-        Assert.Equal(incoming, port.Tint);
-        Assert.False(presentation.OverridesFor(id).HasAny);
-    }
-
-    private sealed class ExitCapture(Action capture) : IFinalCapturePort
-    {
-        public FinalCaptureResult CaptureForExit()
-        {
-            capture();
-            return FinalCaptureResult.Captured(1);
-        }
-    }
-
-    public class ExitProxy : DispatchProxy
-    {
-        public Func<string, object?>? Handle;
-        protected override object? Invoke(MethodInfo? method, object?[]? args) =>
-            Handle?.Invoke(method!.Name);
+        Assert.Equal(new[] { "cleanup", "restore", "remove" }, order);
     }
 
     [Fact]
-    public void Release_returns_native_tint_and_undo_restores_saved_pose_placement_and_tint()
+    public void Release_and_undo_restore_saved_pose_and_placement()
     {
         var adapter = new FakeTableAdapter();
         var observed = Obs((nint)0x10);
@@ -100,11 +60,6 @@ public sealed class WorldActorDiscoveryTests
             "Edited NPC", observed.Address);
         var manager = new FakeActorManager { Actors = [actor], Adopted = true };
         var id = new ActorId(Guid.NewGuid(), 1);
-        var incomingTint = new Vector4(0.8f, 0.7f, 0.6f, 1f);
-        var authoredTint = new Vector4(1f, 0.2f, 0.3f, 1f);
-        var port = new TintPort { Tint = incomingTint };
-        var presentation = new ActorPresentationSession(port);
-        Assert.True(presentation.SetTint(id, PresentationModel.Character, authoredTint).Success);
         var pose = new PoseFile();
         pose.Bones["j_te_l"] = new PoseFile.BoneData
         {
@@ -126,45 +81,38 @@ public sealed class WorldActorDiscoveryTests
         var session = new WorldActorSession(NewDiscovery(adapter, seam, manager: manager), history,
             _ =>
             {
-                Assert.Equal(incomingTint, port.Tint); // Reset happens before the binding disappears.
                 manager.Adopted = false;
                 state.Current = released;
                 return true;
-            }, state, presentation, _ => manager.Adopted ? id : null);
+            }, state, actorId: _ => manager.Adopted ? id : null);
 
         Assert.True(session.Release(actor));
-        Assert.False(presentation.OverridesFor(id).HasAny);
         var step = Assert.IsType<JournalStep>(history.PeekUndo());
         Assert.True(step.Undo());
         state.Pump();
         Assert.Equal(authored, state.Current);
         Assert.Equal(pose.Bones["j_te_l"].Rotation, state.Current.Pose!.Bones["j_te_l"].Rotation);
-        Assert.Equal(authoredTint, port.Tint);
-        Assert.Equal(incomingTint, presentation.OverridesFor(id).TintCaptures[PresentationModel.Character]);
         Assert.True(step.Redo());
         Assert.Equal(released, state.Current);
-        Assert.Equal(incomingTint, port.Tint);
 
         Assert.True(step.Undo());
         Assert.True(step.Redo()); // Release again before the queued restore runs.
         state.Pump();
         Assert.Equal(released, state.Current);
-        Assert.Equal(incomingTint, port.Tint);
         Assert.True(step.Undo());
         state.Pump();
         Assert.Equal(authored, state.Current); // Never recapture the temporary unposed state.
-        Assert.Equal(authoredTint, port.Tint);
         Assert.Equal(1, appends);
     }
 
-    private sealed class StatePort : IActorLifecycle
+    private sealed class StatePort : IActorRemoveRestore
     {
         public ActorState Current;
         private readonly Queue<Action> _pending = new();
         public void Pump() { while (_pending.TryDequeue(out var action)) action(); }
         public ActorState Read(object actor) => Current;
-        public void Restore(object actor, ActorState state, Func<bool>? stillCurrent = null) =>
-            _pending.Enqueue(() => { if (stillCurrent?.Invoke() != false) Current = state; });
+        public void Restore(object actor, ActorState state, Func<bool>? stillCurrent = null, Action<string?>? completed = null) =>
+            _pending.Enqueue(() => { if (stillCurrent?.Invoke() != false) Current = state; completed?.Invoke(null); });
         public void WhenPosable(object actor, Action<object> act) => _pending.Enqueue(() => act(actor));
         public string GetName(object actor) => ((IActor)actor).Name;
         public void SetName(object actor, string name) => ((IActor)actor).Name = name;
@@ -172,27 +120,12 @@ public sealed class WorldActorDiscoveryTests
         public bool IsSpawned(object actor) => false;
         public bool Destroy(object actor) => throw new NotSupportedException();
         public void Note(string detail) => throw new InvalidOperationException(detail);
-    }
-
-    private sealed class TintPort : IPresentationRuntimePort
-    {
-        public Vector4 Tint;
-        public bool Supported = true;
-        public bool IsSupported(ActorId actor) => Supported;
-        public PresentationReading? Read(ActorId actor) => Supported ? new(1, Tint, null, null, default) : null;
-        public Outcome SetTint(ActorId actor, PresentationModel model, Vector4 value)
-        { Tint = value; return Outcome.Ok(); }
-        public Outcome RestoreTint(ActorId actor, PresentationModel model, Vector4 value)
-        {
-            if (!Supported) return Outcome.Fail("Actor binding was removed.");
-            Tint = value;
-            return Outcome.Ok();
-        }
-        public Outcome SetOpacity(ActorId actor, float value) => Outcome.Ok();
-        public Outcome RestoreOpacity(ActorId actor, float value) => Outcome.Ok();
-        public Outcome SetWetness(ActorId actor, WetnessState value) => Outcome.Ok();
-        public Outcome ClearWetness(ActorId actor, WetnessState value) => Outcome.Ok();
-        public void ClearOwned(ActorId actor) { }
+        public void CapturePoseForCopy(object actor, Action<ActorState?> done) => throw new NotSupportedException();
+        public BodyProfileCopy? CaptureBodyProfile(IActor source) => throw new NotSupportedException();
+        public IActor? Recreate(ActorState state) => throw new NotSupportedException();
+        public bool IsRestoring => false;
+        public Action HoldRestore() => throw new NotSupportedException();
+        public void ForgetRestores() { }
     }
 
     [Fact]
@@ -335,6 +268,8 @@ public sealed class WorldActorDiscoveryTests
         public bool IsAdopted(IActor actor) => Adopted;
         public bool? AdoptedVisibility(IActor actor) => null;
         public bool SetAdoptedVisibility(IActor actor, bool visible) => false;
+        public float? AdoptedOpacity(IActor actor) => null;
+        public bool SetAdoptedOpacity(IActor actor, float alpha) => false;
         public bool IsLocalPlayer(IActor actor) => false;
         public void AdoptWorldActor(nint address) { }
         public void ReleaseWorldActor(nint address) { }
@@ -347,46 +282,5 @@ public sealed class WorldActorDiscoveryTests
         public void RefreshActors() { }
         public IActor? GetGPoseTarget() => null;
         public void SetGPoseTarget(IActor actor) { }
-    }
-
-    private sealed class FakeFramework : IFramework
-    {
-        public event IFramework.OnUpdateDelegate? Update;
-        public void RaiseUpdate() => Update?.Invoke(this);
-
-        public DateTime LastUpdate => DateTime.MinValue;
-        public DateTime LastUpdateUTC => DateTime.MinValue;
-        public TimeSpan UpdateDelta => TimeSpan.Zero;
-        public bool IsInFrameworkUpdateThread => true;
-        public bool IsFrameworkUnloading => false;
-        public TaskFactory GetTaskFactory() => throw new NotSupportedException();
-        public Task DelayTicks(long numTicks, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public Task Run(Action action, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public Task<T> Run<T>(Func<T> action, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public Task Run(Func<Task> action, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public Task<T> Run<T>(Func<Task<T>> action, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public Dalamud.Utility.IDebouncer CreateDebouncer(TimeSpan interval, Action action) =>
-            throw new NotSupportedException();
-        public Task RunOnFrameworkThread(Action action) =>
-            throw new NotSupportedException();
-        public Task<T> RunOnFrameworkThread<T>(Func<T> func) =>
-            throw new NotSupportedException();
-        public Task RunOnFrameworkThread(Func<Task> func) =>
-            throw new NotSupportedException();
-        public Task<T> RunOnFrameworkThread<T>(Func<Task<T>> func) =>
-            throw new NotSupportedException();
-        public Task RunOnTick(Action action, TimeSpan delay = default, int delayTicks = 0, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public Task<T> RunOnTick<T>(Func<T> func, TimeSpan delay = default, int delayTicks = 0, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public Task RunOnTick(Func<Task> func, TimeSpan delay = default, int delayTicks = 0, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public Task<T> RunOnTick<T>(Func<Task<T>> func, TimeSpan delay = default, int delayTicks = 0, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
     }
 }

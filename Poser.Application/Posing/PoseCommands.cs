@@ -7,7 +7,7 @@ namespace Poser.Application.Posing;
 
 /// <summary>
 /// Picks the bones each pose command works on (an actor's bones, or one
-/// region of them) and logs the result. PoseEditService does the edit; the
+/// region of them) and reports failures. PoseEditService does the edit; the
 /// stash commands go to <see cref="PoseStash"/>.
 /// </summary>
 public sealed class PoseCommands(
@@ -45,8 +45,8 @@ public sealed class PoseCommands(
     public PoseEditResult Mirror(ActorId actor) =>
         Report("Mirror edits", edits.Mirror(Targets(actor), TransformTargetId.ForActor(actor), "Mirror edits"));
 
-    public PoseEditResult Stash(ActorId actor) => Report("Stash pose", stash.Stash(actor));
-    public PoseEditResult ApplyStash(ActorId actor) => Report("Apply stash", stash.Apply(actor));
+    public PoseEditResult Stash(ActorId actor) => stash.Stash(actor);
+    public PoseEditResult ApplyStash(ActorId actor) => stash.Apply(actor);
 
     private TransformTargetId[] Targets(ActorId actor, PoseRegion region = PoseRegion.All) =>
         scene.Snapshot.Actors.Where(candidate => candidate.Id == actor)

@@ -1,13 +1,12 @@
+using Poser.Application.Presentation;
+using Poser.Domain;
 using System;
 using System.Collections.Generic;
 using System.Numerics;
 using Poser.Domain.Transforms;
-using System.Runtime.CompilerServices;
-using System.Text;
 using Dalamud.Game;
 using Dalamud.Hooking;
 using Dalamud.Plugin.Services;
-using FFXIVClientStructs.FFXIV.Client.Game.Event;
 using Poser.Domain.Scene;
 using Poser.Game.WorldObjects;
 using PoserTransform = Poser.Domain.Transforms.Transform;
@@ -23,16 +22,15 @@ using Poser.Game.Services;
 namespace Poser.Game.Lighting;
 
 /// <summary>
-/// Spawns and owns plugin-created scene lights through the game's own light
-/// factory, and adopts the two kinds of light the plugin does not own: the
-/// GPose camera lights (delisted, never destroyed) and overworld lights
-/// (an owned editable replacement suppresses the original, as in Ktisis).
-/// GPose-scoped: leaving GPose destroys every spawned light and releases
-/// every adopted one.
+/// The light list. Poser makes its own lights with the game's light function
+/// and frees them again. It also lists two kinds of light that belong to the
+/// game: the GPose camera lights, which are only listed and never freed, and
+/// world lights the player takes over, which are hidden while Poser shows an
+/// editable copy in their place, as in Ktisis. Leaving GPose frees Poser's
+/// lights and gives every game light back.
 /// </summary>
 public sealed unsafe class LightingService : ILightingService
 {
-    // Light factory signature from the generated native registry.
     private const string CreateLightSignature =
         Poser.Game.Natives.NativeSignatures.Light_Create;
 
@@ -45,8 +43,8 @@ public sealed unsafe class LightingService : ILightingService
     private readonly WorldLightCapture _world;
     private readonly GPoseCameraLights _cameraLights;
 
-    /// <summary>Light.Create — the game allocates and returns the object;
-    /// the plugin never allocates one itself.</summary>
+    /// <summary>The game's function that makes a light. Poser never allocates
+    /// a light itself.</summary>
     private readonly delegate* unmanaged<uint, nint, void*, GameLight*> _createGameLight;
 
     private readonly List<Light> _lights = new();
@@ -60,9 +58,8 @@ public sealed unsafe class LightingService : ILightingService
         IGPoseService gPose,
         ICameraProjection camera,
         IEventBus events,
-        IObjectTable objects,
         IGameInteropProvider hooks,
-        IWorldGraphPort worldGraph)
+        IWorldGraphReader worldGraph)
     {
         _framework = framework;
         _log = log;
@@ -79,12 +76,10 @@ public sealed unsafe class LightingService : ILightingService
             IsAvailable = true;
         }
 
-        // Scanned and hooked in the service's original order: the gobo pair,
-        // then Light.ctor, then the GPose light toggle.
-        _goboControl = new LightGoboController(sigScanner, framework, log);
+        _goboControl = new LightGoboController(sigScanner, log);
         _world = new WorldLightCapture(
-            sigScanner, framework, log, camera, objects, hooks, worldGraph,
-            () => _disposed, OnNativeLightDied);
+            sigScanner, framework, log, hooks, worldGraph,
+            () => _disposed);
         _cameraLights = new GPoseCameraLights(
             sigScanner, hooks, log, gPose, events, _lights, _world, () => _disposed);
 
@@ -94,13 +89,9 @@ public sealed unsafe class LightingService : ILightingService
 
     public bool IsAvailable { get; }
 
-    /// <summary>False when either gobo signature failed or the embedded
-    /// library is empty; the light service itself stays usable.</summary>
-    public bool AreGobosAvailable => _goboControl.AreGobosAvailable;
-
     public IReadOnlyList<ILight> Lights => _lights;
 
-    public IReadOnlyList<GoboEntry> Gobos => _goboControl.Gobos;
+    public IReadOnlyList<LightGobo> Gobos { get; } = GoboLibrary.Load();
 
     internal static nint? TryScan(ISigScanner scanner, IPluginLog log, string name, params string[] patterns)
     {
@@ -112,8 +103,7 @@ public sealed unsafe class LightingService : ILightingService
             }
             catch (Exception)
             {
-                // Fall through to the next pattern; only a total failure is
-                // worth a log line.
+                // Try the next pattern; only logged when none matches.
             }
         }
 
@@ -148,8 +138,7 @@ public sealed unsafe class LightingService : ILightingService
         if (!OnOwnerThread(nameof(DestroyLight)))
             return;
 
-        // Release understands the original/replacement pair for world lights;
-        // the original and GPose camera lights are never destroyed by Poser.
+        // A game light is given back, never freed.
         if (typed.Ownership != LightOwnership.Spawned)
         {
             ReleaseLight(light);
@@ -160,7 +149,7 @@ public sealed unsafe class LightingService : ILightingService
             return;
 
         DestroyNative(typed);
-        _events.Publish(new LightListChangedEvent());
+        _events.Publish(new SceneBindingsChangedEvent());
     }
 
     public void ReleaseLight(ILight light)
@@ -173,7 +162,7 @@ public sealed unsafe class LightingService : ILightingService
             return;
 
         ReleaseInternal(typed);
-        _events.Publish(new LightListChangedEvent());
+        _events.Publish(new SceneBindingsChangedEvent());
     }
 
     public void DestroyAllLights()
@@ -183,10 +172,8 @@ public sealed unsafe class LightingService : ILightingService
         DestroyAllLightsCore();
     }
 
-    /// <summary>The ungated body. Teardown (Dispose, GPose exit) must destroy
-    /// its natives even when it does not run inside a framework update:
-    /// refusing there would leak every spawned light instead of protecting
-    /// anything, so the thread gate lives on the public entry only.</summary>
+    /// <summary>Frees Poser's lights and gives the game's back, without the
+    /// thread check: leaving GPose and unloading Poser must always clean up.</summary>
     private void DestroyAllLightsCore()
     {
         if (_lights.Count == 0)
@@ -201,7 +188,7 @@ public sealed unsafe class LightingService : ILightingService
         }
 
         _lights.Clear();
-        _events.Publish(new LightListChangedEvent());
+        _events.Publish(new SceneBindingsChangedEvent());
     }
 
     public bool IsSpawnedLight(ILight light) =>
@@ -209,50 +196,32 @@ public sealed unsafe class LightingService : ILightingService
         typed.Ownership == LightOwnership.Spawned &&
         _lights.Contains(typed);
 
-    private void DestroyNative(Light light)
+    private static void DestroyNative(Light light)
     {
-        try
-        {
-            var native = light.NativePtr;
-            if (native != null)
-                native->Destroy();
-        }
-        catch (Exception ex)
-        {
-            _log.Error($"LightingService: failed to destroy light: {ex.Message}");
-        }
-
+        var native = light.NativePtr;
+        if (native != null)
+            native->Destroy();
         light.Invalidate();
     }
 
-    /// <summary>Restore source visibility and destroy only our replacement.
-    /// GPose lights are only delisted.</summary>
+    /// <summary>Gives a light back to the game. For a world light, the game's
+    /// light is shown again (only while it is still the same light, checked by
+    /// its generation) and Poser's replacement is freed. A GPose camera light
+    /// is only taken off the list.</summary>
     private void ReleaseInternal(Light light)
     {
-        try
-        {
-            if (light.WorldState is { } state &&
-                _world.IsCurrentWorldLight(light.WorldAddress, light.WorldGeneration))
-                state.Restore((GameLight*)light.WorldAddress);
-        }
-        catch (Exception ex)
-        {
-            _log.Error($"LightingService: failed to restore a borrowed world light: {ex.Message}");
-        }
-        finally
-        {
-            light.WorldState?.Dispose();
-            light.WorldState = null;
-            if (light.Ownership == LightOwnership.World)
-                DestroyNative(light);
-            else
-                light.Invalidate();
-        }
+        _world.Restore(light);
+        light.WorldState?.Dispose();
+        light.WorldState = null;
+        if (light.Ownership == LightOwnership.World)
+            DestroyNative(light);
+        else
+            light.Invalidate();
     }
 
-    /// <summary>The native calls run inline on the caller's thread, so every
-    /// entry using this guard refuses off-thread. Teardown paths bypass it
-    /// deliberately; callers must arrange appropriate shutdown ordering.</summary>
+    /// <summary>The game's light functions are called directly, so they must
+    /// run on the frame update. Leaving GPose and unloading Poser skip this
+    /// check, because refusing there would leave Poser's lights behind.</summary>
     private bool OnOwnerThread(string operation)
     {
         if (_framework.IsInFrameworkUpdateThread)
@@ -265,7 +234,6 @@ public sealed unsafe class LightingService : ILightingService
     {
         if (!IsAvailable)
         {
-            // Report why spawning is unavailable rather than returning a silent miss.
             _log.Warning(
                 "LightingService: lights are unavailable — the game's light "
                 + "factory was not found.");
@@ -276,8 +244,6 @@ public sealed unsafe class LightingService : ILightingService
             _log.Warning("LightingService: lights can only be spawned in GPose");
             return false;
         }
-        // UI commands arrive on the framework thread, so the native call runs
-        // inline — queueing would defer the new light past the caller's return.
         if (!_framework.IsInFrameworkUpdateThread)
         {
             _log.Warning("LightingService: light spawn must run on the framework thread");
@@ -288,47 +254,46 @@ public sealed unsafe class LightingService : ILightingService
 
     private ILight? SpawnInternal(LightKind kind, Light? source)
     {
-        try
-        {
-            var forward = _camera.GetLookDirection();
-            if (forward == Vector3.Zero)
-                forward = Vector3.Transform(-Vector3.UnitZ, CameraRotation());
-            var transform = source != null
-                ? source.Transform
-                : LightPlacement.FromCamera(
-                    _camera.GetCameraPosition(), forward,
-                    Vector3.One);
+        var forward = _camera.GetLookDirection();
+        if (forward == Vector3.Zero)
+            forward = Vector3.Transform(-Vector3.UnitZ, CameraRotation());
+        var transform = source != null
+            ? source.Transform
+            : LightPlacement.FromCamera(
+                _camera.GetCameraPosition(), forward,
+                Vector3.One);
 
-            var light = SpawnNative(
-                kind, transform, LightOwnership.Spawned, source == null
-                    ? GenerateName(kind)
-                    : Poser.Domain.Scene.EntityNames.Next(source.Name, _lights.Select(x => x.Name)));
-            if (light == null)
-                return null;
-
-            if (source != null)
-            {
-                CopyProperties(source, light);
-                if (source.GoboPath is { } gobo)
-                    _goboControl.ApplyGoboPath(light, gobo);
-            }
-
-            light.NativePtr->Update();
-
-            _log.Debug($"LightingService: spawned {kind} light '{light.Name}'");
-            _events.Publish(new LightListChangedEvent());
-            return light;
-        }
-        catch (Exception ex)
-        {
-            _log.Error($"LightingService: failed to spawn light: {ex}");
+        var light = SpawnNative(
+            kind, transform, LightOwnership.Spawned, source == null
+                ? GenerateName(kind)
+                : Poser.Domain.Scene.EntityNames.Next(source.Name, _lights.Select(x => x.Name)));
+        if (light == null)
             return null;
+
+        if (source != null)
+        {
+            var copy = LightDocument.Capture(source);
+            copy.Name = light.Name;
+            var result = LightDocument.Apply(copy, light, this);
+            if (!result.Success)
+            {
+                _log.Warning($"Could not clone the light. {result.Detail}");
+                _lights.Remove(light);
+                DestroyNative(light);
+                return null;
+            }
         }
+
+        light.NativePtr->Update();
+
+        _log.Debug($"LightingService: spawned {kind} light '{light.Name}'");
+        _events.Publish(new SceneBindingsChangedEvent());
+        return light;
     }
 
-    /// <summary>Allocates one native light through the game factory, writes
-    /// the spawn defaults, and lists it. Publishes nothing — the caller owns
-    /// the notification once it has finished configuring the light.</summary>
+    /// <summary>Has the game make one light, gives it Poser's starting values
+    /// and adds it to the list. Sends no list-changed event; the caller does
+    /// that once it has finished setting the light up.</summary>
     private Light? SpawnNative(
         LightKind kind,
         PoserTransform transform,
@@ -343,11 +308,10 @@ public sealed unsafe class LightingService : ILightingService
             return null;
         }
 
-        // The factory runs the same constructor the ctor hook watches, so the
-        // plugin's own light lands in the overworld set; take it back out.
+        // The constructor hook listed Poser's own light as a world light.
         _world.Forget((nint)native);
 
-        // Initialize the transform before giving the render object its address.
+        // The position is set before the render object is pointed at it.
         native->Transform.Position = transform.Position;
         native->Transform.Rotation = transform.Rotation;
         native->Transform.Scale = transform.Scale;
@@ -382,27 +346,6 @@ public sealed unsafe class LightingService : ILightingService
         return light;
     }
 
-    private static void CopyProperties(Light source, Light target)
-    {
-        target.Kind = source.Kind;
-        target.IsOn = source.IsOn;
-        target.Color = source.Color;
-        target.Intensity = source.Intensity;
-        target.Range = source.Range;
-        target.Falloff = source.Falloff;
-        target.FalloffType = source.FalloffType;
-        target.SpotAngle = source.SpotAngle;
-        target.FalloffAngle = source.FalloffAngle;
-        target.AreaAngle = source.AreaAngle;
-        target.HasReflection = source.HasReflection;
-        target.CastsDynamicShadows = source.CastsDynamicShadows;
-        target.CastsCharacterShadow = source.CastsCharacterShadow;
-        target.CastsObjectShadow = source.CastsObjectShadow;
-        target.CharacterShadowRange = source.CharacterShadowRange;
-        target.ShadowPlaneNear = source.ShadowPlaneNear;
-        target.ShadowPlaneFar = source.ShadowPlaneFar;
-    }
-
     private static float DefaultRange(LightType type) => type switch
     {
         LightType.SpotLight => 15f,
@@ -411,8 +354,7 @@ public sealed unsafe class LightingService : ILightingService
         _ => 15f,
     };
 
-    /// <summary>Camera look rotation, taken from the inverse of the view
-    /// matrix — the camera service exposes no rotation of its own.</summary>
+    /// <summary>The camera's rotation, worked out from the view matrix.</summary>
     private Quaternion CameraRotation()
     {
         var view = _camera.GetViewMatrix();
@@ -435,70 +377,27 @@ public sealed unsafe class LightingService : ILightingService
         return Poser.Domain.Scene.EntityNames.Next(baseName, _lights.Select(x => x.Name));
     }
 
-    private string UniqueName(string baseName)
+    public Outcome ApplyGobo(ILight light, string? path, bool catalogOnly = false)
     {
-        var taken = 0;
-        foreach (var light in _lights)
+        if (!OnOwnerThread(nameof(ApplyGobo)) || light is not Light typed || !typed.IsValid)
+            return new(false, "The light is no longer available.");
+        if (string.IsNullOrEmpty(path))
         {
-            if (light.Name.StartsWith(baseName, StringComparison.Ordinal))
-                taken++;
+            if (typed.GoboPath != null)
+                LightGoboController.ClearGoboNative(typed);
+            return Outcome.Ok();
         }
-        return $"{baseName} {taken + 1}";
+        if (catalogOnly)
+        {
+            var entry = Gobos.FirstOrDefault(g => string.Equals(g.Path, path, StringComparison.OrdinalIgnoreCase));
+            if (entry == null)
+                return new(false, $"The saved gobo '{path}' is not in the library.");
+            path = entry.Path;
+        }
+        return _goboControl.ApplyGoboPath(typed, path);
     }
-
-    #region Gobos
-
-    public bool ApplyGobo(ILight light, GoboEntry gobo)
-    {
-        if (light is not Light typed || !typed.IsValid)
-            return false;
-        return _goboControl.ApplyGobo(typed, gobo);
-    }
-
-    public void ClearGobo(ILight light)
-    {
-        if (light is not Light typed)
-            return;
-        _goboControl.ClearGoboNative(typed);
-    }
-
-    #endregion
 
     #region Overworld capture
-
-    /// <summary>A native the plugin borrowed has gone away: drop anything
-    /// bound to it without touching the freed memory.</summary>
-    private void OnNativeLightDied(nint handle, long generation)
-    {
-        if (_disposed)
-            return;
-
-        var changed = false;
-        foreach (var light in _lights.ToArray())
-        {
-            if (light.Ownership == LightOwnership.World &&
-                light.WorldAddress == handle && light.WorldGeneration == generation)
-            {
-                _lights.Remove(light);
-                // Release checks the original generation before restoring;
-                // our separately allocated replacement is still ours to free.
-                ReleaseInternal(light);
-                changed = true;
-                continue;
-            }
-
-            if (light.Ownership == LightOwnership.GPose &&
-                (nint)light.NativePtr == handle)
-            {
-                _lights.Remove(light);
-                light.Invalidate();
-                changed = true;
-            }
-        }
-
-        if (changed)
-            _events.Publish(new LightListChangedEvent());
-    }
 
     public IReadOnlyList<WorldLightCandidate> GetWorldLightCandidates()
     {
@@ -506,12 +405,12 @@ public sealed unsafe class LightingService : ILightingService
             return Array.Empty<WorldLightCandidate>();
         if (!_framework.IsInFrameworkUpdateThread)
             return Array.Empty<WorldLightCandidate>();
-        return _world.Candidates(IsCaptured);
+        return _world.Candidates(IsListed);
     }
 
     public WorldLightCandidate? GetWorldSource(ILight light) =>
         light is Light { Ownership: LightOwnership.World } native && native.IsValid
-            ? new WorldLightCandidate(native.WorldAddress, 0, Generation: native.WorldGeneration)
+            ? new WorldLightCandidate(native.WorldAddress, Generation: native.WorldGeneration)
             : null;
 
     public ILight? CaptureWorldLight(WorldLightCandidate candidate)
@@ -519,33 +418,22 @@ public sealed unsafe class LightingService : ILightingService
         if (!CanSpawn() || !_world.HasDestructorHook)
             return null;
 
-        bool known = _world.IsCurrentWorldLight(candidate.Handle, candidate.Generation);
-        if (!known)
+        if (IsListed(candidate.Handle))
         {
-            _log.Warning("LightingService: that world light no longer exists");
+            _log.Warning("LightingService: that light is already in the light list");
             return null;
         }
-        if (IsCaptured(candidate.Handle))
-        {
-            _log.Warning("LightingService: that world light is already captured");
-            return null;
-        }
-
-        var original = (GameLight*)candidate.Handle;
-        if (original == null || original->LightRenderObject == null)
-            return null;
 
         BorrowedLightState? state = null;
         Light? light = null;
         try
         {
-            // Ktisis AddFromOverworld: game-authored lights keep updating, so
-            // edit a separate allocation and suppress only the original's draw.
-            var name = UniqueName("World Light");
-            state = new BorrowedLightState(original);
-            light = SpawnNative(Light.ToKind(original->LightRenderObject->EmissionType),
-                new PoserTransform(original->Transform.Position, original->Transform.Rotation,
-                    original->Transform.Scale), LightOwnership.World, name);
+            // As in Ktisis, the game keeps updating its own light, so Poser
+            // makes a copy to edit and only hides the game's light.
+            var name = Poser.Domain.Scene.EntityNames.Next("World Light", _lights.Select(x => x.Name));
+            state = _world.Capture(candidate);
+            if (state == null) return null;
+            light = SpawnNative(state.Kind, state.Placement, LightOwnership.World, name);
             if (light == null)
             {
                 state.Dispose();
@@ -555,14 +443,19 @@ public sealed unsafe class LightingService : ILightingService
             light.WorldGeneration = candidate.Generation;
             light.WorldState = state;
             state.CopyTo(light.NativePtr);
-            _goboControl.AdoptGobo(light, original);
+            LightGoboController.AdoptGobo(light);
             light.NativePtr->UpdateRender();
             light.NativePtr->Update();
-            state.Suppress(original);
+            if (!_world.Suppress(light))
+            {
+                _lights.Remove(light);
+                ReleaseInternal(light);
+                return null;
+            }
 
             _log.Debug(
                 $"LightingService: captured world light {candidate.Handle:X} as '{light.Name}'");
-            _events.Publish(new LightListChangedEvent());
+            _events.Publish(new SceneBindingsChangedEvent());
             return light;
         }
         catch (Exception ex)
@@ -578,12 +471,17 @@ public sealed unsafe class LightingService : ILightingService
         }
     }
 
-    private bool IsCaptured(nint handle)
+    /// <summary>Whether a game light is already in Poser's light list: taken
+    /// over, made by Poser or a GPose camera light. The world-light list can
+    /// hold all three after a second scene walk, so these are left out when
+    /// lights are offered to take over.</summary>
+    private bool IsListed(nint handle)
     {
         foreach (var light in _lights)
         {
-            if (light.Ownership == LightOwnership.World &&
-                light.WorldAddress == handle && light.IsValid)
+            if (!light.IsValid)
+                continue;
+            if (light.Ownership == LightOwnership.World ? light.WorldAddress == handle : (nint)light.NativePtr == handle)
                 return true;
         }
         return false;
@@ -606,27 +504,16 @@ public sealed unsafe class LightingService : ILightingService
         for (var i = _lights.Count - 1; i >= 0; i--)
         {
             var light = _lights[i];
-            if (light.Ownership == LightOwnership.World)
+            if (light.Ownership == LightOwnership.World && !_world.Suppress(light))
             {
-                if (!_world.IsCurrentWorldLight(light.WorldAddress, light.WorldGeneration))
-                {
-                    _lights.RemoveAt(i);
-                    ReleaseInternal(light);
-                    detached = true;
-                    continue;
-                }
-                // Keep the source suppressed even while the editable copy is
-                // switched off. The game's own updates may show it again.
-                light.WorldState?.Suppress((GameLight*)light.WorldAddress);
+                _lights.RemoveAt(i);
+                ReleaseInternal(light);
+                detached = true;
+                continue;
             }
             if (!light.IsValid)
                 continue;
 
-
-            // A light switched away from spot or area cannot project, so the
-            // texture goes with the switch rather than lingering unused.
-            if (light.GoboPath != null && !LightGoboController.SupportsGobo(light.Kind))
-                _goboControl.ClearGoboNative(light);
 
             if (!light.IsOn)
                 continue;
@@ -637,7 +524,7 @@ public sealed unsafe class LightingService : ILightingService
         }
 
         if (detached)
-            _events.Publish(new LightListChangedEvent());
+            _events.Publish(new SceneBindingsChangedEvent());
     }
 
     private void OnGPoseStateChanged(GPoseStateChangedEvent evt)
@@ -666,6 +553,5 @@ public sealed unsafe class LightingService : ILightingService
         DestroyAllLightsCore();
         _cameraLights.Dispose();
         _world.Dispose();
-        GC.SuppressFinalize(this);
     }
 }

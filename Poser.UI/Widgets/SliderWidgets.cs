@@ -109,10 +109,7 @@ public static class SliderWidgets
         bool changed = false;
         if (hit.DoubleClicked)
         {
-            var edit = UiContext.Current.AxisEdit;
-            edit.Id = ImGui.GetID(id);
-            edit.Value = value;
-            edit.NeedsFocus = true;
+            BeginAxisEdit(id, value, format);
         }
         else if (hit.Active)
         {
@@ -260,18 +257,15 @@ public static class SliderWidgets
         if (hit.DragBegan)
             onBegin?.Invoke();
 
-        // Alt-click restores the given default in one undo step, without
-        // sliding there. The Alt-click takes over the click, so the drag does
-        // not first move the value to the mouse.
-        bool altResetHit = altReset is { } fallback && hit.Clicked
-            && ImGui.GetIO().KeyAlt && !disabled;
+        // Keep the reset until release even if Alt is released first.
+        bool resetting = ResetHeld(id, hit, altReset);
         bool changed = false;
-        if (altResetHit && value != altReset!.Value)
+        if (resetting && hit.Clicked && altReset is { } fallback && value != fallback)
         {
-            value = altReset.Value;
+            value = fallback;
             changed = true;
         }
-        if (hit.Active && !disabled && !altResetHit)
+        if (hit.Active && !disabled && !resetting)
         {
             float next = SliderValueAt(
                 ImGui.GetIO().MousePos.X, hit.ScreenMin, hit.ScreenMax,
@@ -285,7 +279,7 @@ public static class SliderWidgets
             marks, min, max, disabled, scale, logCurvature);
 
         if (changed) ChangeValue(id, () => onChange(value));
-        if (hit.DragEnded || altResetHit)
+        if (hit.DragEnded)
             Commit(id, onCommit);
         if (!string.IsNullOrEmpty(help) && hit.Hovered)
             HoverHelp.Explain(id, hit.ScreenMin, hit.ScreenMax, help!);

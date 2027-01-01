@@ -19,8 +19,8 @@ public sealed class ActorPoseCaptureRuntime(
     IPoseImportCommands imports,
     IFramework framework) : IPoseFileCapture
 {
-    public PoseEditResult ExportPose(ActorId actor, string path, Action<bool>? onFinished = null) =>
-        Begin(actor, slots => files.ExportPose(slots, path), onFinished);
+    public PoseEditResult ExportPose(ActorId actor, string path, Action<bool>? onFinished = null, bool createOnly = false) =>
+        Begin(actor, slots => files.ExportPose(slots, path, createOnly), onFinished);
 
     public PoseEditResult CapturePoseFile(
         ActorId actor, Action<PoseFile?> onCaptured, bool authoredOnly = false)

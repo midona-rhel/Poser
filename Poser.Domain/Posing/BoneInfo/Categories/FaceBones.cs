@@ -37,7 +37,7 @@ public static class FaceBones
         data["j_f_mabup_03in_l"] = new("Upper Inner Corner");
         data["j_f_mabdn_02out_l"] = new("Lower Outer Corner");
         data["j_f_mabdn_03in_l"] = new("Lower Inner Corner");
-        data["Pose_j_f_dmab_l"] = new("Eyelid Lower");
+        data["j_f_dmab_l"] = data["Pose_j_f_dmab_l"] = new("Eyelid Lower");
 
         // Right Eye
         data["j_f_eye_r"] = new("Eye");
@@ -55,7 +55,7 @@ public static class FaceBones
         data["j_f_mabup_03in_r"] = new("Upper Inner Corner");
         data["j_f_mabdn_02out_r"] = new("Lower Outer Corner");
         data["j_f_mabdn_03in_r"] = new("Lower Inner Corner");
-        data["Pose_j_f_dmab_r"] = new("Eyelid Lower");
+        data["j_f_dmab_r"] = data["Pose_j_f_dmab_r"] = new("Eyelid Lower");
 
         // Eyebrows
         data["j_f_mayu_l"] = new("Outer Left");

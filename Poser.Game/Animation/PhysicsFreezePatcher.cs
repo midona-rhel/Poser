@@ -2,23 +2,17 @@ using System;
 using Dalamud.Game;
 using Dalamud.Memory;
 using Dalamud.Plugin.Services;
-using Poser.Application.Animation;
 using Poser.Domain;
 using Poser.Game.Natives;
 
 namespace Poser.Game.Animation;
 
-/// <summary>
-/// Scan and raw-memory seam for <see cref="PhysicsFreezePatcher"/>. Narrow on
-/// purpose: exactly the operations the patch needs, so tests can drive every
-/// construction and patch stage without native memory.
-/// </summary>
 internal interface IPhysicsPatchNative
 {
     bool TryScanFreezeSite(ISigScanner scanner, out nint address);
     byte[] ReadRaw(nint address, int length);
     void WriteRaw(nint address, byte[] data);
-    MemoryProtection ChangePermission(nint address, int length, MemoryProtection newProtection);
+    void ChangePermission(nint address, int length, MemoryProtection protection, out MemoryProtection? previous);
 }
 
 internal sealed class DalamudPhysicsPatchNative : IPhysicsPatchNative
@@ -41,50 +35,38 @@ internal sealed class DalamudPhysicsPatchNative : IPhysicsPatchNative
 
     public void WriteRaw(nint address, byte[] data) => MemoryHelper.WriteRaw(address, data);
 
-    public MemoryProtection ChangePermission(nint address, int length, MemoryProtection newProtection) =>
-        MemoryHelper.ChangePermission(address, length, newProtection);
+    public void ChangePermission(nint address, int length, MemoryProtection protection, out MemoryProtection? previous) =>
+        previous = MemoryHelper.ChangePermission(address, length, protection);
 }
 
 /// <summary>
-/// Freezes physics for the whole process by replacing two native store instructions
-/// with NOPs. Uses the same patch site as Anamnesis and Brio.
-/// Checks both instruction spans before changing them and attempts to undo the first
-/// write if the second fails. A write, rollback, or page-protection change can fail;
-/// IsFrozen records the last completed transition, not an independent memory check.
+/// The two stores must change together. Keep the last complete state until
+/// both writes and both page protection changes succeed.
 /// </summary>
 internal sealed class PhysicsFreezePatcher : IDisposable
 {
-    // Region 1, the physics write in PartialSkeleton.SetBoneModelSpace
-    // (function+0x34F; Anamnesis' SkeletonFreezePhysics site, used by Brio):
-    // movups [rax+0x10], xmm1.
     internal const int FreezeSiteOffset = NativeFields.PartialSkeleton_SetBoneModelSpace_FreezeSite;
 
-    // Region 2 sits 0x9 bytes before region 1: a 3-byte movups store in the
-    // same physics write sequence (Brio/SimpleTweaks provenance). Its ModRM
-    // byte is captured at startup rather than pinned.
     internal const int Region2Offset = NativeFields.PartialSkeleton_SetBoneModelSpace_FreezeRegion2;
 
     // From region 2 (function+0x346): movups [rax],xmm0; movups xmm1,[r12+..];
     // region 1; and the rest of the write sequence.
     internal const string FreezeSiteBytes = "0F 11 ?? 41 0F 10 4C 24 ?? 0F 11 48 10 41 0F 10 44 24 ?? 0F 11 40 20 48 8B 46 28";
 
-    private static readonly byte[] ExpectedRegion1 = [0x0F, 0x11, 0x48, 0x10];
-    private static readonly byte[] NopRegion1 = [0x90, 0x90, 0x90, 0x90];
-    private static readonly byte[] NopRegion2 = [0x90, 0x90, 0x90];
+    private sealed class Region(nint address, byte[] original)
+    {
+        public readonly nint Address = address;
+        public readonly byte[] Original = original;
+        public readonly byte[] Frozen = original.Length == 4 ? [0x90, 0x90, 0x90, 0x90] : [0x90, 0x90, 0x90];
+        public MemoryProtection? Protection;
+        public bool Attempted;
+        public byte[] Bytes(bool frozen) => frozen ? Frozen : Original;
+    }
 
     private readonly IPluginLog _log;
     private readonly IPhysicsPatchNative _native;
-
-    private readonly nint _address;
-    private byte[] _original1 = [];
-    private byte[] _original2 = [];
-    private bool _disposed;
-
-    public bool IsAvailable { get; }
-
-    /// <summary>Stable detail for an unavailable patch site; null when available.</summary>
-    public string? UnavailableDetail { get; }
-
+    private readonly Region[] _regions = [];
+    private readonly string? _unavailable;
     public bool IsFrozen { get; private set; }
 
     public PhysicsFreezePatcher(ISigScanner scanner, IPluginLog log)
@@ -99,128 +81,109 @@ internal sealed class PhysicsFreezePatcher : IDisposable
 
         try
         {
-            if (!native.TryScanFreezeSite(scanner, out _address) || _address == 0)
-            {
-                UnavailableDetail = "Physics freeze signature unavailable on this game version.";
-            }
+            if (!native.TryScanFreezeSite(scanner, out var address) || address == 0)
+                _unavailable = "Physics freeze is unavailable on this game version.";
             else
             {
-                var original1 = native.ReadRaw(_address, ExpectedRegion1.Length);
-                var original2 = native.ReadRaw(_address - Region2Offset, NopRegion2.Length);
-                if (!original1.AsSpan().SequenceEqual(ExpectedRegion1))
+                var first = native.ReadRaw(address, 4);
+                var second = native.ReadRaw(address - Region2Offset, 3);
+                if (first is [0x0F, 0x11, 0x48, 0x10] && second is [0x0F, 0x11, _])
                 {
-                    UnavailableDetail =
-                        "Physics freeze site holds unexpected instruction bytes.";
+                    _regions = [new(address, first), new(address - Region2Offset, second)];
+                    return;
                 }
-                else if (original2 is not [0x0F, 0x11, _])
-                {
-                    UnavailableDetail =
-                        "Physics freeze companion span holds unexpected instruction bytes.";
-                }
-                else
-                {
-                    _original1 = original1;
-                    _original2 = original2;
-                    IsAvailable = true;
-                }
+                _unavailable = "Physics freeze found unexpected instructions.";
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            UnavailableDetail = "Physics freeze site could not be read.";
-            _log.Warning($"PhysicsFreezePatcher: {UnavailableDetail} {ex.Message}");
-            return;
+            _unavailable = "Physics freeze could not read the instructions.";
         }
-
-        if (!IsAvailable)
-            _log.Warning($"PhysicsFreezePatcher: {UnavailableDetail}");
+        _log.Warning($"PhysicsFreezePatcher: {_unavailable}");
     }
 
     public Outcome SetFrozen(bool frozen)
     {
-        if (_disposed)
-            return Outcome.Fail("Physics freeze patcher is disposed.");
-        if (!IsAvailable)
-            return Outcome.Fail(
-                $"Physics freeze is unavailable: {UnavailableDetail}");
+        if (_unavailable != null)
+            return frozen ? Outcome.Fail(_unavailable) : Outcome.Ok();
+        if (Recover() is { } pending)
+            return Outcome.Fail(pending);
         if (frozen == IsFrozen)
             return Outcome.Ok();
 
         try
         {
-            return frozen ? Freeze() : Unfreeze();
+            foreach (var region in _regions)
+                if (!Read(region).AsSpan().SequenceEqual(region.Bytes(IsFrozen)))
+                    return Outcome.Fail("Another change to the physics instructions prevents this action.");
+
+            foreach (var region in _regions)
+                Write(region, frozen);
+            foreach (var region in _regions)
+                region.Attempted = false;
+            IsFrozen = frozen;
+            return Outcome.Ok();
         }
         catch (Exception ex)
         {
-            return Outcome.Fail($"Physics freeze failed: {ex.Message}");
+            var recovery = Recover();
+            return Outcome.Fail($"Physics change failed ({ex.GetType().Name}). {recovery ?? "The previous state was restored."}");
         }
     }
 
-    private Outcome Freeze()
-    {
-        // Refuse to patch over anything but the exact startup instructions:
-        // if another tool wrote here since, NOPing would corrupt ITS state and
-        // a later restore would resurrect stale bytes.
-        if (!SiteMatches(_original1, _original2))
-            return Outcome.Fail(
-                "Physics freeze site changed since startup; refusing to patch.");
+    private byte[] Read(Region region) => _native.ReadRaw(region.Address, region.Original.Length);
 
-        // Both regions sit 9 bytes apart in the same function, so once the
-        // first write works the second does too.
-        Replace(_address, NopRegion1);
-        Replace(_address - Region2Offset, NopRegion2);
-        IsFrozen = true;
-        return Outcome.Ok();
+    private void Write(Region region, bool frozen)
+    {
+        _native.ChangePermission(region.Address, region.Original.Length, MemoryProtection.ExecuteReadWrite, out region.Protection);
+        region.Attempted = true;
+        try { _native.WriteRaw(region.Address, region.Bytes(frozen)); }
+        finally { RestoreProtection(region); }
     }
 
-    private Outcome Unfreeze()
+    private void RestoreProtection(Region region)
     {
-        // Restore only over our own NOPs. Foreign bytes here mean something
-        // else wrote over the live patch; restoring originals blind would
-        // destroy that write and desynchronize both tools.
-        if (!SiteMatches(NopRegion1, NopRegion2))
-            return Outcome.Fail(
-                "Physics freeze site was overwritten while frozen; refusing to restore.");
-
-        Replace(_address, _original1);
-        Replace(_address - Region2Offset, _original2);
-        IsFrozen = false;
-        return Outcome.Ok();
+        if (region.Protection is not { } previous)
+            return;
+        _native.ChangePermission(region.Address, region.Original.Length, previous, out _);
+        region.Protection = null;
     }
 
-    private bool SiteMatches(byte[] expected1, byte[] expected2) =>
-        _native.ReadRaw(_address, expected1.Length).AsSpan().SequenceEqual(expected1) &&
-        _native.ReadRaw(_address - Region2Offset, expected2.Length).AsSpan().SequenceEqual(expected2);
-
-    private void Replace(nint address, byte[] data)
+    // WriteRaw can throw after changing the bytes. Recover only attempted
+    // writes and leave an unfamiliar instruction untouched for a later retry.
+    private string? Recover()
     {
-        var protection = _native.ChangePermission(
-            address, data.Length, MemoryProtection.ExecuteReadWrite);
-        try
+        string? failure = null;
+        for (int i = _regions.Length - 1; i >= 0; --i)
         {
-            _native.WriteRaw(address, data);
+            var region = _regions[i];
+            try
+            {
+                RestoreProtection(region);
+                if (!region.Attempted)
+                    continue;
+                var current = Read(region);
+                if (current.AsSpan().SequenceEqual(region.Bytes(!IsFrozen)))
+                    Write(region, IsFrozen);
+                else if (!current.AsSpan().SequenceEqual(region.Bytes(IsFrozen)))
+                {
+                    failure = "Another tool changed the physics instructions during recovery.";
+                    continue;
+                }
+                region.Attempted = false;
+            }
+            catch (Exception ex)
+            {
+                failure = $"Physics recovery is incomplete ({ex.GetType().Name}).";
+            }
         }
-        finally
-        {
-            // Attempt to restore page protection even if the write throws.
-            _native.ChangePermission(address, data.Length, protection);
-        }
+        return failure;
     }
 
     public void Dispose()
     {
-        if (_disposed)
-            return;
-        if (IsFrozen)
-        {
-            // The global code patch is this class's own and must come back
-            // here; a failed unpatch is reported, never swallowed — the game
-            // is left running patched code with no owner.
-            var result = SetFrozen(false);
-            if (!result.Success)
-                _log.Error(
-                    $"PhysicsFreezePatcher: failed to restore the physics patch on dispose: {result.Detail}");
-        }
-        _disposed = true;
+        var result = SetFrozen(false);
+        if (!result.Success)
+            _log.Error($"PhysicsFreezePatcher: {result.Detail}");
     }
 }

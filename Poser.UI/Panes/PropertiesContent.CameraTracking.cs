@@ -25,7 +25,7 @@ public sealed partial class PropertiesContent
 {
     /// <summary>Draws tracking controls and a bone picker for the camera's tracked actor.</summary>
     private void DrawCameraTrackingActors(
-        FormScope form, CameraId cameraId)
+        FormScope form, CameraId cameraId, bool freeCamera)
     {
         if (_cameraTargets.Read(cameraId) is not { } camera)
         {
@@ -35,12 +35,13 @@ public sealed partial class PropertiesContent
 
         var actor = camera.TrackingActor is { } owner ? _scene.Snapshot.FindActor(owner) : null;
         bool locked = camera.IsLocked;
-        form.Switch(
-            "Tracking",
-            camera.IsTracking,
-            value => _cameraTargets.SetTracking(cameraId, value),
-            help: "Keep the tracked bones in view every frame",
-            disabled: locked);
+        if (freeCamera)
+            form.Switch(
+                "Tracking",
+                camera.IsTracking,
+                value => _cameraTargets.SetTracking(cameraId, value),
+                help: "Keep the tracked bones in view every frame",
+                disabled: locked);
         form.Dropdown(
             "Mode",
             CameraTrackingModeOptions,
@@ -48,37 +49,22 @@ public sealed partial class PropertiesContent
             selected => _cameraTargets.SetTrackingMode(cameraId, (CameraTrackingMode)selected),
             disabled: locked,
             help: "Follow moves the camera with the bones, Pan swings the "
-                + "view onto them, Follow and pan blends both");
-
-        form.Actions(
-            string.Empty,
-            actions =>
+                + "view onto them, Follow and pan blends both",
+            actions: actions =>
             {
                 actions.Button(
                     "Select bones",
-                    () =>
-                    {
-                        if (actor != null)
-                            OpenCameraBonePicker(cameraId, actor.Id);
-                    },
-                    style: ControlStyle.Workspace with { Width = UiWidth.Fill },
+                    () => OpenCameraBonePicker(cameraId, camera, actor!),
                     disabled: locked || actor == null,
                     help: actor == null
                         ? "Choose an actor first"
                         : $"Choose exact bones on {ActorNames.Display(_configuration, actor)}",
                     id: "camera-track-select-bones");
-                // Pick bones in the game view: a click picks one bone, and
-                // Ctrl-click adds more bones on the actor the camera follows.
-                actions.IconButton(
-                    TablerIcon.Crosshair,
-                    () => _bonePick.Begin(
-                        multi: true,
-                        bone =>
-                        {
-                            if (_selection.Primary?.Camera == cameraId)
-                                _cameraPane.ToggleTrackedBone(cameraId, bone);
-                        },
-                        onlyActor: actor?.Id),
+                _bonePick.Button(actions, this, SelectionId.ForCamera(cameraId), multi: true, bone =>
+                {
+                    if (_selection.Primary?.Camera == cameraId)
+                        _cameraPane.ToggleTrackedBone(cameraId, bone);
+                }, onlyActor: actor?.Id,
                     disabled: locked,
                     help: actor == null
                         ? "Pick bones in the view"
@@ -113,13 +99,12 @@ public sealed partial class PropertiesContent
         _cameraTrackingBonePicker.Draw();
     }
 
+    /// <summary>Opens the bone list for the actor the camera follows. The
+    /// button is greyed out while the camera is locked or follows no one.</summary>
     private void OpenCameraBonePicker(
-        CameraId cameraId, ActorId actorId)
+        CameraId cameraId, CameraTargetReading camera, ActorDescriptor actor)
     {
-        if (_cameraTargets.Read(cameraId) is not { IsLocked: false } camera ||
-            camera.TrackingActor != actorId ||
-            _scene.Snapshot.FindActor(actorId) is not { } actor)
-            return;
+        var actorId = actor.Id;
         _cameraBonePickerCamera = cameraId;
         _cameraBonePickerActor = actorId;
         _cameraBoneChoices = BuildBoneChoices(actor);
@@ -135,26 +120,10 @@ public sealed partial class PropertiesContent
             choice => choice.Label,
             choice => choice.Key,
             TrackedBoneKeys(camera, actorId),
-            (choice, _) => ToggleCameraTrackedBone(
-                cameraId, actorId, choice),
+            (choice, _) => _cameraPane.ToggleTrackedBone(cameraId, choice.BoneId),
             options: in options);
     }
 
-    private void ToggleCameraTrackedBone(
-        CameraId cameraId,
-        ActorId actorId,
-        global::Poser.UI.BoneChoice choice)
-    {
-        var boneId = choice.BoneId;
-        if (boneId.Skeleton.Actor != actorId ||
-            _selection.Primary is not
-                { Kind: SceneEntityKind.Camera, Camera: { } selectedCamera }
-            || selectedCamera != cameraId ||
-            _cameraTargets.Read(cameraId) is not { IsLocked: false } current ||
-            current.TrackingActor != actorId)
-            return;
-        _cameraPane.ToggleTrackedBone(cameraId, boneId);
-    }
 
 
     private HashSet<string> TrackedBoneKeys(

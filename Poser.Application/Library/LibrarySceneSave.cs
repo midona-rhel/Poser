@@ -7,22 +7,12 @@ using Poser.Application.Settings;
 
 namespace Poser.Application.Library;
 
-public interface ILibrarySceneSave
-{
-    Outcome SaveEntry(SelectionId target, string name);
-    /// <summary>The same entry save written to a chosen path — a pane's
-    /// "Save to file…". The entity keeps its own name.</summary>
-    Outcome SaveEntryTo(SelectionId target, string path);
-    Outcome SaveGroup(IReadOnlyList<SelectionId> members, string name);
-    Outcome SaveScene(string name, SceneSaveOptions options);
-}
-
 /// <summary>
 /// Chooses what an entry save contains and where to save it.
 /// SceneWorkflow performs the capture and write.
 /// </summary>
 public sealed class LibrarySceneSave(ISceneWorkflow workflow, SceneSession scene,
-    ConfigurationService config, IPoseLibraryService library, Presentation.IUserNotices notices) : ILibrarySceneSave
+    ConfigurationService config, IPoseLibraryService library, Presentation.IUserNotices notices)
 {
     public Outcome SaveEntry(SelectionId target, string name) =>
         Entry(target, out var options, out var extension) is { } refused
@@ -30,10 +20,10 @@ public sealed class LibrarySceneSave(ISceneWorkflow workflow, SceneSession scene
             : Save(config.Config.Library.ResolveObjectsRoot(), name, extension,
                 options with { EntryName = name });
 
-    public Outcome SaveEntryTo(SelectionId target, string path) =>
+    public Outcome SaveEntryTo(SelectionId target, string path, bool createOnly) =>
         Entry(target, out var options, out _) is { } refused
             ? refused
-            : workflow.BeginSave(path, null, options);
+            : workflow.BeginSave(path, null, options with { CreateOnly = createOnly });
 
     /// <summary>One entity's entry: its category, its key, its extension.
     /// Returns the refusal, or null with the options filled.</summary>
@@ -60,7 +50,7 @@ public sealed class LibrarySceneSave(ISceneWorkflow workflow, SceneSession scene
         };
         if (entry is not { } chosen) return Outcome.Fail("This selection cannot be saved as an entity.");
         if (target.Actor is { } id && scene.Snapshot.FindActor(id) is not { IsOwned: true })
-            return Outcome.Fail("Only an actor you spawned or your own character can be saved to the library.");
+            return Outcome.Fail("Save your own character or an actor you spawned or adopted.");
         options = SceneSaveOptions.Only(chosen.Category, new[] { chosen.Key })
             with { IncludeModdedAppearance = chosen.Category == SceneCategories.Actors };
         extension = chosen.Extension;
@@ -88,6 +78,13 @@ public sealed class LibrarySceneSave(ISceneWorkflow workflow, SceneSession scene
     public Outcome SaveScene(string name, SceneSaveOptions options) =>
         Save(config.Config.Library.ResolveSceneRoot(), name, SceneFile.Extension, options);
 
+    public Outcome SaveSceneTo(string path, string description, SceneSaveOptions options, bool createOnly) =>
+        workflow.BeginSave(path, string.IsNullOrWhiteSpace(description) ? null : description, options with { CreateOnly = createOnly });
+
+    public Outcome SaveEnvironment(string name) =>
+        Save(config.Config.Library.ResolveObjectsRoot(), name, SceneFile.EnvironmentEntryExtension,
+            SceneSaveOptions.Only(SceneCategories.Environment));
+
     private Outcome Save(string root, string name, string extension, SceneSaveOptions options)
     {
         if (!LibraryConfiguration.TryEnsureDirectory(root, out var detail))
@@ -96,6 +93,6 @@ public sealed class LibrarySceneSave(ISceneWorkflow workflow, SceneSession scene
             return Outcome.Fail(detail);
         }
         var path = LibraryConfiguration.NewEntryPath(root, name, extension);
-        return workflow.BeginSave(path, null, options);
+        return workflow.BeginSave(path, null, options with { CreateOnly = true });
     }
 }

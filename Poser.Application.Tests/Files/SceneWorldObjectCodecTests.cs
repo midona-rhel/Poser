@@ -38,8 +38,8 @@ public sealed class SceneWorldObjectCodecTests
                 Tint = new Vector3(.2f, .3f, .4f), Opacity = .4f,
             },
         ];
-        Assert.True(SceneFileStore.Default.Write(scene, file.Path).Succeeded);
-        var read = SceneFileStore.Default.Read(file.Path);
+        Assert.True(SceneFileStore.Write(scene, file.Path).Succeeded);
+        var read = SceneFileStore.Read(file.Path);
 
         Assert.True(read.Succeeded, read.Failure?.Detail);
         Assert.Equal(2, read.Scene!.WorldObjects!.Count);

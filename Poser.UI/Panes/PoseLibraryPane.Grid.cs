@@ -1,20 +1,9 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Numerics;
-using System.Threading;
 using System.Threading.Tasks;
-using Dalamud.Bindings.ImGui;
-using Dalamud.Interface.Utility;
-using Poser.Application.Integration;
-using Poser.Domain.Operations;
-using Poser.Application.Posing;
-using Poser.Application.Selection;
-using Poser.Domain.Identity;
-using Poser.Domain.Integration;
 using Poser.UI.Views;
+using Poser.UI.Widgets;
 using Poser.Domain.Library;
 using Poser.Documents.Files;
 using Poser.Documents.Library;
@@ -39,6 +28,7 @@ public sealed partial class PoseLibraryPane
     {
         _vm.Selected = -1;
         _vm.SelectedSet.Clear();
+        _details.Invalidate();
     }
 
     /// <summary>Ctrl-click adds or removes one tile. Shift-click selects every
@@ -48,14 +38,11 @@ public sealed partial class PoseLibraryPane
     {
         if (index < 0 || index >= _vm.Tiles.Count)
             return;
-        if (shift && _vm.Selected >= 0 && _vm.Selected < _vm.Tiles.Count)
+        if (shift && _vm.Selected >= 0)
         {
-            int from = Math.Min(_vm.Selected, index);
-            int to = Math.Max(_vm.Selected, index);
-            if (!ctrl)
-                _vm.SelectedSet.Clear();
-            for (int i = from; i <= to; i++)
-                _vm.SelectedSet.Add(i);
+            if (!ctrl) _vm.SelectedSet.Clear();
+            _vm.SelectedSet.UnionWith(Application.Library.LibrarySelection.Range(
+                DisplayOrder(), _vm.Selected, index));
             EnrichTile(index);
             return;
         }
@@ -68,7 +55,10 @@ public sealed partial class PoseLibraryPane
                 EnrichTile(index);
             }
             else if (_vm.Selected == index)
+            {
                 _vm.Selected = _vm.SelectedSet.Count > 0 ? _vm.SelectedSet.Max() : -1;
+                if (_vm.Selected >= 0) EnrichTile(_vm.Selected);
+            }
             return;
         }
         Select(index);
@@ -86,94 +76,122 @@ public sealed partial class PoseLibraryPane
         EnrichTile(_vm.Selected);
     }
 
-    /// <summary>The tiles an action applies to: all selected tiles when the
-    /// clicked tile is one of them, otherwise only the clicked tile.</summary>
-    private List<int> VerbTargets(int index)
+    private IEnumerable<int> DisplayOrder()
     {
-        if (_vm.SelectedSet.Contains(index) && _vm.SelectedSet.Count > 1)
-            return _vm.SelectedSet.OrderBy(i => i).ToList();
-        return [index];
+        if (!_vm.Grouped) return _vm.Visible;
+        return ExpandedTiles();
     }
 
-    /// <summary>Details read from files whose tiles were selected. The files
-    /// are read in the background, and the next draw copies the details onto the tiles.</summary>
-    private readonly System.Collections.Concurrent.ConcurrentQueue<TileFacts> _enrichments = new();
+    private IEnumerable<int> ExpandedTiles()
+    {
+        foreach (var group in _vm.Groups)
+            if (!group.Collapsed)
+                for (int i = group.Start; i < group.Start + group.Count; i++)
+                    yield return _vm.Visible[i];
+    }
 
-    private readonly record struct TileFacts(
-        string Id, string? Author, IReadOnlyList<string> Tags, string? Sub,
-        PoseLibraryMetadataStatus Status, string Detail, SceneMetadataReadOutcome? Scene = null);
+    private void KeepVisibleSelection()
+    {
+        if (_vm.SelectedSet.Count == 0) return;
+        _vm.SelectedSet.IntersectWith(DisplayOrder());
+        if (!_vm.SelectedSet.Contains(_vm.Selected)) ClearTileSelection();
+    }
+
+    private List<int> VerbTargets(int index) =>
+        Application.Library.LibrarySelection.Targets(DisplayOrder(), _vm.SelectedSet, index);
+
+    private bool TargetsStillVisible(IEnumerable<string> paths)
+    {
+        var visible = DisplayOrder().Select(i => _vm.Tiles[i].Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (paths.All(visible.Contains)) return true;
+        _notices.Report(Domain.Outcome.Fail("The list changed. Select the files again."), "Library");
+        return false;
+    }
+
+    private void ResetFileViews()
+    {
+        _deleteOpen = false;
+        _movePath = null;
+        _previewBinder.InvalidateFile();
+        _details.Invalidate();
+        FloatingMenu.Dismiss(TileMenuId);
+        FloatingMenu.Dismiss("##library-apply-target");
+    }
+
+    private readonly System.Collections.Concurrent.ConcurrentQueue<(int Index, PoseLibraryTileRow Tile,
+        LibraryDetails? Details, long Length)> _enrichments = new();
+
+    private int _pendingDetails;
 
     private void EnrichTile(int index)
     {
         var tile = _vm.Tiles[index];
-        if (tile.Enriched)
+        if (tile.Enriched || tile.Kind is PoseLibraryEntryKind.Mcdf or PoseLibraryEntryKind.Chara
+            || (_type == LibraryType.Poses && !tile.HasThumbnail))
             return;
         tile.Enriched = true;
-        string path = tile.Id;
-        var kind = LibraryScanner.KindOf(path);
+        if (tile.Scanned?.Details is { } pose && tile.Kind == PoseLibraryEntryKind.Pose)
+        {
+            if (!string.IsNullOrEmpty(pose.PosePlace)) tile.Sub = tile.Modified + PlaceSeparator + pose.PosePlace;
+            return;
+        }
+        tile.DetailsPending = true;
+        _pendingDetails++;
         _ = Task.Run(() =>
         {
+            LibraryDetails? details = null;
+            long length = 0;
             try
             {
-                if (kind == PoseLibraryEntryKind.Pose)
+                var version = FileLocation.Version(tile.Id);
+                if (tile.Scanned is { Details: { } cached } entry && version != null && version == entry.FileVersion)
+                    details = cached;
+                else
                 {
-                    var metadata = AtomicPoseFileStore.Default.ReadMetadata(path);
-                    var (status, detail) = PoseLibraryFileActions.Classify(metadata);
-                    _enrichments.Enqueue(new TileFacts(
-                        path,
-                        metadata.Succeeded ? metadata.Author : null,
-                        metadata.Succeeded ? metadata.Tags : [],
-                        null, status, detail));
+                    var read = LibraryScanner.ReadDetails(tile.Id, tile.Kind);
+                    if (version == FileLocation.Version(tile.Id)) details = read;
                 }
-                else if (kind is not (PoseLibraryEntryKind.Mcdf or PoseLibraryEntryKind.Chara))
-                {
-                    var metadata = SceneFileStore.Default.ReadMetadata(path);
-                    var (status, detail) = PoseLibraryFileActions.Classify(metadata);
-                    _enrichments.Enqueue(new TileFacts(
-                        path,
-                        metadata.Succeeded ? metadata.Author : null,
-                        [],
-                        metadata.Succeeded && kind == PoseLibraryEntryKind.Scene
-                            ? LibraryScanner.DescribeScene(metadata)
-                            : null,
-                        status, detail, metadata.Succeeded ? metadata : null));
-                }
+                length = version?.Length ?? 0;
             }
             catch (Exception)
             {
-                // A file that cannot be read shows what the listing knew.
+                details = new LibraryDetails(null, [], PoseLibraryMetadataStatus.Corrupt,
+                    "File details could not be read.");
             }
+            _enrichments.Enqueue((index, tile, details, length));
         });
     }
 
     private void PumpEnrichments()
     {
-        while (_enrichments.TryDequeue(out var facts))
+        while (_enrichments.TryDequeue(out var result))
         {
-            for (int i = 0; i < _vm.Tiles.Count; i++)
+            _pendingDetails--;
+            var (index, tile, details, length) = result;
+            // A changed listing replaces its rows. Ignore details meant for another row.
+            if (index >= _vm.Tiles.Count || !ReferenceEquals(tile, _vm.Tiles[index]))
             {
-                var tile = _vm.Tiles[i];
-                if (!string.Equals(tile.Id, facts.Id, StringComparison.Ordinal))
-                    continue;
-                tile.Author = facts.Author;
-                _sceneTerritories[tile.Id] = facts.Scene?.TerritoryId ?? 0;
-                tile.SceneMetadata = facts.Scene;
-                tile.Tags = facts.Tags;
-                if (facts.Sub is { Length: > 0 } sub)
-                    tile.Sub = sub;
-                if (facts.Status != PoseLibraryMetadataStatus.Valid)
-                {
-                    tile.Flagged = true;
-                    tile.StatusText = StatusText(facts.Status, facts.Detail);
-                }
-                if (i < _tileStatus.Count)
-                    _tileStatus[i] = facts.Status;
-                if (i < _tileAuthors.Count)
-                    _tileAuthors[i] = facts.Author?.ToLowerInvariant() ?? string.Empty;
-                if (i < _tileTags.Count)
-                    _tileTags[i] = facts.Tags.Select(tag => tag.ToLowerInvariant()).ToArray();
-                break;
+                tile.DetailsPending = false;
+                tile.Enriched = false;
+                continue;
             }
+            if (details == null)
+            {
+                Refresh();
+                continue;
+            }
+            tile.DetailsPending = false;
+            tile.Author = details.Author;
+            tile.SceneMetadata = details.Scene;
+            tile.FileLength = length;
+            tile.Tags = details.Tags;
+            tile.Status = details.Status;
+            tile.StatusText = StatusText(details.Status, details.Detail);
+            if (details.Scene != null && tile.Kind == PoseLibraryEntryKind.Scene)
+                tile.Sub = LibraryScanner.DescribeScene(details.Scene);
+            else if (!string.IsNullOrEmpty(details.PosePlace))
+                tile.Sub = tile.Modified + PlaceSeparator + details.PosePlace;
+            if (_queryLower.Length != 0 || _tagLower != null) _refilter = true;
         }
     }
 }

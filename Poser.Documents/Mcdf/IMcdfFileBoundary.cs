@@ -26,14 +26,6 @@ public interface IMcdfFileBoundary
         IReadOnlyDictionary<string, IReadOnlyList<string>> resources,
         CancellationToken cancellation);
 
-    /// <summary>
-    /// Reads only the start of the file, which says what the MCDF holds, and
-    /// stops before the packed mod files. It creates no folder and writes
-    /// nothing, so it is safe to call for a file that is only highlighted in
-    /// a list. <see cref="ReadPackage"/> is not.
-    /// </summary>
-    IntegrationValue<McdfSummary> ReadSummary(string path);
-
     /// <summary>The look a package holds, read without unpacking its mod files.</summary>
     IntegrationValue<McdfLook> ReadLook(string path) => McdfReader.ReadLook(path);
 
@@ -47,7 +39,7 @@ public interface IMcdfFileBoundary
         McdfLimits limits,
         McdfOperationDirectory operationDirectory,
         Action<McdfProgressStep> progress,
-        CancellationToken cancellation);
+        CancellationToken cancellation, Action<string>? captureDigest = null);
 
     /// <summary>Copies an MCDF that was already unpacked and checked into a new folder.
     /// Undo and redo use this to apply the same MCDF again without reading the file.</summary>
@@ -62,7 +54,7 @@ public interface IMcdfFileBoundary
     /// </summary>
     Task<IntegrationValue<McdfWriteStats>> WritePackage(
         string destination,
-        McdfExportContent content,
+        McdfExportContent content, McdfLimits limits, bool createOnly,
         Action<McdfProgressStep> progress,
         CancellationToken cancellation);
 

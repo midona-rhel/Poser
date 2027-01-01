@@ -32,6 +32,8 @@ internal sealed class SpawnFramePoller
 
     public bool IsStopped { get; private set; }
 
+    public bool CanPoll => !IsStopped && _framework is not null && _native.IsLifetimeAuthoritative;
+
     public void Stop() => IsStopped = true;
 
     /// <summary>
@@ -55,14 +57,8 @@ internal sealed class SpawnFramePoller
         string what,
         int skipFrames = 0)
     {
-        if (_framework is null)
+        if (!CanPoll)
             return;
-        if (!_native.IsLifetimeAuthoritative)
-        {
-            _log?.Warning(
-                $"ActorSpawnService: delayed {what} skipped - no authoritative lifetime");
-            return;
-        }
 
         var token = ownership?.Token;
         long? deadline = timeoutMs is { } bound ? _clock() + bound : null;
@@ -73,7 +69,7 @@ internal sealed class SpawnFramePoller
             {
                 if (!IsCallbackCurrent(token, lifetime))
                 {
-                    _framework.Update -= Tick;
+                    fw.Update -= Tick;
                     return;
                 }
                 if (remainingSkips > 0)
@@ -87,25 +83,25 @@ internal sealed class SpawnFramePoller
                 {
                     if (!IsCallbackCurrent(token, lifetime))
                     {
-                        _framework.Update -= Tick;
+                        fw.Update -= Tick;
                         return;
                     }
                     onSatisfied();
-                    _framework.Update -= Tick;
+                    fw.Update -= Tick;
                 }
                 else if (_clock() > deadline)
                 {
                     _log?.Warning($"ActorSpawnService: timed out waiting for {what}");
-                    _framework.Update -= Tick;
+                    fw.Update -= Tick;
                 }
             }
             catch (Exception ex)
             {
                 _log?.Error($"ActorSpawnService: poll for {what} failed: {ex.Message}");
-                _framework.Update -= Tick;
+                fw.Update -= Tick;
             }
         }
-        _framework.Update += Tick;
+        _framework!.Update += Tick;
     }
 
     public bool IsCallbackCurrent(

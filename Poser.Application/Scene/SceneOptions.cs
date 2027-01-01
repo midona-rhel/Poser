@@ -28,6 +28,9 @@ public enum SceneCategories
 /// </summary>
 public sealed record SceneSaveOptions
 {
+    /// <summary>Refuse a file that appears at the destination during capture.</summary>
+    public bool CreateOnly { get; init; }
+
     public bool IncludeActors { get; init; } = true;
     public bool IncludeProps { get; init; } = true;
     public bool IncludeLights { get; init; } = true;
@@ -50,11 +53,10 @@ public sealed record SceneSaveOptions
     /// single-entity entries have no structure to say.</summary>
     public bool IncludeStructure { get; init; } = true;
 
-    /// <summary>Restricts the save to the entities whose keys (logical
-    /// ids; actor capture keys are admitted by translation) are in the
-    /// set — every library entry save. Groups survive only when every
-    /// member is kept; references to anything pruned are detached by
-    /// <see cref="SceneSaveNarrowing"/>.</summary>
+    /// <summary>Saves only the entities whose logical ids are in this set, as
+    /// every save of a library entry does. A group is kept only when all its
+    /// members are. <see cref="SceneSaveNarrowing"/> removes references to
+    /// anything left out.</summary>
     public IReadOnlyCollection<Guid>? OnlyEntityKeys { get; init; }
 
     /// <summary>Name for the saved group or single entity. Group members keep
@@ -97,6 +99,9 @@ public sealed record SceneLoadOptions
     /// <summary>Restore matching characters when loading a scene; Library entries spawn copies.</summary>
     public bool ReuseExistingActors { get; init; } = true;
 
+    /// <summary>Library entries spawn copies even if an older file names an existing map object.</summary>
+    public bool SpawnWorldObjectCopies { get; init; }
+
     public bool IncludeActors { get; init; } = true;
     public bool IncludeProps { get; init; } = true;
     public bool IncludeLights { get; init; } = true;
@@ -121,9 +126,9 @@ public sealed record SceneLoadOptions
     /// so content lands once.</summary>
     public ObjectPlacementMode Placement { get; init; }
 
-    /// <summary>Known current map for a UI default, resolved against the loaded document before placement.
-    /// Zero means explicit placement; history retains the resolved result.</summary>
-    public uint DefaultPlacementTerritory { get; init; }
+    /// <summary>The current map while waiting for the saved map. Zero means unknown.
+    /// Explicit placement and resolved history have no pending map choice.</summary>
+    public uint? DefaultPlacementTerritory { get; init; }
 
     /// <summary>The current anchor pose the placement measures against,
     /// resolved by the caller at load start.</summary>

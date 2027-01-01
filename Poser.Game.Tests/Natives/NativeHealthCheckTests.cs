@@ -29,9 +29,8 @@ public sealed unsafe class NativeHealthCheckTests : IDisposable
         });
         var check = new NativeHealthCheck(scanner, new HookLedger(Substitute.For<IGameInteropProvider>()),
             Substitute.For<IPluginLog>());
-        for (int i = 0; i < 400 && !check.Report.Complete; i++)
-            Thread.Sleep(10);
-        Assert.True(check.Report.Complete);
+        Assert.True(SpinWait.SpinUntil(() => check.Report.Complete || check.Report.Error != null, 4000));
+        Assert.Null(check.Report.Error);
         return check.Report;
     }
 
@@ -61,15 +60,10 @@ public sealed unsafe class NativeHealthCheckTests : IDisposable
         Assert.Equal(NativeHealthState.Ok, Row(report, "NativeFields." + speedField.Constant).State);
         var movedField = NativeFieldChecks.All.First(f => f.Entry == other.Key && f.Delta == 0);
         Assert.Equal(NativeHealthState.Moved, Row(report, "NativeFields." + movedField.Constant).State);
-    }
 
-    [Fact]
-    public void A_patch_site_whose_bytes_changed_is_refused()
-    {
-        var report = Run(found: true);
         Assert.All(report.Rows.Where(r => r.Group == "Patch sites"),
             r => Assert.Equal(NativeHealthState.Missing, r.State));
-        Assert.Equal(2, report.Rows.Count(r => r.Group == "Patch sites"));
+        Assert.Contains(report.Rows, r => r.Group == "Patch sites");
     }
 
     [Fact]

@@ -434,19 +434,13 @@ public static class SceneFileValidation
         return null;
     }
 
-    /// <summary>
-    /// A stated character file must be followable in exactly one of its two
-    /// modes. A REFERENCE with no path names nothing. A PORTABLE payload
-    /// without a digest cannot be checked against its own bytes, and an
-    /// unchecked payload is one an actor would wear on trust — so the digest
-    /// is required there, and the per-actor byte cap is enforced here rather
-    /// than at the file cap, where the only thing a refusal could say is a
-    /// number. A hash that is neither absent nor a SHA-256 digest could only
-    /// mislead a staleness check.
-    /// </summary>
+    /// <summary>References need a path. Embedded packages need a digest and a matching entry.</summary>
     private static SceneFileValidationOutcome? ValidateMcdf(
         SceneActorMcdf mcdf, string label)
     {
+        if (mcdf.Path == null || mcdf.FileName == null || mcdf.ContentHash == null)
+            return Fail(SceneFileValidationFailureKind.Document,
+                $"{label} has a missing path, name or content hash.");
         if (mcdf.IsPortable)
         {
             if (mcdf.PackageBytes < 0 ||
@@ -478,8 +472,8 @@ public static class SceneFileValidation
                 $"{label} path exceeds {SceneFileLimits.MaxPathCharacters} characters.");
         if (!ValidateText(mcdf.FileName, $"{label} name", out var nameFailure))
             return nameFailure;
-        if (mcdf.ContentHash.Length != 0 &&
-            mcdf.ContentHash.Length != SceneFileLimits.ContentHashCharacters)
+        if (!mcdf.IsPortable && mcdf.ContentHash.Length != 0 &&
+            (mcdf.ContentHash.Length != SceneFileLimits.ContentHashCharacters || !mcdf.ContentHash.All(Uri.IsHexDigit)))
             return Fail(SceneFileValidationFailureKind.Document,
                 $"{label} content hash is not a SHA-256 digest.");
         return null;
@@ -520,6 +514,8 @@ public static class SceneFileValidation
             !float.IsFinite(node.ArrowX))
             return Fail(SceneFileValidationFailureKind.Range,
                 $"Overlay '{node.Name}' carries a non-finite value.");
+        if (node.Text is null)
+            return Fail(SceneFileValidationFailureKind.Document, $"Overlay '{node.Name}' has no text field.");
         if (node.Text.Length > OverlayNodeLimits.MaxTextCharacters)
             return Fail(SceneFileValidationFailureKind.Range,
                 $"Overlay '{node.Name}' carries {node.Text.Length} characters " +
@@ -640,9 +636,6 @@ public static class SceneFileValidation
         if (!Enum.IsDefined(document.FalloffType))
             return Fail(SceneFileValidationFailureKind.Range,
                 $"{label} has an unknown falloff type.");
-        if (document.Transform is null)
-            return Fail(SceneFileValidationFailureKind.Document,
-                $"{label} has no transform.");
         if (ValidateTransform(document.Transform, label) is { } transformFailure)
             return transformFailure;
         if (!TransformMath.IsFinite(document.Color) ||
@@ -864,8 +857,10 @@ public static class SceneFileValidation
     }
 
     private static SceneFileValidationOutcome? ValidateTransform(
-        LightFile.TransformData transform, string label)
+        LightFile.TransformData? transform, string label)
     {
+        if (transform is null)
+            return Fail(SceneFileValidationFailureKind.Document, $"{label} has no transform.");
         if (!TransformMath.IsFinite(transform.Position) || !TransformMath.IsFinite(transform.Scale) ||
             !TransformMath.IsFinite(transform.Rotation))
             return Fail(SceneFileValidationFailureKind.NonFiniteNumeric,
@@ -913,6 +908,12 @@ public static class SceneFileValidation
             return null;
         if (!Enum.IsDefined(state.Stance))
             return "unknown stance";
+        if (state.LipsSpeed is { } lips && (!float.IsFinite(lips) || lips < 0f))
+            return "lip speed out of range";
+        if (!float.IsFinite(state.LipsWeight) || state.LipsWeight is < 0f or > 1f)
+            return "lip weight out of range";
+        if (state.LipsSeconds is { } time && (!float.IsFinite(time) || time < 0f))
+            return "lip position out of range";
         if (state.OverallSpeed is { } overall && !(float.IsFinite(overall) && overall >= 0f))
             return "speed out of range";
         foreach (var layer in new[] { state.Base, state.UpperBody, state.Facial, state.Additive })

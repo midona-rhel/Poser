@@ -1,3 +1,5 @@
+using ActionContext = Poser.Application.Input.ActionContext;
+using Poser.Application.Integration;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.ClientState.Keys;
 using Dalamud.Plugin;
@@ -26,8 +28,9 @@ public sealed class UIManager : IUIManager
     private readonly IDalamudPluginInterface _pluginInterface;
     private readonly IGPoseService _gPoseService;
     private readonly IEventBus _eventBus;
-    private readonly ITransformFacade _cleanTransforms;
+    private readonly ITransformEditing _transformEditing;
     private readonly UserNotices _notices;
+    private readonly CharacterFileNotices _characterFileNotices;
     private readonly IKeyState _keyState;
     private readonly global::Poser.Application.Input.IKeyEvents _keyEvents;
     private readonly global::Poser.Application.Transforms.ValueJournal _values;
@@ -38,17 +41,24 @@ public sealed class UIManager : IUIManager
     private readonly Application.Input.CameraInputState _cameraInput;
     private readonly Application.Presentation.ICameraControl _cameraControl;
     private readonly SceneSession _scene;
-    private readonly AnimationSceneActions _sceneActions;
-    private readonly AnimationSession _animation;
+    private readonly IScenePlaybackControl _sceneActions;
+    private readonly IAnimationPlayback _animation;
     private readonly Dalamud.Plugin.Services.IPluginLog _log;
+    private readonly Application.Posing.IkCommands _ik;
+    private readonly Application.Presentation.ILightControl _lights;
+    private string? _lastBakeNote;
+    private readonly Dictionary<string, Keybind> _commands;
     private readonly Keybind[] _keybinds;
+    private readonly QuickActions _quick;
+    private readonly CameraPane _cameraPane;
+    private readonly Keybind _wheel;
     private bool _uiHidden;
     private bool _capturingShortcutThisFrame;
 
     private readonly UiContext _ui;
     private readonly FrameProfiler _profiler;
     private readonly Controls.ManipulationState _manipulation;
-    private readonly global::Poser.Application.Diagnostics.ActionRecorder _recorder;
+    private readonly global::Poser.Application.Diagnostics.IIssueReports _reports;
     private readonly Controls.IssueReportModal _issueReport;
     private readonly Views.ReleaseNotesView _releaseNotes;
 
@@ -56,13 +66,13 @@ public sealed class UIManager : IUIManager
         UiContext ui,
         FrameProfiler profiler,
         Controls.ManipulationState manipulation,
-        global::Poser.Application.Diagnostics.ActionRecorder recorder,
+        global::Poser.Application.Diagnostics.IIssueReports reports,
         Controls.IssueReportModal issueReport,
         Views.ReleaseNotesView releaseNotes,
         IDalamudPluginInterface pluginInterface,
         IGPoseService gPoseService,
         IEventBus eventBus,
-        ITransformFacade cleanTransforms,
+        ITransformEditing transformEditing,
         UserNotices notices,
         IKeyState keyState,
         global::Poser.Application.Input.IKeyEvents keyEvents,
@@ -71,34 +81,44 @@ public sealed class UIManager : IUIManager
         ConfigurationService configService,
         UiWindowSet windows,
         PropertiesContent properties,
+        Application.Posing.ActorColliderCommand colliders,
+        Application.Posing.IkCommands ik,
+        Application.Presentation.ILightControl lights,
         Application.Input.CameraInputState cameraInput,
         Application.Presentation.ICameraControl cameraControl,
         SceneSession scene,
-        AnimationSceneActions sceneActions,
-        AnimationSession animation,
+        IScenePlaybackControl sceneActions,
+        IAnimationPlayback animation,
         Dalamud.Plugin.Services.IPluginLog log,
         Dalamud.Plugin.Services.IGameGui gameGui,
-        ActionGate gate)
+        ActionGate gate,
+        ICharacterFiles characterFiles)
     {
+        _characterFileNotices = new CharacterFileNotices(characterFiles, notices, log);
+        _colliders = colliders;
         _gate = gate;
         _gameGui = gameGui;
         _ui = ui;
         _profiler = profiler;
         _manipulation = manipulation;
-        _recorder = recorder;
+        _reports = reports;
         _issueReport = issueReport;
         _releaseNotes = releaseNotes;
         _log = log;
         _pluginInterface = pluginInterface;
         _gPoseService = gPoseService;
         _eventBus = eventBus;
-        _cleanTransforms = cleanTransforms;
+        _transformEditing = transformEditing;
         _notices = notices;
         _keyState = keyState;
         _editorState = editorState;
         _configService = configService;
         _windows = windows;
         _poseFileSection = properties.PoseFiles;
+        _cameraPane = properties.CameraPanel;
+        _quick = new QuickActions(cameraControl, notices);
+        _ik = ik;
+        _lights = lights;
         _cameraInput = cameraInput;
         _cameraControl = cameraControl;
         _scene = scene;
@@ -106,6 +126,9 @@ public sealed class UIManager : IUIManager
         _animation = animation;
 
         _keybinds = BuildKeybinds();
+        _commands = _keybinds.ToDictionary(bind => bind.Name);
+        _wheel = _commands[KeybindRegistry.Wheel];
+        SyncBindings();
         _keyEvents = keyEvents;
         _values = values;
         using var startup = new global::Poser.Application.Lifecycle.StartupCleanup(
@@ -119,6 +142,10 @@ public sealed class UIManager : IUIManager
         _ui.ValueEditEnded += _values.EndEdit;
         _ui.ValueEditingIdle += _values.Seal;
 
+        _windows.Main.ShellVm.Tools = () => _gPoseService.IsGPosing ? CurrentActions() : null;
+        _windows.Main.ShellVm.OnTool = RunTool;
+        _windows.Main.ShellVm.OnSearch = _quick.OpenSearch;
+        _windows.Main.ContextMenus.OnDolly = _quick.OpenDolly;
         _windows.Main.OnSettingsRequested += ToggleSettingsWindow;
         _windows.Main.OnSkeletonSettingsRequested += OpenSkeletonSettings;
         _windows.Main.OnLibrarySettingsRequested += OpenLibrarySettings;
@@ -144,9 +171,8 @@ public sealed class UIManager : IUIManager
         }
         else
         {
-            // Reference pictures belong to the GPose session, so they close
-            // with it whether or not the windows do.
-            _windows.CloseReferenceImages();
+            _quick.Reset();
+            _windows.SkeletonOverlay.EndSession();
             _windows.CloseProperties();
             if (config.CloseWithGPose)
                 _windows.CloseAll();
@@ -154,6 +180,7 @@ public sealed class UIManager : IUIManager
     }
 
     private readonly Dalamud.Plugin.Services.IGameGui _gameGui;
+    private readonly Application.Posing.ActorColliderCommand _colliders;
     private readonly ActionGate _gate;
 
     /// <summary>True when Poser's windows are hidden: Poser itself was hidden, or the
@@ -165,12 +192,33 @@ public sealed class UIManager : IUIManager
     private void DrawUI()
     {
         bool hidden = WindowsHidden;
+        if (hidden) _windows.Main.LibraryPane.ClosePreview(allWindowsHidden: true);
         _capturingShortcutThisFrame = _windows.Settings.IsRebindingShortcut;
         _cameraInput.PointerDragHeld = ImGui.IsMouseDown(ImGuiMouseButton.Left);
-        _windows.PumpPropertiesInteractions(_cameraInput.PointerDragHeld && !hidden);
+        // Escape cancels a running drag, whichever window started it. The
+        // window then sees that its drag ended and forgets it.
+        if (_transformEditing.ActiveGesture is { } drag && ImGui.IsKeyPressed(ImGuiKey.Escape))
+            _transformEditing.Cancel(drag);
+        _windows.PumpInteractions(_cameraInput.PointerDragHeld, hidden);
+        _characterFileNotices.Pump();
+        // An IK bake completes on a later pose update, even when the Inspector is closed.
+        if (_lastBakeNote != _ik.Note)
+        {
+            _lastBakeNote = _ik.Note;
+            if (_lastBakeNote?.StartsWith("Bake:", StringComparison.Ordinal) == true)
+                _notices.Report(Domain.Outcome.Fail(_lastBakeNote["Bake:".Length..].TrimStart()), KeybindRegistry.BakeIk);
+        }
         if (!AdvanceTheme())
             return;
 
+        _profiler.BeginFrame();
+        try { DrawWindows(hidden); }
+        finally { _profiler.EndFrame(); }
+        FinishInput();
+    }
+
+    private void DrawWindows(bool hidden)
+    {
         // Load icons before the main windows draw, timed separately in the profiler.
         using (_profiler.Scope("Shell · icon pump"))
             _ui.Icons.PumpStartupIcons(_configService.Config.Library.IconSize);
@@ -179,10 +227,8 @@ public sealed class UIManager : IUIManager
             previewBackingReady = !_windows.IsPrimaryOpen
                 || _poseFileSection.PrewarmPreviewBacking();
         _windows.AdvancePrimaryOpen(previewBackingReady);
-        // Measure window drawing and always close the profiler frame,
-        // including when a window throws.
-        _profiler.BeginFrame();
         BeginTextFrame();
+        FloatingSurface.PushColors();
         try
         {
             Interactive.BeginFrame();
@@ -202,7 +248,7 @@ public sealed class UIManager : IUIManager
                 {
                     // Recorded for the issue report, then thrown again, because
                     // Dalamud decides what happens to a frame that failed.
-                    _recorder.Exception(ex);
+                    _reports.RecordException(ex);
                     throw;
                 }
                 if (!hidden)
@@ -212,6 +258,13 @@ public sealed class UIManager : IUIManager
                     // The report dialog is a popup, not a window.
                     _issueReport.Draw();
                     _releaseNotes.Draw();
+                }
+                if (_quick.IsOpen)
+                {
+                    if (!_gPoseService.IsGPosing || _windows.Settings.IsRebindingShortcut)
+                        _quick.Reset();
+                    else if (_quick.Draw(_configService.Config.UI, _wheel.Down, CurrentActions()) is { } action)
+                        RunTool(action);
                 }
                 using (_profiler.Scope("Shell · floating menus"))
                     FloatingMenu.EndFrame();
@@ -225,9 +278,13 @@ public sealed class UIManager : IUIManager
         }
         finally
         {
+            FloatingSurface.PopColors();
             EndValueFrame();
-            _profiler.EndFrame();
         }
+    }
+
+    private void FinishInput()
+    {
         // The windows fade out while something in the scene is being
         // dragged, so the scene is clear to see. Only a held drag hides them;
         // hovering does not.
@@ -245,8 +302,9 @@ public sealed class UIManager : IUIManager
             _configService.Config.UI.HideGizmoWhileManipulating;
         _manipulation.AdvanceHide();
         // Typing suppresses camera flight keys; hovering or dragging UI does not.
-        _cameraInput.TextInputActive = ImGui.GetIO().WantTextInput;
         HandleKeybinds();
+        _cameraInput.TextInputActive = _quick.IsOpen || ImGui.GetIO().WantTextInput
+            || _windows.Settings.IsRebindingShortcut || _capturingShortcutThisFrame;
     }
 
     /// <summary>A drag with either mouse button that started where there was
@@ -276,64 +334,36 @@ public sealed class UIManager : IUIManager
         return dragging;
     }
 
-    private void SelectedHistory(bool before)
-    {
-        // Undo history reports its own failures, including ones that come
-        // later. Report a failure here only if it was not already reported
-        // during this action.
-        bool reported = false;
-        void Posted(string kind, string message) => reported = true;
-        _notices.Posted += Posted;
-        try
-        {
-            var result = before ? _cleanTransforms.UndoSelected() : _cleanTransforms.RedoSelected();
-            if (!reported)
-                _notices.Report(result.Outcome, before ? "Undo selected entity" : "Redo selected entity", refusal: true);
-        }
-        finally { _notices.Posted -= Posted; }
-    }
-
     private Keybind[] BuildKeybinds()
     {
-        var handlers = new Dictionary<string, Action>(StringComparer.Ordinal)
+        var handlers = new Dictionary<string, Action<ActionContext>>(StringComparer.Ordinal)
         {
-            ["Undo"] = () =>
-            {
-                _values.Seal();
-                if (_cleanTransforms.CanUndo)
-                    _cleanTransforms.Undo();
-            },
-            ["Redo"] = () =>
-            {
-                _values.Seal();
-                if (_cleanTransforms.CanRedo)
-                    _cleanTransforms.Redo();
-            },
-            ["Deselect"] = () => _scene.Selection.Clear(),
-            ["Undo selected entity"] = () => SelectedHistory(before: true),
-            ["Redo selected entity"] = () => SelectedHistory(before: false),
-            ["Import pose"] = () => PoseShortcut(
-                actor => _poseFileSection.RequestImportMenu(withPresets: true, target: actor), opensWindow: true),
-            ["Import pose from file"] = () => PoseShortcut(_poseFileSection.OpenImportFromFile, opensWindow: true),
-            ["Export pose"] = () => PoseShortcut(actor => _poseFileSection.RequestExportMenu(actor), opensWindow: true),
-            ["Export pose to file"] = () => PoseShortcut(_poseFileSection.OpenExport, opensWindow: true),
-            ["Copy pose"] = () => PoseShortcut(_poseFileSection.CopyToClipboard),
-            ["Paste pose"] = () => PoseShortcut(_poseFileSection.ImportFromClipboard),
-            ["Play / pause actor"] = () => PoseShortcut(actor =>
-            {
-                if (!_animation.IsSupported(actor)) return;
-                if (_animation.AnyPlaying(actor)) _animation.Pause(actor);
-                else _animation.Resume(actor);
-            }, requiresPose: false),
+            [KeybindRegistry.Search] = _ => _quick.OpenSearch(),
+            [KeybindRegistry.Wheel] = _ => _quick.OpenWheel(),
+            ["Undo"] = _ => _transformEditing.Undo(),
+            ["Redo"] = _ => _transformEditing.Redo(),
+            ["Deselect"] = _ => _scene.Selection.Clear(),
+            ["Undo selected entity"] = _ => _transformEditing.UndoSelected(),
+            ["Redo selected entity"] = _ => _transformEditing.RedoSelected(),
+            ["Import pose"] = c => PoseDialog(c, actor => _poseFileSection.RequestImportMenu(actor)),
+            ["Import pose from file"] = c => PoseDialog(c, _poseFileSection.OpenImportFromFile),
+            ["Export pose"] = c => PoseDialog(c, actor => _poseFileSection.RequestExportMenu(actor)),
+            ["Export pose to file"] = c => PoseDialog(c, _poseFileSection.OpenExport),
+            ["Copy pose"] = c => _poseFileSection.CopyToClipboard(c.Actor!.Value),
+            ["Paste pose"] = c => _poseFileSection.ImportFromClipboard(c.Actor!.Value),
+            [KeybindRegistry.GeneratePhysics] = c =>
+                _colliders.Create(c.Actor!.Value, KeybindRegistry.GeneratePhysics),
+            [KeybindRegistry.Dolly] = c => _quick.OpenDolly(c.Live!.Id),
+            [KeybindRegistry.Center] = c => _cameraPane.CenterOnActor(c.Actor!.Value),
             ["Translate mode"] =
-                () => _editorState.TransformTool = TransformTool.Move,
+                _ => _editorState.TransformTool = TransformTool.Move,
             ["Rotate mode"] =
-                () => _editorState.TransformTool = TransformTool.Rotate,
+                _ => _editorState.TransformTool = TransformTool.Rotate,
             ["Scale mode"] =
-                () => _editorState.TransformTool = TransformTool.Scale,
+                _ => _editorState.TransformTool = TransformTool.Scale,
             ["Universal mode"] =
-                () => _editorState.TransformTool = TransformTool.Universal,
-            ["Cycle gizmo mode"] = () => _editorState.TransformTool =
+                _ => _editorState.TransformTool = TransformTool.Universal,
+            ["Cycle gizmo mode"] = _ => _editorState.TransformTool =
                 _editorState.TransformTool switch
                 {
                     TransformTool.Move => TransformTool.Rotate,
@@ -341,105 +371,94 @@ public sealed class UIManager : IUIManager
                     TransformTool.Scale => TransformTool.Universal,
                     _ => TransformTool.Move,
                 },
-            ["Toggle transform space"] = () =>
+            ["Toggle transform space"] = _ =>
                 _editorState.TransformOrientation =
                     _editorState.TransformOrientation
                         == TransformOrientation.Local
                         ? TransformOrientation.Global
                         : TransformOrientation.Local,
-            ["Cycle rotation pivot"] = () => _editorState.RotationPivot =
+            ["Cycle rotation pivot"] = _ => _editorState.RotationPivot =
                 _editorState.RotationPivot == RotationPivot.Self
                     ? RotationPivot.Parent
                     : RotationPivot.Self,
-            ["Cycle symmetry"] = () => _editorState.SymmetryMode =
-                _editorState.SymmetryMode switch
-                {
-                    SymmetryMode.Off => SymmetryMode.Copy,
-                    SymmetryMode.Copy => SymmetryMode.Mirror,
-                    _ => SymmetryMode.Off,
-                },
-            ["Toggle bone overlay"] = () =>
+            ["Cycle symmetry"] = _ => _editorState.SetSymmetry(_scene.Selection),
+            ["Toggle bone overlay"] = _ =>
                 _windows.SkeletonOverlay.UserVisible =
                     !_windows.SkeletonOverlay.UserVisible,
-            ["Selected bones only"] = () =>
+            ["Selected bones only"] = _ =>
                 _editorState.ShowSelectedBonesOnly =
                     !_editorState.ShowSelectedBonesOnly,
-            ["Cycle skeleton view"] = () => _editorState.SkeletonViewMode =
+            ["Cycle skeleton view"] = _ => _editorState.SkeletonViewMode =
                 _editorState.SkeletonViewMode switch
                 {
                     SkeletonViewMode.Default => SkeletonViewMode.Octahedra,
                     SkeletonViewMode.Octahedra => SkeletonViewMode.Joints,
                     _ => SkeletonViewMode.Default,
                 },
-            ["Hide UI"] = ToggleAllUi,
-            ["Toggle workspace"] = ToggleMainWindow,
-            ["Toggle settings"] = ToggleSettingsWindow,
-            ["Toggle scene panel"] = _windows.ToggleSceneWindow,
-            ["Open pose library"] = OpenPoseLibrary,
-            ["Next tab"] = () => _windows.Main.CycleTab(1),
-            ["Previous tab"] = () => _windows.Main.CycleTab(-1),
-            ["Next camera"] = () => CycleCamera(1),
-            ["Previous camera"] = () => CycleCamera(-1),
-            ["Freeze all actors"] = () => _sceneActions.FreezeAll(),
-            ["Resume all actors"] = () => _sceneActions.ResumeAll(),
+            ["Hide UI"] = _ => ToggleAllUi(),
+            ["Toggle workspace"] = _ => ToggleMainWindow(),
+            ["Toggle settings"] = _ => ToggleSettingsWindow(),
+            ["Toggle scene panel"] = _ => _windows.ToggleSceneWindow(),
+            ["Open pose library"] = _ => OpenPoseLibrary(),
+            ["Next tab"] = _ => _windows.Main.CycleTab(1),
+            ["Previous tab"] = _ => _windows.Main.CycleTab(-1),
+            ["Next camera"] = _ => CycleCamera(1),
+            ["Previous camera"] = _ => CycleCamera(-1),
+            ["Freeze all actors"] = _ => _notices.Report(_sceneActions.SetActorsPlaying(false), "Freeze all actors"),
+            ["Resume all actors"] = _ => _notices.Report(_sceneActions.SetActorsPlaying(true), "Resume all actors"),
         };
+
+        foreach (var (id, edit) in ActionContext.Edits)
+            handlers.Add(id, context => _notices.Report(edit(context), id, refusal: true));
 
         var binds = new Keybind[KeybindRegistry.Actions.Count];
         for (int i = 0; i < binds.Length; i++)
         {
-            string id = KeybindRegistry.Actions[i].Id;
-            binds[i] = new Keybind(id, handlers[id]);
+            var action = KeybindRegistry.Actions[i];
+            binds[i] = new Keybind(action, action.Group == KeybindRegistry.Flight ? null : handlers[action.Id]);
         }
         return binds;
     }
 
     private void CycleCamera(int delta) => _cameraControl.Cycle(delta);
 
-    private void PoseShortcut(Action<global::Poser.Domain.Identity.ActorId> action,
-        bool opensWindow = false, bool requiresPose = true)
+    private void RunTool(string action)
     {
-        // Shortcuts act on the main window's selection, never on the Library
-        // or on whichever pop-out Properties window drew last.
-        if (_scene.Selection.PrimaryActor is not { } actor
-            || !_scene.Selection.Selected.All(id => id.OwningActor == actor)
-            || !_scene.Snapshot.Actors.Any(item => item.Id == actor)
-            || (requiresPose && !_poseFileSection.HasPosableTarget(actor)))
-            return;
-        if (opensWindow)
-        {
-            _uiHidden = false;
-            _windows.SetPrimaryOpen(true); // The main shell pumps these dialogs.
-        }
-        action(actor);
+        if (_gPoseService.IsGPosing && _commands.TryGetValue(action, out var command))
+            RunShortcut(command);
     }
 
-    /// <summary>A shortcut does nothing while an action is running, a held drag included.</summary>
+    private ActionContext CurrentActions() => new(_scene, _cameraControl, _animation, _lights, _ik, _poseFileSection.HasPosableTarget,
+        _colliders.CanCreate);
+
+    private void PoseDialog(ActionContext context, Action<global::Poser.Domain.Identity.ActorId> open)
+    {
+        _uiHidden = false;
+        _windows.SetPrimaryOpen(true);
+        open(context.Actor!.Value);
+    }
+
     private void RunShortcut(Keybind bind)
     {
-        if (_gate.Running == null)
-            bind.Run();
+        if (_gate.Running != null || _quick.IsOpen) return;
+        var context = CurrentActions();
+        if (context.Allows(bind.Definition)) bind.Run?.Invoke(context);
     }
 
     private void HandleKeybinds()
     {
-        if (ShortcutsSuppressed)
-        {
-            foreach (var bind in _keybinds)
-            {
-                bind.Sync(PoserKeybinds.Slots(_configService.Config.UI, bind.Name));
-                // Keys still held from recording a shortcut or typing text do
-                // not count as a new press when shortcuts work again. The same
-                // applies when keys are polled because the key hook is missing.
-                bind.Down = ChordDown(bind.Primary) || ChordDown(bind.Secondary);
-                bind.Queued = false;
-            }
-            return;
-        }
-
         foreach (var bind in _keybinds)
         {
-            var slots = PoserKeybinds.Slots(_configService.Config.UI, bind.Name);
-            bind.Sync(slots);
+            if (bind.Run == null) continue;
+            if (_quick.IsOpen && bind == _wheel && _keyEvents.Available)
+                continue;
+            if (ShortcutsSuppressed || _quick.IsOpen)
+            {
+                bind.HeldKey = ChordDown(bind.Primary) ? bind.Primary.Key
+                    : ChordDown(bind.Secondary) ? bind.Secondary.Key : default;
+                bind.Queued = false;
+                continue;
+            }
             if (_keyEvents.Available)
             {
                 // The key hook already took the key from the game; the
@@ -456,7 +475,7 @@ public sealed class UIManager : IUIManager
             bool active = ChordDown(bind.Primary) || ChordDown(bind.Secondary);
             if (active && !bind.Down)
             {
-                bind.Down = true;
+                bind.HeldKey = ChordDown(bind.Primary) ? bind.Primary.Key : bind.Secondary.Key;
                 RunShortcut(bind);
                 // A shortcut that ran takes its key away from the game, so
                 // the game does not act on it too. Dalamud only lets a key be
@@ -464,13 +483,13 @@ public sealed class UIManager : IUIManager
                 var fired = ChordDown(bind.Primary)
                     ? bind.Primary
                     : bind.Secondary;
-                if (fired.IsBound
+                if (bind != _wheel && fired.IsBound
                     && _keyState.IsVirtualKeyValid((int)fired.Key))
                     _keyState[(int)fired.Key] = false;
             }
             else if (!active)
             {
-                bind.Down = false;
+                bind.HeldKey = default;
             }
         }
     }
@@ -489,6 +508,20 @@ public sealed class UIManager : IUIManager
     private bool ProcessShortcutKey(KeyChord chord, global::Poser.Application.Input.KeyEventKind kind)
     {
         var key = (VirtualKey)chord.Key;
+        // A modifier may have been released first, or a dialog may now own input.
+        if (kind == Application.Input.KeyEventKind.Released)
+        {
+            foreach (var binding in _keybinds)
+                if (binding.HeldKey == chord.Key)
+                    binding.HeldKey = default;
+            return false;
+        }
+        if (_quick.IsOpen)
+        {
+            if (key == VirtualKey.ESCAPE && kind == Application.Input.KeyEventKind.Down)
+                _quick.Cancel();
+            return true;
+        }
         if (ShortcutsSuppressed)
             return false;
         bool handled = false;
@@ -498,30 +531,14 @@ public sealed class UIManager : IUIManager
             && key != VirtualKey.ESCAPE && key != VirtualKey.RETURN;
         foreach (var bind in _keybinds)
         {
-            bind.Sync(PoserKeybinds.Slots(_configService.Config.UI, bind.Name));
-            if (!chord.IsBound || (bind.Primary != chord && bind.Secondary != chord))
+            if (bind.Run == null || !chord.IsBound || (bind.Primary != chord && bind.Secondary != chord))
                 continue;
-            switch (kind)
+            if (kind == Application.Input.KeyEventKind.Down && !bind.Down)
             {
-                case global::Poser.Application.Input.KeyEventKind.Down:
-                    if (!bind.Down)
-                    {
-                        bind.Down = true;
-                        bind.Queued = true;
-                    }
-                    handled = true;
-                    break;
-                case global::Poser.Application.Input.KeyEventKind.Held:
-                    handled = true;
-                    break;
-                case global::Poser.Application.Input.KeyEventKind.Released:
-                    if (bind.Down)
-                    {
-                        bind.Down = false;
-                        handled = true;
-                    }
-                    break;
+                bind.HeldKey = chord.Key;
+                bind.Queued = true;
             }
+            handled = true;
         }
         return handled && keep;
     }
@@ -551,33 +568,42 @@ public sealed class UIManager : IUIManager
         return _keyState[(VirtualKey)(int)chord.Key];
     }
 
-    private sealed class Keybind(string name, Action run)
+    private sealed class Keybind(KeybindAction action, Action<ActionContext>? run)
     {
-        public string Name { get; } = name;
-        public Action Run { get; } = run;
+        public KeybindAction Definition { get; } = action;
+        public string Name => Definition.Id;
+        public Action<ActionContext>? Run { get; } = run;
         public KeyChord Primary { get; private set; }
         public KeyChord Secondary { get; private set; }
 
-        private string _primaryText = string.Empty;
-        private string _secondaryText = string.Empty;
-
-        public bool Down { get; set; }
+        public KeyCode HeldKey { get; set; }
+        public bool Down => HeldKey != KeyCode.NO_KEY;
 
         /// <summary>The hook took the press; the next draw frame runs it.</summary>
         public bool Queued { get; set; }
 
         public void Sync(KeybindSlots slots)
         {
-            if (!string.Equals(slots.Primary, _primaryText, StringComparison.Ordinal))
-            {
-                _primaryText = slots.Primary;
-                Primary = KeyChord.Parse(slots.Primary);
-            }
-            if (!string.Equals(slots.Secondary, _secondaryText, StringComparison.Ordinal))
-            {
-                _secondaryText = slots.Secondary;
-                Secondary = KeyChord.Parse(slots.Secondary);
-            }
+            Primary = KeyChord.Parse(slots.Primary);
+            Secondary = KeyChord.Parse(slots.Secondary);
+        }
+    }
+
+    private UIConfiguration? _boundUi;
+
+    private void SyncBindings()
+    {
+        var ui = _configService.Config.UI;
+        if (_boundUi == ui) return;
+        _boundUi = ui;
+        _cameraInput.Shortcuts.Clear();
+        foreach (var bind in _keybinds)
+        {
+            bind.Sync(KeybindRegistry.Slots(ui, bind.Name));
+            if (bind.Primary.IsBound) _cameraInput.Shortcuts.Add(bind.Primary);
+            if (bind.Secondary.IsBound) _cameraInput.Shortcuts.Add(bind.Secondary);
+            if (bind.Run == null)
+                _cameraInput.FlightKeys[bind.Name] = (bind.Primary, bind.Secondary);
         }
     }
 
@@ -610,11 +636,14 @@ public sealed class UIManager : IUIManager
         _windows.Main.ShowActorLibrary(actor);
     }
 
+    /// <summary>Applies the theme, the window fill and blur, and when the
+    /// game may hide Poser, every time the settings change.</summary>
     private void ApplyConfiguration()
     {
-        ThemeSelection.Apply(
-            _configService.Config.UI.Theme,
-            _configService.Config.UI.AccentIndex);
+        SyncBindings();
+        var ui = _configService.Visual.UI;
+        ThemeSelection.Apply(ui.Theme, ui.AccentIndex);
+        FloatingSurface.ConfigureEffects(ui.FillOpacity, ui.BackdropBlur);
         ApplyUiHidePolicy();
     }
 
@@ -639,6 +668,10 @@ public sealed class UIManager : IUIManager
         _ui.ValueEditEnded -= _values.EndEdit;
         _ui.ValueEditingIdle -= _values.Seal;
 
+        _windows.Main.ShellVm.Tools = null;
+        _windows.Main.ShellVm.OnTool = null;
+        _windows.Main.ShellVm.OnSearch = null;
+        _windows.Main.ContextMenus.OnDolly = null;
         _windows.Main.OnSettingsRequested -= ToggleSettingsWindow;
         _windows.Main.OnSkeletonSettingsRequested -= OpenSkeletonSettings;
         _windows.Main.OnLibrarySettingsRequested -= OpenLibrarySettings;

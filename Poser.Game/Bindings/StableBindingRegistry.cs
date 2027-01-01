@@ -529,7 +529,7 @@ public sealed class StableBindingRegistry : IEntityBindings
         // Bone.Name follows this setting without rebuilding the native cache.
         // Detached descriptors must refresh too, including preview/cancel and
         // config resets; an unrelated actor event must not be required.
-        var signature = new List<object?> { _configuration.Config.Skeleton.ShowFriendlyBoneNames };
+        var signature = new List<object?> { _configuration.Visual.Skeleton.ShowFriendlyBoneNames };
         AddActors(_actors.Actors);
         signature.Add(null);
         AddActors(_actors.AuxiliaryActors);
@@ -675,40 +675,18 @@ public sealed class StableBindingRegistry : IEntityBindings
         _stagedCandidate = null;
     }
 
-    /// <summary>Binding admission is the authority for actor generations.
-    /// Clear camera follow state here, including while its pane is hidden, so
-    /// a stale target cannot keep applying an old offset or name.</summary>
+    /// <summary>Clears follow leftovers on a camera that follows no actor. A
+    /// camera whose actor is gone keeps that actor, and the camera's target
+    /// control points it at the actor undo restored in its place.</summary>
     private void ReconcileCameraTargets()
     {
         foreach (var camera in _cameraBindings.Values)
         {
-            if (camera.TargetActorId is { } targetId)
-            {
-                if (IsCurrentCameraTarget(
-                        targetId, camera.TargetActor, _actorBindings))
-                    continue;
-                _cameras.ClearTargetActor(camera);
-                continue;
-            }
-
-            if (HasCameraTargetResidual(
+            if (camera.TargetActorId is null && HasCameraTargetResidual(
                     camera.TargetActor, camera.TargetActorName,
                     camera.TargetOffset, camera.IsTargetLocked))
                 _cameras.ClearTargetActor(camera);
         }
-    }
-
-    /// <summary>Binding admission retains follow state only when its native
-    /// actor reference is the exact object for the same generation. A
-    /// same-id replacement is stale and is never rebound.</summary>
-    internal static bool IsCurrentCameraTarget(
-        ActorId targetId,
-        IActor? retainedTarget,
-        IReadOnlyDictionary<ActorId, IActor> actorBindings)
-    {
-        return retainedTarget is not null &&
-            actorBindings.TryGetValue(targetId, out var currentTarget) &&
-            ReferenceEquals(retainedTarget, currentTarget);
     }
 
     /// <summary>Any retained follow component or lock is residual state when

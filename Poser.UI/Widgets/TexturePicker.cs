@@ -261,8 +261,11 @@ public sealed class TexturePicker
     public void OpenAt(uint selected, Vector2 anchorMin, Vector2 anchorMax) =>
         Open(selected, anchorMin, anchorMax);
 
+    private ProgressDelay _delay;
+
     private void Open(uint selected, Vector2 min, Vector2 max)
     {
+        _delay = default;
         _selected = selected;
         _anchorMin = min;
         _anchorMax = max;
@@ -344,10 +347,11 @@ public sealed class TexturePicker
             (_tileSize + TextureTileCaption + TextureTileGap) * scale;
         if (_ids.Count == 0)
         {
-            region.Empty(
-                _probeNext < _count || _loading.Count > 0
-                    ? "Reading the game's textures…"
-                    : "The game has no textures for this slot.");
+            bool pending = _probeNext < _count || _loading.Count > 0;
+            if (!pending)
+                region.Empty("The game has no textures for this slot.");
+            else if (_delay.Show(true))
+                region.Empty("Reading the game's textures…");
             return;
         }
 
@@ -529,7 +533,7 @@ public sealed class TexturePicker
                 hit, disabled, min, max))
             HoverHelp.Explain(id, min, max, help!);
 
-        if (!hit.Clicked || disabled)
+        if (!hit.Activated || disabled)
             return;
         if (grid)
             _picked = value;

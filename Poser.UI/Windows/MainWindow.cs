@@ -41,8 +41,7 @@ public partial class MainWindow : Window
     /// model. Debug automation reads these instead of rebuilding labels from
     /// bone data and accidentally testing a second formatter.</summary>
     public IReadOnlyList<ShellSidebarRow> DebugMaterializedBoneRows(ActorId actor) =>
-        _vm.Sections
-            .SelectMany(section => section.Rows)
+        _vm.SidebarRows
             .Where(row => row.Tag is SelectionId
             {
                 Bone: { } bone,
@@ -51,16 +50,6 @@ public partial class MainWindow : Window
 
     public string DebugSidebarFilter => _sidebar.Filter;
 #endif
-
-    // One minimum for every tab: the right column is always spent, either
-    // on the Pose rail or on Animation content.
-    private const float MinimumWidth = AppShellView.MinimumWorkspaceWidth;
-
-    private const float DefaultWidth = MinimumWidth + 50f;
-
-    private const float DefaultHeight = 660f;
-
-    private const float MinHeight = 520f;
 
     private readonly IGPoseService _gPoseService;
 
@@ -71,22 +60,19 @@ public partial class MainWindow : Window
     private readonly Application.Presentation.ISceneObjectControl _objectControl;
     private readonly SceneSession _scene;
 
-    private readonly SelectionSession _selection;
+    private readonly CurrentSelection _selection;
 
     private readonly ISceneCreation _creation;
     private readonly IScenePlaybackControl _playback;
-    private readonly ISceneDuplication _duplication;
+    private readonly IPendingSceneCreation _duplication;
 
     private readonly IAnimationPlayback _animation;
 
     private readonly SkeletonOverlayPresentation _overlayPresentation;
 
-    private readonly BoneVisibilityPresetService _bonePresets;
-
     private readonly WorldAdoptionSource _worldAdoption;
 
     private readonly IGazeControl _gazeService;
-
 
     /// <summary>The reference-picture roster. The sidebar lists it and never
     /// owns it: a picture is not a scene entity — it needs no native
@@ -98,11 +84,9 @@ public partial class MainWindow : Window
     /// <summary>Every entity the shell adds or removes goes through this, so
     /// the act lands in the same history the transforms do.</summary>
     private readonly EntityActions _entityActions;
-    private readonly Application.Selection.SelectionEntityCommands _entityCommands;
+    private readonly Application.Selection.ISelectedEntityActions _selectedEntities;
 
     private readonly UserNotices _notices;
-
-    private readonly Dalamud.Plugin.Services.IPluginLog _log;
 
     private readonly global::Poser.Application.Scene.SceneGroups _groups;
     private readonly global::Poser.Application.Scene.GroupSteps _groupSteps;
@@ -110,10 +94,10 @@ public partial class MainWindow : Window
     private readonly global::Poser.Application.Transforms.GroupTransformCoordinator _groupCoordinator;
 
     private readonly SidebarComposer _sidebar;
+    private readonly Dalamud.Plugin.Services.IPluginLog _log;
     private readonly EntityContextMenus _contextMenus;
     private readonly EntityRemovalDialog _removalDialog;
     private readonly Application.Transforms.ISelectionPlacement _placement;
-    private readonly Controls.EntityNameModal _names;
     private readonly Controls.IssueReportModal _issueReport;
     private readonly ISceneWorkflow _sceneWorkflow;
 
@@ -139,29 +123,17 @@ public partial class MainWindow : Window
     private bool _shellMenuRowsBuilt;
 
     /// <summary>The split flags the rows were last built under, packed.</summary>
-    private int _shellMenuLayoutState = -1;
 
     private readonly EditorState _editorState;
 
-    private readonly ITransformFacade _cleanTransforms;
+    private readonly ITransformEditing _transformEditing;
 
     private readonly Application.Posing.IPoseCommands _cleanPose;
 
-
     private readonly PoseInspectorPane _poseInspector;
-
-    private readonly AnimationPane _animationPane;
-
-    private readonly AppearancePane _appearancePane;
-
-    private readonly LightPane _lightPane;
-
 
     private readonly CameraPane _cameraPane;
     private readonly Application.Presentation.ICameraTargetControl _cameraTargets;
-
-
-    private readonly EnvironmentPane _environmentPane;
 
     private readonly PoseLibraryPane _libraryPane;
 
@@ -169,21 +141,7 @@ public partial class MainWindow : Window
 
     private readonly PoseFileInspectorSection _poseFileSection;
 
-    private readonly IAnimationCatalogLoader _animationCatalog;
-
     private readonly ICompanionCatalogLoader _companionCatalog;
-
-    private readonly PoseRailPane _poseRail;
-
-    private bool _collapsed;
-
-    private float _savedHeight = DefaultHeight;
-
-    private float _sidebarWidth = 280f;
-
-    // Session-local like the width: the fold is working posture, not
-    // configuration.
-    private bool _sidebarCollapsed;
 
     private readonly AppShellViewModel _vm = new();
 
@@ -200,12 +158,10 @@ public partial class MainWindow : Window
 
     private readonly PropertiesContent _properties;
     internal void PumpPropertiesInteraction(bool pointerHeld) => _properties.PumpInteraction(pointerHeld);
-    private string _activeTab => _properties.ActiveTab;
 
     /// <summary>The shell keeps workspace mode and entity selection mutually exclusive.</summary>
-    private readonly ShellWorkspaceSelection _workspace;
 
-    /// <summary>Footer toggles for world-object adoption classes.</summary>
+    /// <summary>Categories shown in the World markers menu.</summary>
     private readonly (WorldAdoptionKind Kind, ShellWorldClass Entry)[]
         _worldClasses = BuildWorldClasses();
 
@@ -218,16 +174,14 @@ public partial class MainWindow : Window
         return built;
     }
 
-    /// <summary>One class's glyph and its two hover cards. Minted once with the
-    /// window: a rendered footer frame provides help, so it must not build the
-    /// sentence.</summary>
+    /// <summary>Labels and help for each category of world markers.</summary>
     private static ShellWorldClass WorldClassEntry(WorldAdoptionKind kind) =>
         kind switch
         {
             WorldAdoptionKind.Light => new ShellWorldClass
             {
                 Icon = TablerIcon.Bulb,
-                Id = "##world-class-lights",
+                Label = "Lights",
                 ShowHelp =
                     "Mark the world's addable lights — click a mark to take "
                     + "it into the scene",
@@ -235,10 +189,8 @@ public partial class MainWindow : Window
             },
             WorldAdoptionKind.WorldObject => new ShellWorldClass
             {
-                // The kind's own mark, as everywhere (Square shipped and
-                // was an imprecise leftover).
                 Icon = TablerIcon.Plant,
-                Id = "##world-class-objects",
+                Label = "Objects",
                 ShowHelp =
                     "Mark the map's own objects — click a mark to borrow it "
                     + "into the scene; releasing it puts it back",
@@ -247,7 +199,7 @@ public partial class MainWindow : Window
             WorldAdoptionKind.Effect => new ShellWorldClass
             {
                 Icon = TablerIcon.Fire,
-                Id = "##world-class-effects",
+                Label = "Effects",
                 ShowHelp =
                     "Mark the world's playing effects — click a mark to "
                     + "borrow it into the scene; releasing it puts it back",
@@ -256,45 +208,23 @@ public partial class MainWindow : Window
             _ => new ShellWorldClass
             {
                 Icon = TablerIcon.User,
-                Id = "##world-class-actors",
+                Label = "Actors",
                 ShowHelp =
-                    "Mark the world's addable actors — click a mark to clone "
-                    + "it into the scene",
+                    "Show actors you can adopt. Click a marker to pose that actor",
                 HideHelp = "Stop marking the world's addable actors",
             },
         };
 
-
-
-    /// <summary>Actor section index in the entity sidebar.</summary>
-    private const int ActorsSectionIndex = 0;
-
-    /// <summary>Objects stand between the actors and the lights: scene
-    /// furniture, spawned or borrowed.</summary>
-    private const int PropsSectionIndex = 1;
-
-    /// <summary>Lights stand under the actors they light.</summary>
-    private const int LightsSectionIndex = 2;
-
-    /// <summary>Cameras stand above the overlays: they look at everything in
-    /// the world, and an overlay is not in the world.</summary>
-    private const int CamerasSectionIndex = 3;
-
-    /// <summary>Overlays close the scene's own list. They are the one entity
-    /// that lives on the screen rather than in the scene, so they sit outside
-    /// everything the camera can see.</summary>
-    private const int OverlaysSectionIndex = 4;
-
-    // Overlay settings live in their own rows; the keybind registry owns the
-    // overlay window flag.
-
     public event Action? OnSettingsRequested;
-    public event Action<PropertiesContext, int, string>? OnPopOutRequested;
-    public void RequestSettings() => OnSettingsRequested?.Invoke();
+    public event Action<PropertiesContext>? OnPopOutRequested;
+
+    internal void PopOutInspector() => OnPopOutRequested?.Invoke(_properties.Context.Pin());
+
     internal void ConfigurePopOut(PropertiesContent content)
     {
+        content.CopyInspectorPage(_poseInspector);
         content.BuildBoneChoices = _sidebar.BuildBoneChoices;
-        content.ConfigureNavigation(ShowLibrary, ShowActorLibrary);
+        content.ConfigureNavigation(ShowActorLibrary);
     }
     public event Action? OnSkeletonSettingsRequested;
     public event Action? OnLibrarySettingsRequested;
@@ -303,19 +233,6 @@ public partial class MainWindow : Window
     /// section header plusses, and the shell menu — with the pointer position
     /// the browser opens at and the tab that affordance answers for.</summary>
     public event Action<Vector2, SpawnBrowserTab>? OnSpawnBrowserRequested;
-
-    /// <summary>The strip's Scene toggle: the window set flips the Scene
-    /// window and answers its state through <see cref="GetSceneWindowOpen"/>.
-    /// </summary>
-    public event Action? OnSceneWindowToggleRequested;
-
-    public Func<bool>? GetSceneWindowOpen { get; set; }
-
-    /// <summary>The split inspector window: shown or hidden without
-    /// merging it back.</summary>
-    public event Action? OnInspectorWindowToggleRequested;
-
-    public Func<bool>? GetInspectorWindowOpen { get; set; }
 
     private readonly global::Poser.Application.Settings.ConfigurationService _configuration;
 
@@ -334,20 +251,17 @@ public partial class MainWindow : Window
         Application.Transforms.ISelectionPlacement placement,
         ISceneCreation creation,
         IScenePlaybackControl playback,
-        ISceneDuplication duplication,
+        IPendingSceneCreation duplication,
         EditorState editorState,
-        ITransformFacade cleanTransforms,
+        ITransformEditing transformEditing,
         Application.Posing.IPoseCommands cleanPose,
         Application.Presentation.ICameraTargetControl cameraTargets,
         PoseLibraryPane libraryPane,
         IAnimationPlayback animation,
-        IAnimationCatalogLoader animationCatalog,
         ICompanionCatalogLoader companionCatalog,
-        PoseRailPane poseRail,
         IPropCatalog propService,
-        Application.Posing.IActorColliderCapture actorColliderCapture,
+        Application.Posing.ActorColliderCommand colliders,
         SkeletonOverlayPresentation overlayPresentation,
-        BoneVisibilityPresetService bonePresets,
         ReferenceImageSession referenceImages,
         WorldAdoptionSource worldAdoption,
         IGazeControl gazeService,
@@ -362,52 +276,39 @@ public partial class MainWindow : Window
         ISceneWorkflow sceneWorkflow,
         ICameraProjection gameCamera,
         IViewportReads viewportProjection,
-        Application.Selection.SelectionEntityCommands entityCommands,
+        Application.Selection.ISelectedEntityActions selectedEntities,
         IEventBus eventBus,
         Controls.ManipulationState manipulation)
         : base($"{PluginConstants.PluginName}###poser_main_window",
             ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoCollapse |
             ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse |
-            ImGuiWindowFlags.NoBackground)
+            ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoInputs | ImGuiWindowFlags.NoSavedSettings)
     {
         // The main surface's panes are its properties content's own, so the
         // sidebar's verbs reach the instances the inspector draws.
         var poseInspector = properties.PoseInspector;
-        var animationPane = properties.AnimationPanel;
         var appearancePane = properties.AppearancePanel;
         var lightPane = properties.LightPanel;
         var cameraPane = properties.CameraPanel;
-        var environmentPane = properties.EnvironmentPanel;
         var scenePane = properties.ScenePanel;
         var poseFileSection = properties.PoseFiles;
         var graphicalBonePane = properties.BoneMap;
-        var propsPane = properties.PropsPanel;
-        var worldObjectsPane = properties.WorldObjectsPanel;
-        var overlayPane = properties.OverlayPanel;
         var companions = appearancePane.Companions;
-        var names = properties.Names;
         _configuration = configuration;
         Manipulation = manipulation;
         _properties = properties;
         _properties.Bind(_vm);
-        _vm.OnPopOut = () => OnPopOutRequested?.Invoke(
-            _properties.Context.Pin(), _contentMode, _properties.ActiveTab);
         _firstRunNotice = new(configuration) { OnOpenUrl = url => Dalamud.Utility.Util.OpenLink(url) };
         _vm.BranchLabel = buildIdentity.Branch is "" or "unknown" or "detached" or "main" or "master"
             ? ""
             : buildIdentity.Commit.Length == 0
                 ? buildIdentity.Branch
                 : $"{buildIdentity.Branch} · {buildIdentity.Commit}";
-        Size = new Vector2(DefaultWidth, DefaultHeight);
-        SizeCondition = ImGuiCond.FirstUseEver;
-        // Escape is the deselect chord, not the dismiss-the-workspace one —
-        // the split parts and the pop-outs already said so, and losing the
-        // whole shell mid-shoot to a stray Escape is the footgun the
-        // references close through the same window route.
+        // This inputless host keeps dialogs alive when their originating panel closes.
+        Size = Vector2.One;
+        SizeCondition = ImGuiCond.Always;
+        SizeConstraints = new WindowSizeConstraints { MinimumSize = Vector2.One, MaximumSize = Vector2.One };
         RespectCloseHotkey = false;
-        // Construction predates the configuration read; PreDraw restates the
-        // effective floor every frame anyway.
-        SizeConstraints = ExpandedSizeConstraints(MinimumWidth);
 
         _gPoseService = gPoseService;
         _actorControl = actorControl;
@@ -418,43 +319,24 @@ public partial class MainWindow : Window
         _scene = scene;
         _selection = scene.Selection;
         // Workspace mode follows the shared scene selection for this window's lifetime.
-        _workspace = new ShellWorkspaceSelection(_selection);
-        _workspace.Left += OnWorkspaceLeft;
         _creation = creation;
         _removalDialog = removalDialog;
         _placement = placement;
         _playback = playback;
         _duplication = duplication;
-        _actorColliderCapture = actorColliderCapture;
-        _names = names;
         _issueReport = issueReport;
         _sceneWorkflow = sceneWorkflow;
         _editorState = editorState;
-        _cleanTransforms = cleanTransforms;
+        _transformEditing = transformEditing;
         _cleanPose = cleanPose;
 
         _propService = propService;
-        _propsPane = propsPane;
-        _propsPane.RequestDestroyAll = removalDialog.ConfirmDestroyAllProps;
-        _worldObjectsPane = worldObjectsPane;
-        _overlayPane = overlayPane;
-        _companions = companions;
         _poseInspector = poseInspector;
-        _animationPane = animationPane;
-        _appearancePane = appearancePane;
-        _lightPane = lightPane;
-        _lightPane.RequestDestroyAll = removalDialog.ConfirmDestroyAllLights;
         _cameraPane = cameraPane;
         _cameraTargets = cameraTargets;
-        _cameraPane.RequestDestroyAll = removalDialog.ConfirmDestroyAllCameras;
-        // Camera tracking consumes this window's already-built actor/category
-        // hierarchy; the shared row model keeps disclosure and identities in
-        // lockstep with the sidebar instead of minting a second flat tree.
-        _environmentPane = environmentPane;
         _libraryPane = libraryPane;
         _scenePane = scenePane;
         // The Scene panel's way into the library workspace.
-        _scenePane.OpenLibrary = ShowLibrary;
         // The library's "Add source…" and its empty state both mean the same
         // thing the titlebar gear does, so they travel the one settings route.
         _libraryPane.OnSettingsRequested += () => OnLibrarySettingsRequested?.Invoke();
@@ -467,12 +349,11 @@ public partial class MainWindow : Window
         _poseFileSection = poseFileSection;
         _animation = animation;
         _overlayPresentation = overlayPresentation;
-        _bonePresets = bonePresets;
         _referenceImages = referenceImages;
         _worldAdoption = worldAdoption;
         _gazeService = gazeService;
         _entityActions = entityActions;
-        _entityCommands = entityCommands;
+        _selectedEntities = selectedEntities;
         _notices = notices;
         _log = log;
         _groups = groups;
@@ -488,22 +369,20 @@ public partial class MainWindow : Window
         _sidebar = new SidebarComposer(
             _vm, _configuration, _scene, _groups, _selection, _animation, _gazeService,
             _cameraControl, _overlayControl, _lightControl, _objectControl,
-            _viewportProjection, _entityCommands, _referenceImages, SidebarActorIcon);
+            _viewportProjection, _selectedEntities, _referenceImages, SidebarActorIcon);
         _contextMenus = new EntityContextMenus(
-            _actorColliderCapture, _actorControl, _animation, _bonePresets,
-            _cameraControl, _cameraPane, _cleanPose, _companions,
+            colliders, _actorControl, _animation,
+            _cameraControl, _cameraPane, _cleanPose, companions,
             _configuration, _groupSteps, _groups, _lightControl,
-            _lightPane, _log, _notices, _objectControl,
+            lightPane, _notices, _objectControl,
             _overlayControl, _overlayPresentation, _referenceImages, _scene,
             _scenePane, _selection, _sidebar, _poseFileSection,
-            _duplication, _entityCommands, _entityActions, _playback,
-            _cameraTargets, _names, _issueReport, () => OnSkeletonSettingsRequested?.Invoke(), _removalDialog, _placement, _cleanTransforms, graphicalBonePane);
+            _duplication, _selectedEntities, _entityActions, _playback,
+            _cameraTargets, properties.Names, () => OnSkeletonSettingsRequested?.Invoke(), _removalDialog, _placement, _transformEditing, graphicalBonePane);
         eventBus.Subscribe<GazeStateChangedEvent>(_ => _sidebar.InvalidateGaze());
-        _animationCatalog = animationCatalog;
         _companionCatalog = companionCatalog;
-        _poseRail = poseRail;
 
-        WireShell(graphicalBonePane, animationPane);
+        WireShell();
         _properties.BuildBoneChoices = _sidebar.BuildBoneChoices;
     }
 
@@ -511,275 +390,20 @@ public partial class MainWindow : Window
     {
         base.PreDraw();
 
-        // Keep one shell width across tabs; detached parts release their width.
-        float minimumWidth = EffectiveMinimumWidth();
-        SizeConstraints = _collapsed
-            ? new WindowSizeConstraints
-            {
-                MinimumSize = new Vector2(minimumWidth, AppShellView.CollapsedBarHeight),
-                MaximumSize = new Vector2(float.MaxValue, AppShellView.CollapsedBarHeight),
-            }
-            : ExpandedSizeConstraints(minimumWidth);
-
-        // Hidden Inspector (detached, closed from the strip): an inputless
-        // pixel that keeps building frames for the parts, restored to its
-        // last real size when the strip reopens it.
-        if (_contentHidden)
-        {
-            SizeConstraints = new WindowSizeConstraints
-            {
-                MinimumSize = new Vector2(1f, 1f),
-                MaximumSize = new Vector2(1f, 1f),
-            };
-            Size = new Vector2(1f, 1f);
-            SizeCondition = ImGuiCond.Always;
-            PushShellStyles();
-            return;
-        }
-        if (_contentRestorePending)
-        {
-            _contentRestorePending = false;
-            SizeConstraints =
-                ExpandedSizeConstraints(EffectiveMinimumWidth());
-            Size = _hiddenRestoreSize;
-            SizeCondition = ImGuiCond.Always;
-            PushShellStyles();
-            return;
-        }
-
-        // The split toggle's one-frame reseat: the RIGHT edge sheds or
-        // regains the rail; the left edge holds. It joins the size CHAIN —
-        // a standalone block here was reset to FirstUseEver by the chain's
-        // final else before the size ever applied.
-        if (_railShift != 0 && !_collapsed)
-        {
-            if (_shiftApplied)
-            {
-                Position = null;
-                _shiftApplied = false;
-            }
-            Size = new Vector2(
-                _lastWidth - _railShift * Views.AppShellView.RailWidth,
-                _lastHeight);
-            SizeCondition = ImGuiCond.Always;
-            _railShift = 0;
-        }
-        // The detach toggle's one-frame reseat: width sheds or regains the
-        // sidebar column while the left edge moves the same amount, so the
-        // content and the inspector hold their screen position.
-        else if (_detachShift != 0 && !_collapsed)
-        {
-            float gs = ImGuiHelpers.GlobalScale;
-            Position = new Vector2(
-                _lastPosition.X + _detachShift * _sidebarWidth * gs,
-                _lastPosition.Y);
-            PositionCondition = ImGuiCond.Always;
-            Size = new Vector2(
-                _lastWidth - _detachShift * _sidebarWidth, _lastHeight);
-            SizeCondition = ImGuiCond.Always;
-            _detachShift = 0;
-            _shiftApplied = true;
-        }
-        else
-        {
-            if (_shiftApplied)
-            {
-                Position = null;
-                _shiftApplied = false;
-            }
-            _detachShift = 0;
-
-            // Collapse and restore go through the Dalamud window size system;
-            // ImGui.SetWindowSize inside Draw loses to it.
-            if (_collapsed)
-            {
-                Size = new Vector2(_lastWidth, AppShellView.CollapsedBarHeight);
-                SizeCondition = ImGuiCond.Always;
-            }
-            else if (_restorePending)
-            {
-                Size = new Vector2(_lastWidth, _savedHeight);
-                SizeCondition = ImGuiCond.Always;
-                _restorePending = false;
-            }
-            else
-            {
-                SizeCondition = ImGuiCond.FirstUseEver;
-            }
-        }
-
-        PushShellStyles();
-    }
-
-    /// <summary>The shell draws its own chassis; keep child regions
-    /// transparent and give the hosted legacy panes the themed widget colors
-    /// they expect. Every PreDraw path ends here — PostDraw pops
-    /// unconditionally.</summary>
-    private static void PushShellStyles()
-    {
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, Vector4.Zero);
-        ImGui.PushStyleColor(ImGuiCol.Text, ActiveTheme.Text);
-        ImGui.PushStyleColor(ImGuiCol.TextDisabled, ActiveTheme.TextDim);
-        ImGui.PushStyleColor(ImGuiCol.Border, ActiveTheme.Border);
-        // Resize feedback — the grip and the lit border edge — is the
-        // theme's accent, never Dalamud's global highlight.
-        ImGui.PushStyleColor(ImGuiCol.ResizeGripHovered, ActiveTheme.Accent);
-        ImGui.PushStyleColor(ImGuiCol.ResizeGripActive, ActiveTheme.Accent);
-        ImGui.PushStyleColor(ImGuiCol.SeparatorHovered, ActiveTheme.Accent);
-        ImGui.PushStyleColor(ImGuiCol.SeparatorActive, ActiveTheme.Accent);
-        ImGui.PushStyleColor(ImGuiCol.Button, ActiveTheme.SurfaceRaised);
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, ActiveTheme.AccentHover);
-        ImGui.PushStyleColor(ImGuiCol.ButtonActive, ActiveTheme.AccentActive);
-        ImGui.PushStyleColor(ImGuiCol.FrameBg, ActiveTheme.SurfaceSunken);
-        ImGui.PushStyleColor(ImGuiCol.Header, ActiveTheme.Accent);
-        ImGui.PushStyleColor(ImGuiCol.HeaderHovered, ActiveTheme.AccentHover);
-        ImGui.PushStyleColor(ImGuiCol.HeaderActive, ActiveTheme.AccentActive);
-
-        // The shell draws the window frame, so the ImGui window must contribute
-        // nothing; the retained shell owns its padding and borders.
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 10f * ImGuiHelpers.GlobalScale);
-    }
-
-    private bool _restorePending;
-
-    private float _lastWidth = DefaultWidth;
-
-    /// <summary>The last primary the inspector-mode snap saw — a NEW
-    /// selection snaps the inspector back to the Target panel.</summary>
-    private Domain.Identity.SelectionId? _lastPrimaryForMode;
-
-    /// <summary>This frame's content-mode SNAPSHOT: the selector writes
-    /// config only, and tabs, layout, and content all read this value —
-    /// one coherent frame, no one-frame settle when the mode flips
-    /// mid-draw.</summary>
-    private int _contentMode;
-
-    private float _lastHeight = DefaultHeight;
-
-    private static WindowSizeConstraints ExpandedSizeConstraints(float minimumWidth)
-        => new()
-        {
-            MinimumSize = new Vector2(minimumWidth, MinHeight),
-            MaximumSize = new Vector2(float.MaxValue, float.MaxValue),
-        };
-
-    /// <summary>The width floor for what is attached this frame: the shared
-    /// 1110px covers sidebar + content + rail; detached mode hands the
-    /// sidebar's column back and keeps the rail.</summary>
-    private float EffectiveMinimumWidth()
-    {
-        float minimum = MinimumWidth;
         var ui = _configuration.Config.UI;
         _vm.ShowTreeGuides = ui.ShowTreeGuides;
         _vm.UndoShortcut = PoserKeybinds.Effective(ui, "Undo");
         _vm.RedoShortcut = PoserKeybinds.Effective(ui, "Redo");
-        if (ui.DetachedShell)
-            minimum -= ActiveTheme.Shell.SidebarDefaultWidth;
-        // A split inspector hands the rail's column back too.
-        if (ui.SplitInspector)
-            minimum -= Views.AppShellView.RailWidth;
-        return minimum;
+        Widgets.FloatingSurface.PushPanelStyle();
     }
-
-    /// <summary>The window rect as of the last drawn frame — the detach
-    /// orchestration reads it to seat the split windows where their parts
-    /// stood.</summary>
-    internal Vector2 LastPosition => _lastPosition;
-
-    internal float LastHeight => _lastHeight;
-
-    /// <summary>Where the rail's top-left stands on screen — the split
-    /// window's seat at the split moment.</summary>
-    internal Vector2 RailSeatScreen => new(
-        _lastPosition.X + (_lastWidth - Views.AppShellView.RailWidth)
-            * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale,
-        _lastPosition.Y);
-
-    internal float LastSidebarWidth => _sidebarWidth;
-
-    /// <summary>+1 detaching (shrink right past the departing sidebar), -1
-    /// merging (grow back left). Applied for one frame by PreDraw so the
-    /// content and the inspector hold their screen position through the
-    /// toggle.</summary>
-    internal void ApplyDetachShift(int direction) => _detachShift = direction;
-
-    /// <summary>+1 splitting (the right edge sheds the departing rail),
-    /// -1 merging (it grows back). One frame, PreDraw, the detach shift's
-    /// twin — the left edge holds, so the content keeps its place.</summary>
-    internal void ApplyRailShift(int direction) => _railShift = direction;
-
-    private int _railShift;
-
-
-    private int _detachShift;
-
-    private bool _shiftApplied;
-
-    private Vector2 _lastPosition;
-
-    /// <summary>Detached mode only: the Inspector window closed from the
-    /// toolbar (or its own X). The window object stays open — it still
-    /// builds the frame's view model and pumps the menus and dialogs the
-    /// whole shell shares — but it shrinks to an inputless pixel and draws
-    /// no chassis until the strip reopens it.</summary>
-    internal bool ContentHidden
-    {
-        get => _contentHidden;
-        set
-        {
-            if (_contentHidden == value)
-                return;
-            _contentHidden = value;
-            if (value)
-            {
-                _hiddenRestoreSize = new Vector2(_lastWidth, _lastHeight);
-                Flags |= ImGuiWindowFlags.NoInputs;
-            }
-            else
-            {
-                Flags &= ~ImGuiWindowFlags.NoInputs;
-                _contentRestorePending = true;
-            }
-        }
-    }
-
-    private bool _contentHidden;
-
-    private bool _contentRestorePending;
-
-    private Vector2 _hiddenRestoreSize;
 
     public override void Draw()
     {
-        float gs = ImGuiHelpers.GlobalScale;
-        _lastWidth = ImGui.GetWindowSize().X / gs;
-        _lastHeight = ImGui.GetWindowSize().Y / gs;
-        _lastPosition = ImGui.GetWindowPos();
         _overlayPresentation.Reconcile(_scene.Snapshot);
         BuildViewModel();
-        // Hidden Inspector: the frame still built everything the parts read,
-        // and the menu/dialog pumps below still run — only the chassis and
-        // its content stay undrawn.
-        // A drag held on the shell's own control keeps the window drawing
-        // through the fade, invisible, so the held item is not torn away.
-        if (!_contentHidden
-            && (!Manipulation.Hidden || Manipulation.ShellDragHeld))
-        {
-            using var manipulationFade = Manipulation.FadeScope();
-            AppShellView.Draw(
-                _vm, ImGui.GetWindowPos(), ImGui.GetWindowSize());
-        }
         DrawShellMenu();
         _contextMenus.DrawActorContextMenu();
-        // The expression row is drawn on the face surface (the pose rail and
-        // the Expression workspace tab), which exists on every tab; its picker
-        // is therefore pumped at the shell. A no-op on the frames the
-        // animation pane already drew the surface for its own rows.
-        _animationPane.DrawExpressionPicker();
         _contextMenus.DrawBoneContextMenu();
-        _properties.DrawBoneMapEditor();
         _contextMenus.DrawOverlayContextMenu();
         _contextMenus.DrawOverlayNodeContextMenu();
         _contextMenus.DrawReferenceImageContextMenu();
@@ -789,18 +413,8 @@ public partial class MainWindow : Window
         _contextMenus.DrawWorldObjectContextMenu();
         _contextMenus.DrawGroupContextMenu();
         _contextMenus.DrawSelectionContextMenu();
-        DrawEntityRenameModal();
         _contextMenus.DrawBonePresetManager();
-        // Both file-dialog pumps live at the shell, so a dialog opened from a
-        // tab or a context menu survives subsequent selection changes.
-        // Keep the same dialogs alive across tabs.
-        _appearancePane.DrawBrowsers();
-        _lightPane.DrawBrowsers();
-        _cameraPane.DrawBrowsers();
-        _poseFileSection.DrawBrowsers();
-        _scenePane.DrawBrowsers();
-        // Advance thumbnail decoding even when the library window is closed.
-        _libraryPane.Tick();
+        _properties.DrawDialogs();
         // Start loading the companion catalog before its picker is needed.
         _companionCatalog.EnsureLoaded();
         // The notice is non-modal like other dialogs; it never locks the game.
@@ -815,6 +429,7 @@ public partial class MainWindow : Window
 
     public void ShowActorLibrary(ActorId? actor)
     {
+        _libraryPane.SelectType((int)PoseLibraryPane.LibraryType.Poses);
         _libraryPane.SetApplyTarget(actor);
         ShowLibrary();
     }
@@ -825,20 +440,11 @@ public partial class MainWindow : Window
 
     internal PoseFileInspectorSection PoseFiles => _poseFileSection;
 
-    internal ScenePane Scene => _scenePane;
-
-    /// <summary>Receives workspace-mode changes; no pane currently needs cleanup here.</summary>
-    private void OnWorkspaceLeft(ShellWorkspace left)
-    {
-        // The library became its own window; no workspace mode remains
-        // that owes a leave-notice.
-        _ = left;
-    }
+    internal EnvironmentPane EnvironmentPanel => _properties.EnvironmentPanel;
 
     public override void PostDraw()
     {
-        ImGui.PopStyleVar(3);
-        ImGui.PopStyleColor(15);
+        Widgets.FloatingSurface.PopPanelStyle();
         base.PostDraw();
     }
 
@@ -849,63 +455,12 @@ public partial class MainWindow : Window
         var primary = _selection.Primary;
 
         _vm.GPoseActive = _gPoseService.IsGPosing;
-        _vm.SidebarWidthPx = _sidebarWidth;
         _vm.OnLibrary = _openLibrary ??= ShowLibrary;
-        _vm.Collapsed = _collapsed;
-        _vm.SidebarCollapsed = _sidebarCollapsed;
-        _vm.InspectorSplit =
-            _configuration.Config.UI.SplitInspector;
-        _vm.Detached =
-            _configuration.Config.UI.DetachedShell;
-        _vm.TitleEntity = TitleEntity(primary);
-        _vm.ContentKind = ContentKind(primary);
-        // The shell's retained per-row state is swept on structural change
-        // only: an identical rescan publishes no new revision, so hover and
-        // interaction identity survive every refresh that changed nothing.
-        _vm.SceneRevision = _scene.Revision;
-        // Snapshot the content mode for this frame. A changed primary selection
-        // returns to target content after the first primary has been observed.
-        var railConfig = _configuration.Config.UI;
-        if (primary is { } primaryNow && primaryNow != _lastPrimaryForMode)
-        {
-            if (_lastPrimaryForMode is not null && railConfig.InspectorMode != 0)
-            {
-                railConfig.InspectorMode = 0;
-                _configuration.Save();
-            }
-            _lastPrimaryForMode = primaryNow;
-        }
-        {
-            // The INSPECTOR is only ever the selected object. The mode
-            // selector swaps the CONTENT side: the selection's tabs, the
-            // environment page, or the scene page.
-            _contentMode = railConfig.InspectorMode;
-            _vm.InspectorMode = _contentMode;
-            _vm.OnInspectorMode = next =>
-            {
-                _configuration.Config
-                    .UI.InspectorMode = next;
-                _configuration.Save();
-            };
-            _vm.DrawRail = _poseRail.Draw;
-        }
 
         _vm.GizmoOperation = (int)_editorState.TransformTool;
         _vm.GizmoSpace = (int)_editorState.TransformOrientation;
         _vm.RotationPivot = (int)_editorState.RotationPivot;
-        // The seg DESCRIBES the primary selected bone — its effective
-        // mode through the one three-tier rule — and the global otherwise.
-        var symmetryConfig =
-            _configuration.Config;
-        var primaryBone = _scene.Selection.Primary?.Bone;
-        _vm.SymmetryMode = primaryBone is { } describedBone
-            ? (int)Domain.Posing.BoneSymmetry.EffectiveMode(
-                symmetryConfig.PerBoneSymmetry,
-                symmetryConfig.BoneSymmetryOverrides,
-                symmetryConfig.AutoLinkPairedBones,
-                _editorState.SymmetryMode,
-                describedBone.CanonicalName)
-            : (int)_editorState.SymmetryMode;
+        _vm.SymmetryMode = (int)_editorState.EffectiveSymmetry(_scene.Selection);
         // The pivot selector appears only where pivot choice changes the
         // active transform meaning: Rotate tool with a resolvable bone
         // selection. Parent needs a valid parent on the effective primary.
@@ -918,21 +473,10 @@ public partial class MainWindow : Window
             _pivotPrimaryIsBone;
         _vm.RotationPivotEnabled = boneRotate;
         _vm.RotationPivotParentAvailable = boneRotate && _pivotParentAvailable;
-        var toolbarActor = SelectedActorId();
-        _vm.AnimationAvailable = toolbarActor is { } animActorId
-            && _animation.IsSupported(animActorId);
-        // The switch's polarity is "animation playing": on unless Poser holds
-        // a zero speed override on the selected actor.
-        _vm.AnimationOn = toolbarActor is not { } animActor
-            || _animation.OverridesFor(animActor).OverallSpeed is not 0f;
-        // The freeze is one process-global code patch held by the scene, so
-        // the switch shows the global state and is live under every selection
-        // and under none: nothing about the patch is per-actor.
-        _vm.PhysicsOn = !_animation.IsPhysicsFrozen;
-        _vm.CanUndo = _cleanTransforms.CanUndo;
-        _vm.CanRedo = _cleanTransforms.CanRedo;
-        _vm.UndoDescription = _cleanTransforms.UndoDescription;
-        _vm.RedoDescription = _cleanTransforms.RedoDescription;
+        _vm.CanUndo = _transformEditing.CanUndo;
+        _vm.CanRedo = _transformEditing.CanRedo;
+        _vm.UndoDescription = _transformEditing.UndoDescription;
+        _vm.RedoDescription = _transformEditing.RedoDescription;
         // Entity creation has two entry points by design (approved shell): the
         // titlebar action and a section header's plus. Every one of them opens
         // the same surface, the spawn browser — the lights and cameras pluses
@@ -945,9 +489,7 @@ public partial class MainWindow : Window
         _sidebar.Build();
         foreach (var (kind, entry) in _worldClasses)
             entry.On = _worldAdoption.IsShown(kind);
-        BuildTabs(primary);
-        ApplyTabLayout(_contentMode
-            switch { 1 => _activeTab, 2 => "Scene", _ => _activeTab });
+        RefreshProperties();
         BuildStatus(primary);
     }
 
@@ -1023,34 +565,13 @@ public partial class MainWindow : Window
         return true;
     }
 
-    private void Undo()
-    {
-        if (_cleanTransforms.CanUndo)
-            _cleanTransforms.Undo();
-    }
-
-    private void Redo()
-    {
-        if (_cleanTransforms.CanRedo)
-            _cleanTransforms.Redo();
-    }
-
-
     private ActorId? SelectedActorId() => _selection.PrimaryActor;
     private SkeletonDescriptor? SelectedSkeleton() =>
         SelectedActorId() is { } id ? ResolveActorDescriptor(id)?.CharacterSkeleton : null;
 
     private readonly IPropCatalog _propService;
 
-    private readonly PropsPane _propsPane;
-
-    private readonly WorldObjectsPane _worldObjectsPane;
-
-
-    private readonly OverlayPane _overlayPane;
-    private readonly Application.Posing.IActorColliderCapture _actorColliderCapture;
-
-    private readonly CompanionSection _companions;
+    internal EntityContextMenus ContextMenus => _contextMenus;
 
     /// <summary>Commands shown in the shell menu.</summary>
     internal enum ShellCommand
@@ -1060,20 +581,12 @@ public partial class MainWindow : Window
         Pose,
         Scene,
         LayoutSeparator,
-        PropertiesPanel,
-        Sidebar,
+        Environment,
+        SceneTree,
         Inspector,
         SettingsSeparator,
         ReportIssue,
         OpenSettings,
     }
 
-    private void OpenEntityRename(
-        string title, string current, Action<string> apply) =>
-        _names.Open(title, current, apply);
-
-    /// <summary>The light/camera rename modal. The apply hook captured the
-    /// live entity at open; a stale entity write is a no-op on an invalid
-    /// native, exactly as the pane's own name row would be.</summary>
-    private void DrawEntityRenameModal() => _names.Draw();
 }

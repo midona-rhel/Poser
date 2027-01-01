@@ -53,8 +53,12 @@ public sealed class SpawnBrowserWindow : Window
     private readonly IPropCatalog _propService;
     private readonly LightPane _lightPane;
     private readonly CameraPane _cameraPane;
-    private readonly ISpawnCatalogService _catalog;
-    private readonly SelectionSession _selection;
+    // Minions, mounts and fashion accessories: the same list the attach
+    // picker uses, built on a worker thread and listed once it arrives.
+    private readonly global::Poser.Application.Companions.CompanionCatalog _companions;
+    private readonly ICompanionCatalogLoader _companionLoader;
+    private int _companionsListed = -1;
+    private readonly CurrentSelection _selection;
     private readonly ConfigurationService _configuration;
     private readonly ReferenceImageSession _referenceImages;
 
@@ -105,14 +109,15 @@ public sealed class SpawnBrowserWindow : Window
         SceneSession scene,
         IPropCatalog propService,
         PropertiesContent properties,
-        ISpawnCatalogService catalog,
-        SelectionSession selection,
+        global::Poser.Application.Companions.CompanionCatalog companions,
+        ICompanionCatalogLoader companionLoader,
+        CurrentSelection selection,
         ConfigurationService configuration,
         ITextureProvider textures,
         UserNotices notices,
         ReferenceImageSession referenceImages,
         global::Poser.Application.Library.IPoseLibraryService library,
-        Application.Library.ILibrarySceneActions libraryScene,
+        Application.Library.LibrarySceneActions libraryScene,
         IWorldAssetCatalog assets,
         global::Poser.Application.Appearance.ModelCatalog modelCatalog,
         IModelCatalogLoader modelLoader,
@@ -129,7 +134,8 @@ public sealed class SpawnBrowserWindow : Window
         // The main surface's panes: the browser opens their dialogs.
         _lightPane = properties.LightPanel;
         _cameraPane = properties.CameraPanel;
-        _catalog = catalog;
+        _companions = companions;
+        _companionLoader = companionLoader;
         _selection = selection;
         _configuration = configuration;
         _notices = notices;
@@ -208,7 +214,7 @@ public sealed class SpawnBrowserWindow : Window
         {
             _vm.Frozen = !_vm.Frozen;
             _configuration.Config.SpawnFrozen = _vm.Frozen;
-            _configuration.ApplyChange();
+            _configuration.Save();
         };
     }
 
@@ -233,6 +239,8 @@ public sealed class SpawnBrowserWindow : Window
 
     public override void OnOpen()
     {
+        _companionLoader.EnsureLoaded();
+        _companionLoader.Retry();
         // No rescan here: the index scans once at startup and every save
         // tells it — the Draw revision check re-lists whenever it moves.
         BuildRows();
@@ -253,8 +261,7 @@ public sealed class SpawnBrowserWindow : Window
         // its WindowPadding and every full-bleed fill and rule is cut off
         // the edges (user 2026-08-11: "nothing is really reaching the
         // edge"). Same contract as MainWindow's shell.
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
+        FloatingSurface.PushPanelStyle();
 
         float width = SpawnBrowserView.MeasureWidth();
         Size = new Vector2(width, SpawnBrowserView.DesignHeight);
@@ -279,15 +286,16 @@ public sealed class SpawnBrowserWindow : Window
         }
     }
 
-    public override void PostDraw() => ImGui.PopStyleVar(2);
+    public override void PostDraw() => FloatingSurface.PopPanelStyle();
 
     public override void Draw() => DrawPortal();
 
     private void DrawPortal()
     {
         // A scan that finished while the window is open re-lists the saved
-        // objects live, and the NPC catalog's background publication
-        // re-lists the same way — one int compare each per frame. BuildRows
+        // objects live, and the minion and mount list and the NPC catalog
+        // arriving from the background re-list the same way, one compare
+        // each per frame. BuildRows
         // owns ALL the clearing: a rebuild trigger that cleared some lists
         // at its call site and not others desynced rows from their tabs
         // and crashed the filter (2026-08-31).
@@ -295,6 +303,7 @@ public sealed class SpawnBrowserWindow : Window
         bool cacheLanded = !_catalogRowsSeated
             && _catalogRowsTask is { IsCompletedSuccessfully: true };
         if (cacheLanded
+            || _companions.Count != _companionsListed
             || _modelCatalog.PublicationVersion != _modelCatalogVersion
             || _library.Snapshot.Revision != _libraryRevision)
         {
@@ -388,8 +397,9 @@ public sealed class SpawnBrowserWindow : Window
 
     // ── the list ─────────────────────────────────────────────────────────
 
-    /// <summary>Every row, minted once: the catalog is the sheets' whole
-    /// admissible set and cannot change inside a session.</summary>
+    /// <summary>Builds every row. Runs when the window opens, and again when
+    /// a list that loads in the background arrives (minions and mounts, NPC
+    /// models, effects and furniture) or the library is rescanned.</summary>
     private void BuildRows()
     {
         if (_built)
@@ -532,10 +542,11 @@ public sealed class SpawnBrowserWindow : Window
             rows.Add(ActionRow(shape.Item1, SpawnBrowserTab.Overlays,
                 "##spawn-collider-" + shape.Item2, "IK collider: " + shape.Item2, TablerIcon.Cube));
 
-        var entries = _catalog.Entries;
+        var entries = _companions.Entries;
+        _companionsListed = entries.Count;
         for (int i = 0; i < entries.Count; i++)
         {
-            var entry = entries[i];
+            var entry = SpawnCatalogEntry.From(entries[i]);
             rows.Add(new SpawnActionDescriptor(
                 "##spawn-catalog-" + i.ToString(CultureInfo.InvariantCulture),
                 entry.Name,
@@ -645,7 +656,7 @@ public sealed class SpawnBrowserWindow : Window
     }
 
     private readonly global::Poser.Application.Library.IPoseLibraryService _library;
-    private readonly Application.Library.ILibrarySceneActions _libraryScene;
+    private readonly Application.Library.LibrarySceneActions _libraryScene;
     private readonly IWorldAssetCatalog _assets;
     private readonly global::Poser.Application.Appearance.ModelCatalog
         _modelCatalog;
@@ -843,7 +854,8 @@ public sealed class SpawnBrowserWindow : Window
             _caption = _captionCount.ToString(CultureInfo.InvariantCulture)
                 + (filtered ? " matches" : " spawnables");
         }
-        _vm.Status = _caption;
+        // A failed minion and mount list says why it is missing, in place of the count.
+        _vm.Status = _companionLoader.LastError ?? _caption;
     }
 
     // ── activation ───────────────────────────────────────────────────────
@@ -884,7 +896,11 @@ public sealed class SpawnBrowserWindow : Window
 
     private void SpawnActor(ActorCreationRequest request, string label)
     {
-        var created = _creation.CreateActor(request);
+        SelectCreated(_creation.CreateActor(request), label);
+    }
+
+    private void SelectCreated(SceneCreationResult created, string label)
+    {
         if (created.Handle is { } handle) SelectSpawned(handle);
         else _notices.Report(new Outcome(false, created.Detail), label);
     }
@@ -896,16 +912,16 @@ public sealed class SpawnBrowserWindow : Window
         switch (action)
         {
             case SpawnActionId.NewActor:
-                SelectSpawned(_creation.CreateActor(new()).Handle);
+                SpawnActor(new(), label);
                 return;
             case SpawnActionId.NewActorCompanion:
-                SelectSpawned(_creation.CreateActor(new(ReserveCompanionSlot: true)).Handle);
+                SpawnActor(new(ReserveCompanionSlot: true), label);
                 return;
             case SpawnActionId.CloneActor:
             case SpawnActionId.CloneActorPosed:
                 if (SelectedActor() is { } source)
-                    SelectSpawned(_creation.Duplicate(SelectionId.ForActor(source.Id),
-                        withPose: action == SpawnActionId.CloneActorPosed).Handle);
+                    _pendingCreation.DuplicateAndSelect(SelectionId.ForActor(source.Id),
+                        withPose: action == SpawnActionId.CloneActorPosed, freezeActor: _configuration.Config.SpawnFrozen);
                 return;
             case SpawnActionId.Prop:
             {
@@ -987,8 +1003,7 @@ public sealed class SpawnBrowserWindow : Window
                         SpawnActionId.OverlayStatus => OverlayNodeKind.Status,
                         _ => OverlayNodeKind.Talk,
                     });
-                if (result.Handle is { } overlay) SelectSpawned(overlay);
-                else _notices.Report(new Outcome(false, result.Detail), label);
+                SelectCreated(result, label);
                 return;
             }
             case SpawnActionId.LightSpot:
@@ -1002,7 +1017,7 @@ public sealed class SpawnBrowserWindow : Window
                     SpawnActionId.LightDirectional => LightKind.Directional,
                     _ => LightKind.Spot,
                 };
-                SelectSpawned(_creation.CreateLight(kind).Handle);
+                SelectCreated(_creation.CreateLight(kind), label);
                 return;
             case SpawnActionId.LightFromFile:
                 // The pane owns the dialog and the import's own selection; it
@@ -1015,12 +1030,7 @@ public sealed class SpawnBrowserWindow : Window
             {
                 var created = _creation.CreateCamera(
                     action == SpawnActionId.CameraFree ? CameraKind.Free : CameraKind.Game);
-                if (created.Handle is null)
-                {
-                    _notices.Report(new Outcome(false, created.Detail), label);
-                    return;
-                }
-                SelectSpawned(created.Handle);
+                SelectCreated(created, label);
                 return;
             }
             case SpawnActionId.CameraFromFile:

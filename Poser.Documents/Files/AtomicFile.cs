@@ -26,6 +26,9 @@ internal sealed class AtomicWriteOptions
     /// <summary>False refuses an existing destination instead of replacing it.</summary>
     public bool Overwrite { get; init; } = true;
 
+    /// <summary>For edits, only replace the version that was opened.</summary>
+    public string? ExpectedDigest { get; init; }
+
     /// <summary>Validates the flushed temp; returns the failure detail or null.</summary>
     public Func<string, string?>? VerifyTemporary { get; init; }
 
@@ -178,7 +181,7 @@ internal static class AtomicFile
             else
             {
                 stamp = observed;
-                existing = options.Overwrite && fileSystem.Exists(fullDestination);
+                existing = options.ExpectedDigest != null || options.Overwrite && fileSystem.Exists(fullDestination);
             }
         }
         catch (AtomicWriteRefusedException ex)
@@ -214,6 +217,9 @@ internal static class AtomicFile
         try
         {
             Before(options, phase, destination);
+            if (options.ExpectedDigest is { } expected && StampOf(fileSystem, destination)?.Digest != expected)
+                return CleanupPrecommitFailure(fileSystem, options, AtomicWriteResult.Failed(
+                    phase, "The file changed. Open it again before saving.", destination), temporary);
             fileSystem.Replace(temporary, destination, backup);
             if (!Matches(fileSystem, destination, stamp))
             {

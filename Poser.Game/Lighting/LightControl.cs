@@ -1,5 +1,6 @@
 using Poser.Application.Presentation;
 using Poser.Application.Transforms;
+using Poser.Game.Transforms;
 using Poser.Domain;
 using Poser.Domain.Identity;
 using Poser.Game.Presentation;
@@ -22,12 +23,11 @@ public sealed class LightControl : ILightControl
         _bindings = bindings;
         _lighting = lighting;
         _parenting = parenting;
-        Gobos = Array.AsReadOnly(lighting.Gobos.Select(g => new LightGobo(g.Path, g.Name)).ToArray());
         _values = new(journal, new HandleValuePort<LightId, ILight>(Resolve, SelectionId.ForLight,
             light => light.IsValid, history, LightAccessors.Create(lighting), Unavailable), Unavailable);
     }
 
-    public IReadOnlyList<LightGobo> Gobos { get; }
+    public IReadOnlyList<LightGobo> Gobos => _lighting.Gobos;
 
     private ILight? Resolve(LightId id) =>
         _bindings.Resolve(id) is { Success: true, Value: { IsValid: true } light } ? light : null;
@@ -66,8 +66,6 @@ public sealed class LightControl : ILightControl
 
     public Outcome ApplyGobo(LightId id, uint index)
     {
-        if (Resolve(id) is null)
-            return new(false, Unavailable);
         if (index >= Gobos.Count)
             return new(false, "The gobo is not available.");
         return _values.Set(id, LightProperties.Gobo, Gobos[(int)index].Path);

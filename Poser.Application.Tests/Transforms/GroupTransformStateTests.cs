@@ -1,7 +1,9 @@
 using System.Numerics;
+using NSubstitute;
 using Poser.Application.Scene;
 using Poser.Application.Selection;
 using Poser.Application.Transforms;
+using Poser.Application.Viewport;
 using Poser.Domain.Identity;
 using Poser.Domain.Posing;
 using Poser.Domain.Scene;
@@ -149,6 +151,16 @@ public sealed class GroupTransformStateTests
         Assert.True(before.ContentEquals(f.Snapshot));
         Assert.False(f.History.CanUndo);
         Assert.True(f.History.CanRedo);
+
+        f.FailRestore = true;
+        Assert.False(f.Journal.Redo().Success);
+        Assert.NotNull(f.Service.PendingRecovery);
+        f.Service.EndSession();
+        f.FailRestore = false;
+        Assert.Null(f.Service.RecoverPending());
+        Assert.False(f.History.CanRedo);
+        Assert.True(before.ContentEquals(f.Snapshot));
+        Assert.True(f.Service.Cancel(f.Begin()).Success);
     }
 
     [Fact]
@@ -177,7 +189,7 @@ public sealed class GroupTransformStateTests
         f.Groups.ActiveGroupId = child.Id;
         foreach (var member in child.Members) f.Selection.Add(member);
         var initial = f.State.NamedSnapshot(child.Id)!;
-        var targets = child.Members.Select(GroupTransformCoordinator.Target).Select(target => target!.Value).ToArray();
+        var targets = child.Members.Select(TransformTargetResolver.Target).Select(target => target!.Value).ToArray();
         var begin = f.Service.Begin(new(targets, TransformOperation.Universal, TransformSpace.World,
             PivotMode.Centroid, GroupId: child.Id, IsGroupTransform: true));
         Assert.True(begin.Success, begin.Detail);
@@ -225,9 +237,46 @@ public sealed class GroupTransformStateTests
     private static PoseTransform Pose(Vector3 position) =>
         PoseTransform.CreateChecked(position, Quaternion.Identity, Vector3.One);
 
-    private sealed class Fixture : IGroupTransformSource, ITransformRuntimePort, IDisposable
+    [Fact]
+    public void A_drag_blocks_global_and_selected_history_without_discarding_the_step()
     {
-        public readonly SelectionSession Selection = new();
+        foreach (bool deferred in new[] { false, true })
+        foreach (bool redo in new[] { false, true })
+        foreach (bool selected in new[] { false, true })
+        {
+            using var f = new Fixture();
+            var actor = f.Selected[0];
+            int attempts = 0;
+            bool Apply() { attempts++; return true; }
+            var step = new JournalStep("Earlier edit", Apply, Apply)
+            {
+                AffectedEntities = [actor],
+                CompleteReplay = deferred ? (_, _, _, done) => done(GestureResult.Ok()) : null,
+            };
+            f.History.Append(step);
+            if (redo) Assert.True(f.Journal.Undo().Success);
+            int baseline = attempts;
+            var drag = f.Begin();
+            GestureResult Replay(SelectionId? target) => redo ? f.Journal.Redo(target) : f.Journal.Undo(target);
+            SelectionId? target = selected ? actor : null;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                var refusal = Replay(target);
+                Assert.False(refusal.Success);
+                Assert.Contains("Cancel the active gesture", refusal.Detail);
+            }
+            Assert.Empty(f.Notices);
+            Assert.Equal(baseline, attempts);
+            Assert.Same(step, redo ? f.History.PeekRedo() : f.History.PeekUndo());
+            Assert.True(f.Service.Cancel(drag).Success);
+            Assert.True(Replay(target).Success);
+            Assert.Equal(baseline + 1, attempts);
+        }
+    }
+
+    private sealed class Fixture : ITransformRuntimePort, IDisposable
+    {
+        public readonly CurrentSelection Selection = new();
         public readonly SceneSession Scene;
         public readonly SceneGroups Groups = new();
         public readonly GroupTransformState State = new();
@@ -235,13 +284,13 @@ public sealed class GroupTransformStateTests
         public readonly GroupTransformCoordinator Coordinator;
         public readonly TransformGestureService Service;
         public readonly UndoJournal Journal;
+        public readonly Fixtures.NoticeLog Notices = new();
         public Dictionary<TransformTargetId, PoseTransform> Live = new();
         public TransformTargetId[] Targets;
         public SelectionId[] Selected => Targets.Select(target => SelectionId.ForActor(target.Actor!.Value)).ToArray();
         public Quaternion Camera = Quaternion.CreateFromAxisAngle(Vector3.UnitY, .7f);
         public int FrameReads, Writes;
         public bool FailApply, FailRestore;
-        public TransformTargetId? Refused;
         public GroupTransformSnapshot Snapshot => State.Snapshot(null, Targets)!;
         private ulong _revision;
         public Fixture(int count = 2, bool noncollinear = false)
@@ -251,10 +300,19 @@ public sealed class GroupTransformStateTests
             for (int i = 0; i < count; i++) Live[Targets[i]] = Pose(new(i * 2, 0, 0));
             if (noncollinear) Live[Targets[2]] = Pose(new(1, 3, 2));
             Publish();
-            Coordinator = new(Scene, Groups, State, this);
-            Service = new(Scene, this, History, groupTransforms: State, groupSource: this,
-                groupCoordinator: Coordinator);
-            Journal = new(History, Service, _ => true, new Fixtures.NoticeLog());
+            var viewport = Substitute.For<IViewportReads>();
+            viewport.GetModelTransform(Arg.Any<TransformTargetId>())
+                .Returns(call => Read((TransformTargetId)call[0]));
+            var camera = Substitute.For<ICameraProjection>();
+            camera.GetViewMatrix().Returns(_ =>
+            {
+                FrameReads++;
+                Matrix4x4.Invert(Matrix4x4.CreateFromQuaternion(Camera), out var view);
+                return view;
+            });
+            Coordinator = new(Scene, Groups, State, viewport, camera, History);
+            Service = new(Scene, this, History, groupCoordinator: Coordinator);
+            Journal = new(Service, _ => true, Notices);
             foreach (var member in Selected) Selection.Add(member);
         }
         public void Publish() => Assert.True(Scene.TryRefresh(new SceneSnapshot(++_revision,
@@ -288,12 +346,6 @@ public sealed class GroupTransformStateTests
         }
         public PoseTransform? Read(TransformTargetId target) =>
             Live.TryGetValue(target, out var pose) ? pose : null;
-        public string? Refusal(TransformTargetId target) => target == Refused ? "Attached light" : null;
-        public bool TryFrame(Vector3 origin, out GroupTransformFrame frame)
-        {
-            FrameReads++;
-            frame = new(origin, Camera); return true;
-        }
         public TransformTargetId? CurrentTarget(TransformTargetId target) =>
             Live.Keys.Cast<TransformTargetId?>().FirstOrDefault(current =>
                 current!.Value.Kind == target.Kind

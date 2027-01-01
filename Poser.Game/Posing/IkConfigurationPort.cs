@@ -1,5 +1,6 @@
 using Dalamud.Plugin.Services;
 using Poser.Application.Posing;
+using Poser.Application.Scene;
 using Poser.Application.Transforms;
 using Poser.Domain;
 using Poser.Domain.Identity;
@@ -11,29 +12,36 @@ namespace Poser.Game.Posing;
 
 /// <summary>
 /// Reads and changes a bone's IK settings and targets, and records each change
-/// as an undo step. Each call looks the bone up again, so a redrawn actor's new
-/// bones are used. The posing service checks and stores the settings.
+/// as an undo step. Undo and redo look the bone up again before they write: a
+/// redraw gives the actor's skeleton a new id, and removing the actor and
+/// bringing it back with undo gives it a new actor id. The posing service
+/// checks and stores the settings.
 /// </summary>
 public sealed class IkConfigurationPort : IIkConfigurationPort
 {
     private readonly StableBindingRegistry _bindings;
     private readonly IBonePosingService _bonePosing;
-    private readonly IPluginLog _log;
-
+    private readonly SceneSession _scene;
     private readonly ValueJournal _journal;
     private readonly IIkBake _bake;
+    private readonly IActorReplacements _replacements;
+    private readonly IPluginLog _log;
 
     public IkConfigurationPort(
         StableBindingRegistry bindings,
         IBonePosingService bonePosing,
+        SceneSession scene,
         ValueJournal journal,
         IIkBake bake,
+        IActorReplacements replacements,
         IPluginLog log)
     {
         _bindings = bindings;
         _bonePosing = bonePosing;
+        _scene = scene;
         _journal = journal;
         _bake = bake;
+        _replacements = replacements;
         _log = log;
     }
 
@@ -55,12 +63,16 @@ public sealed class IkConfigurationPort : IIkConfigurationPort
         config = Get(target) ?? config; // Record the stored settings, with the target filled in.
         if (!result.Success || before is null || before == config)
             return result;
+        var endBone = Track(target);
+        var handles = TrackedBone.Handles(_replacements, _scene, before, config);
         _journal.Record(target.ToSelectionId(),
             config.Enabled == before.Enabled ? "Set IK" : config.Enabled ? "Enable IK" : "Disable IK",
-            before, config, next => Write(target, next),
-            () => target.Bone is { } bone && _bindings.Resolve(bone).Success);
+            before, config, next => endBone.Run(current => Write(current, handles(next))));
         return result;
     }
+
+    private TrackedBone Track(TransformTargetId target) =>
+        TrackedBone.Track(target.Bone!.Value, _replacements, _scene);
 
     /// <summary>True when this bone can use IK.</summary>
     public bool IsSupported(TransformTargetId target) => Get(target) != null;
@@ -117,7 +129,7 @@ public sealed class IkConfigurationPort : IIkConfigurationPort
     }
 
     public Outcome SetBoneTarget(
-        TransformTargetId target, global::Poser.Domain.Identity.BoneId bone)
+        TransformTargetId target, BoneId bone)
     {
         if (Get(target) is { Solver: IkSolver.Fabrik or IkSolver.Rope, Fabrik: not null })
             return SetFabrikTarget(target, IkTargetMode.Bone, bone);
@@ -140,17 +152,23 @@ public sealed class IkConfigurationPort : IIkConfigurationPort
     {
         var before = Following(target);
         var result = pick();
-        if (result.Success && before is { } previous && Following(target) is { } now)
-            _journal.Record(target.ToSelectionId(), description, previous, now,
-                next => next.Bone is { } bone ? WriteBoneTarget(target, bone)
-                    : next.Entity is { } entity ? WriteEntityTarget(target, entity)
-                    : Write(target, next.Config),
-                () => target.Bone is { } endpoint && _bindings.Resolve(endpoint).Success);
+        if (!result.Success || before is not { } previous || Following(target) is not { } now)
+            return result;
+        var endBone = Track(target);
+        // The bone followed before and the one followed after can be on other actors.
+        var followedBefore = previous.Bone is { } previousBone ? Track(TransformTargetId.ForBone(previousBone)) : null;
+        var followedAfter = now.Bone is { } nextBone ? Track(TransformTargetId.ForBone(nextBone)) : null;
+        _journal.Record(target.ToSelectionId(), description, previous, now,
+            next => endBone.Run(current =>
+                next.Bone is { } bone ? (bone == previous.Bone ? followedBefore! : followedAfter!).Run(
+                    followed => WriteBoneTarget(current, followed.Bone!.Value))
+                : next.Entity is { } entity ? WriteEntityTarget(current, entity)
+                : Write(current, next.Config)));
         return result;
     }
 
     private Outcome WriteBoneTarget(
-        TransformTargetId target, global::Poser.Domain.Identity.BoneId bone)
+        TransformTargetId target, BoneId bone)
     {
         if (target.Bone is not { } endpointId)
             return Outcome.Fail("IK configuration requires a bone target.");
@@ -171,7 +189,7 @@ public sealed class IkConfigurationPort : IIkConfigurationPort
         return Outcome.Ok();
     }
 
-    public global::Poser.Domain.Identity.BoneId? BoneTarget(TransformTargetId target)
+    public BoneId? BoneTarget(TransformTargetId target)
     {
         if (Get(target) is { Solver: IkSolver.Fabrik or IkSolver.Rope, Fabrik: { } control })
             return control.Handle.Bone;
@@ -214,10 +232,11 @@ public sealed class IkConfigurationPort : IIkConfigurationPort
         // undo. Redo uses that reading, not a new one from whatever the pose is later.
         if (target.Bone is { } id && _bindings.Resolve(id) is { Success: true, Value: { } endpoint })
             config = _bonePosing.PrepareIkConfiguration(endpoint, config);
+        var endBone = Track(target);
+        var handles = TrackedBone.Handles(_replacements, _scene, initial, config);
         var result = _journal.Adjust((target, "IK"), "Set IK",
             () => Get(target) ?? initial,
-            next => Write(target, next), config,
-            () => target.Bone is { } bone && _bindings.Resolve(bone).Success);
+            next => endBone.Run(current => Write(current, handles(next))), config);
         return new Outcome(result.Success, result.Detail);
     }
 

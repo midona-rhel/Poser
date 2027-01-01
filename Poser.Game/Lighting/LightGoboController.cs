@@ -1,25 +1,16 @@
 using System;
-using System.Collections.Generic;
+using Poser.Domain;
 using System.Runtime.CompilerServices;
 using System.Text;
 using Dalamud.Game;
 using Dalamud.Plugin.Services;
-using Poser.Domain.Scene;
-using Poser.Game.Services;
+using Poser.Application.Presentation;
 
 namespace Poser.Game.Lighting;
 
-/// <summary>
-/// Projected light textures (gobos): the native set-texture/classify pair,
-/// the embedded library, and the apply/clear/adopt writes on one light.
-/// Availability is tracked apart from the light factory's on purpose: a patch
-/// that only breaks the texture pair must cost gobos, not lights.
-/// </summary>
+/// <summary>Loads projected textures and releases the game's texture reference on replacement.</summary>
 internal sealed unsafe class LightGoboController
 {
-    private readonly IFramework _framework;
-    private readonly IPluginLog _log;
-
     /// <summary>Assigns a resource path as the light's projected texture.</summary>
     private readonly delegate* unmanaged<GameLight*, uint*, byte*, byte> _setLightTexture;
 
@@ -27,12 +18,8 @@ internal sealed unsafe class LightGoboController
     /// the texture assignment takes as its second argument.</summary>
     private readonly delegate* unmanaged<uint*, byte*, uint*> _classifyPath;
 
-    public LightGoboController(ISigScanner sigScanner, IFramework framework, IPluginLog log)
+    public LightGoboController(ISigScanner sigScanner, IPluginLog log)
     {
-        _framework = framework;
-        _log = log;
-        Gobos = GoboLibrary.Load();
-
         var textureAddress = LightingService.TryScan(
             sigScanner,
             log,
@@ -48,96 +35,63 @@ internal sealed unsafe class LightGoboController
             _setLightTexture =
                 (delegate* unmanaged<GameLight*, uint*, byte*, byte>)texture;
             _classifyPath = (delegate* unmanaged<uint*, byte*, uint*>)classify;
-            AreGobosAvailable = Gobos.Count > 0;
         }
     }
 
-    public IReadOnlyList<GoboEntry> Gobos { get; }
-
-    /// <summary>False when either gobo signature failed or the embedded
-    /// library is empty; the light service itself stays usable.</summary>
-    public bool AreGobosAvailable { get; }
-
-    public bool ApplyGobo(Light typed, GoboEntry gobo)
+    public Outcome ApplyGoboPath(Light light, string path)
     {
-        if (!AreGobosAvailable)
-            return false;
-        if (!_framework.IsInFrameworkUpdateThread)
+        if (!LightProperties.SupportsGobo(light.Kind))
+            return new(false, "Only spot and area lights can project textures.");
+        var previous = light.GoboPath;
+        if (previous == path)
+            return Outcome.Ok();
+        if (_setLightTexture == null || _classifyPath == null)
+            return new(false, "Projected textures are unavailable.");
+        if (SetTexture(light, path))
+            return Outcome.Ok();
+        if (previous == null || !SetTexture(light, previous))
         {
-            _log.Warning("LightingService: gobos must be applied on the framework thread");
-            return false;
+            ClearGoboNative(light);
+            if (previous != null)
+                return new(false, "The game refused both the new texture and the previous one.");
         }
-        if (!SupportsGobo(typed.Kind))
-            return false;
-
-        return ApplyGoboPath(typed, gobo.Path);
+        return new(false, $"The game refused the gobo '{path}'.");
     }
-
-    /// <summary>Only spot and area lights project a texture; the game ignores
-    /// it on the other two kinds.</summary>
-    public static bool SupportsGobo(LightKind kind) =>
-        kind is LightKind.Spot or LightKind.Area;
 
     [SkipLocalsInit]
-    public bool ApplyGoboPath(Light light, string path)
+    private bool SetTexture(Light light, string path)
     {
-        if (!AreGobosAvailable || string.IsNullOrEmpty(path))
-            return false;
-
-        var native = light.NativePtr;
-        if (native == null)
-            return false;
-
-        // The native assignment early-returns when a texture handle is already
-        // present, so any previous gobo has to be released first.
+        // The game's texture call does nothing while the light already has a
+        // texture, so the old one is taken off first.
         ClearGoboNative(light);
+        var native = light.NativePtr;
 
-        try
+        var byteCount = Encoding.UTF8.GetByteCount(path);
+        Span<byte> buffer = byteCount > 511
+            ? (Span<byte>)new byte[byteCount + 1]
+            : stackalloc byte[512];
+        Encoding.UTF8.GetBytes(path.AsSpan(), buffer);
+        buffer[byteCount] = 0;
+
+        byte result;
+        fixed (byte* pathPtr = buffer)
         {
-            var byteCount = Encoding.UTF8.GetByteCount(path);
-            Span<byte> buffer = byteCount > 511
-                ? (Span<byte>)new byte[byteCount + 1]
-                : stackalloc byte[512];
-            Encoding.UTF8.GetBytes(path.AsSpan(), buffer);
-            buffer[byteCount] = 0;
-
-            fixed (byte* pathPtr = buffer)
-            {
-                var category = 0xFFFFFFFFu;
-                _classifyPath(&category, pathPtr);
-                var result = _setLightTexture(native, &category, pathPtr);
-
-                native->UpdateRender();
-                native->Update();
-
-                if (result == 0)
-                {
-                    _log.Warning(
-                        $"LightingService: the game refused gobo '{path}' for light '{light.Name}'");
-                    return false;
-                }
-            }
-
-            light.SetGoboPath(path);
-            return true;
+            var category = 0xFFFFFFFFu;
+            _classifyPath(&category, pathPtr);
+            result = _setLightTexture(native, &category, pathPtr);
         }
-        catch (Exception ex)
-        {
-            _log.Error($"LightingService: failed to apply gobo '{path}': {ex.Message}");
+        native->UpdateRender();
+        native->Update();
+        if (result == 0)
             return false;
-        }
+        light.SetGoboPath(path);
+        return true;
     }
 
-    public void ClearGoboNative(Light light)
+    public static void ClearGoboNative(Light light)
     {
         var native = light.NativePtr;
-        if (native == null)
-        {
-            light.SetGoboPath(null);
-            return;
-        }
-
-        try
+        if (native != null)
         {
             if (native->ProjectedCubemapTexture != null)
             {
@@ -147,33 +101,18 @@ internal sealed unsafe class LightGoboController
             if (native->LightRenderObject != null)
                 native->LightRenderObject->Texture = null;
         }
-        catch (Exception ex)
-        {
-            _log.Error($"LightingService: failed to clear a gobo: {ex.Message}");
-        }
-
         light.SetGoboPath(null);
     }
 
-    /// <summary>Records the original projected texture path for a supported light kind.
-    /// The path need not appear in the embedded library.</summary>
-    public void AdoptGobo(Light light, GameLight* original)
+    /// <summary>Records the texture a world light already projects, so the
+    /// light that replaces it shows the same gobo. The texture doesn't have to
+    /// be one of Poser's gobos.</summary>
+    public static void AdoptGobo(Light light)
     {
-        if (!AreGobosAvailable || original->ProjectedCubemapTexture == null)
+        if (light.NativePtr->ProjectedCubemapTexture == null || !LightProperties.SupportsGobo(light.Kind))
             return;
-
-        string path;
-        try
-        {
-            path = original->ProjectedCubemapTexture->FileName.ToString();
-        }
-        catch (Exception)
-        {
-            return;
-        }
-
-        if (string.IsNullOrEmpty(path) || !SupportsGobo(light.Kind))
-            return;
-        light.SetGoboPath(path);
+        var path = light.NativePtr->ProjectedCubemapTexture->FileName.ToString();
+        if (!string.IsNullOrEmpty(path))
+            light.SetGoboPath(path);
     }
 }

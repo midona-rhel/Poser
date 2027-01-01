@@ -21,7 +21,6 @@ namespace Poser.UI.Widgets;
 public sealed class SearchPicker<T> where T : class
 {
     /// <summary>Caption band height.</summary>
-    private const float PickerHeaderHeight = 40f;
 
     /// <summary>Search row height.</summary>
     private const float PickerSearchHeight = 36f;
@@ -47,11 +46,6 @@ public sealed class SearchPicker<T> where T : class
     /// <summary>Vertical list padding.</summary>
     private const float PickerListVPad = 4f;
 
-    /// <summary>Right padding for the search clear button.</summary>
-    private const float PickerSearchClearPad = 6f;
-
-    /// <summary>Search field inner padding.</summary>
-    private const float PickerSearchInnerPad = 10f;
 
     /// <summary>Selection-mark size and stroke.</summary>
     private const float PickerCheckGlyph = 10f;
@@ -118,6 +112,8 @@ public sealed class SearchPicker<T> where T : class
     private IReadOnlySet<string>? _selectedKeys;
     private Action<T, bool>? _onToggle;
     private string? _loadError;
+    private string? _progress;
+    private ProgressDelay _delay;
     private PickerOptions<T> _options;
 
     // Draw callbacks share this per-frame state.
@@ -190,7 +186,7 @@ public sealed class SearchPicker<T> where T : class
     /// <summary>Updates options for an open surface.</summary>
     public void Update(in PickerOptions<T> options)
     {
-        if (ImGui.IsPopupOpen(_popupId))
+        if (_openRequested || IsOpen)
             _options = options;
     }
 
@@ -209,11 +205,11 @@ public sealed class SearchPicker<T> where T : class
             _selectedKeys = selectedKeys;
     }
 
-    /// <summary>Updates the visible loading or failure status.</summary>
-    public void SetLoadStatus(string? loadError)
+    public void SetLoadStatus(string? error, string? progress)
     {
-        if (ImGui.IsPopupOpen(_popupId))
-            _loadError = loadError;
+        if (!_openRequested && !IsOpen) return;
+        _loadError = error;
+        _progress = progress;
     }
 
     /// <summary>Draws the surface and returns a single-select result.</summary>
@@ -241,9 +237,9 @@ public sealed class SearchPicker<T> where T : class
             theme.Picker.MinimumRows,
             theme.Picker.MaximumRows);
         // Height includes chrome, list padding, and visible row bodies.
-        _listHeight = PickerListVPad * 2f + rows * PickerRowHeight;
+        _listHeight = PickerListVPad * 2f + rows * PickerRowPitch;
         float panelHeight =
-            (_caption is null ? 0f : PickerHeaderHeight)
+            (_caption is null ? 0f : theme.Floating.BarHeight)
             + StripCount() * StripHeight()
             + PickerSearchHeight
             + _listHeight;
@@ -288,6 +284,8 @@ public sealed class SearchPicker<T> where T : class
         if (key != null)
             _key = key;
         _loadError = loadError;
+        _progress = null;
+        _delay = default;
         _options = options;
         // Each open starts with an empty query. Callers retain strip state.
         _query = string.Empty;
@@ -332,23 +330,14 @@ public sealed class SearchPicker<T> where T : class
 
         if (_caption is { } caption)
         {
-            var band = new Vector2(_panelWidth, PickerHeaderHeight) * scale;
+            var band = new Vector2(_panelWidth, theme.Floating.BarHeight) * scale;
             PaintRule(draw, origin, band, scale, theme);
-            LabelInBand(
-                origin + new Vector2(inset * scale, 0f),
-                new Vector2((_panelWidth - inset * 2f) * scale, band.Y),
-                caption,
-                new TextStyle
-                {
-                    Size = theme.Typography.LabelSize,
-                    Color = theme.TextMuted,
-                });
-            y += PickerHeaderHeight;
+            float margin = theme.Floating.HeaderInset * scale;
+            SurfaceTitle(origin + new Vector2(margin, 0f), new Vector2(band.X - 2f * margin, band.Y), caption);
+            y += theme.Floating.BarHeight;
         }
 
-        // Align the search glyph and text with row marks and labels.
-        float searchMargin = MathF.Max(
-            0f, pillInset + PickerRowPadding - PickerSearchInnerPad);
+        float searchMargin = theme.Spacing.Four;
         var searchOrigin = origin + new Vector2(0f, y * scale);
         PaintRule(
             draw,
@@ -357,7 +346,7 @@ public sealed class SearchPicker<T> where T : class
             scale,
             theme);
         ImGui.SetCursorScreenPos(
-            searchOrigin + new Vector2(searchMargin * scale, 0f));
+            searchOrigin + new Vector2(searchMargin * scale, (PickerSearchHeight - InspectorStyle.FieldHeight) * scale / 2f));
         if (_focusSearch)
         {
             _focusSearch = false;
@@ -370,8 +359,8 @@ public sealed class SearchPicker<T> where T : class
             "Search",
             new ControlStyle
             {
-                Width = UiWidth.Region(
-                    _panelWidth - searchMargin - inset - PickerSearchClearPad),
+                Width = UiWidth.Region(_panelWidth - searchMargin * 2f),
+                Height = UiHeight.Fixed(InspectorStyle.FieldHeight),
             });
         y += PickerSearchHeight;
 
@@ -382,7 +371,7 @@ public sealed class SearchPicker<T> where T : class
 
         ImGui.SetCursorScreenPos(origin + new Vector2(0f, y * scale));
         // Reserve the scrollbar gutter separately from the row content.
-        ScrollRegion(_listId, _panelWidth, _listHeight, _list, pillInset);
+        ScrollRegion(_listId, _panelWidth, _listHeight, _list);
 
         if (_picked != null)
             ImGui.CloseCurrentPopup();
@@ -411,7 +400,6 @@ public sealed class SearchPicker<T> where T : class
 
     private void DrawRows(ScrollRegionScope region)
     {
-        _ = region;
         float scale = ImGuiHelpers.GlobalScale;
         // Rows include their own vertical spacing.
         var spacing = ImGui.GetStyle().ItemSpacing;
@@ -421,12 +409,18 @@ public sealed class SearchPicker<T> where T : class
         {
             float pad = PickerListVPad * scale;
             ImGui.Dummy(new Vector2(0f, pad));
+            bool waiting = _progress != null && _loadError == null && _visible.Count == 0;
+            bool showProgress = _delay.Show(waiting);
             if (_loadError is { } error)
                 EmptyLine(error);
+            else if (waiting)
+            {
+                if (showProgress) EmptyLine(_progress!);
+            }
             else if (_visible.Count == 0)
                 EmptyLine("No matches.");
             else
-                ClippedRows(scale);
+                ClippedRows(scale, region.ContentWidth);
             // The trailing dummy keeps bottom padding in the scroll extent.
             ImGui.Dummy(new Vector2(0f, pad));
         }
@@ -437,19 +431,19 @@ public sealed class SearchPicker<T> where T : class
     }
 
     /// <summary>Draws only rows visible in the current clip range.</summary>
-    private void ClippedRows(float scale)
+    private void ClippedRows(float scale, float width)
     {
         var clipper = new ImGuiListClipper();
         clipper.Begin(_visible.Count, PickerRowPitch * scale);
         while (clipper.Step())
         {
             for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
-                Row(_visible[i], scale);
+                Row(_visible[i], scale, width);
         }
         clipper.End();
     }
 
-    private void Row(T item, float scale)
+    private void Row(T item, float scale, float contentWidth)
     {
         var theme = ActiveTheme;
         var draw = ImGui.GetWindowDrawList();
@@ -459,7 +453,7 @@ public sealed class SearchPicker<T> where T : class
             bandMin.X + pillInset * scale,
             bandMin.Y + PickerPillVGap * scale);
         var pillSize = new Vector2(
-            MathF.Max(0f, _panelWidth - pillInset * 2f),
+            MathF.Max(0f, contentWidth - pillInset),
             PickerRowHeight) * scale;
 
         string key = _key(item);
@@ -482,16 +476,7 @@ public sealed class SearchPicker<T> where T : class
                 BorderRadius = theme.Radii.Control,
             });
 
-        // Hover and press use the same overlay above selection.
-        var fill = hit.Hovered || hit.Active
-            ? theme.Chrome.WeakOverlay
-            : active ? theme.Chrome.ActiveOverlay : Vector4.Zero;
-        if (fill.W > 0f)
-            BoxRenderer.Draw(draw, pillMin, pillMin + pillSize, new BoxStyle
-            {
-                BackgroundColor = fill,
-                BorderRadius = theme.Radii.Control,
-            });
+        TreeRowWidgets.DrawChoiceHighlight(pillMin, pillMin + pillSize, active, hit.Hovered || hit.Active);
 
         float centerY = pillMin.Y + pillSize.Y * 0.5f;
         float gap = theme.Spacing.Three * scale;
@@ -583,7 +568,7 @@ public sealed class SearchPicker<T> where T : class
                 besideIcon: true);
 
         // Single-select closes; multi-select remains open.
-        if (!hit.Clicked)
+        if (!hit.Activated)
             return;
         if (_onToggle is { } toggle)
         {
@@ -605,7 +590,7 @@ public sealed class SearchPicker<T> where T : class
         float left = pillInset + PickerRowPadding + PickerCheckSlot
             + theme.Spacing.Three;
         float right = MathF.Max(
-            0f, _panelWidth - pillInset - PickerRowPadding);
+            0f, _panelWidth - theme.Scrollbar.GutterWidth - PickerRowPadding);
         LabelInBand(
             new Vector2(
                 bandMin.X + left * scale, bandMin.Y + PickerPillVGap * scale),

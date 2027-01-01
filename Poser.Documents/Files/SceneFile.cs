@@ -214,6 +214,7 @@ public class SceneFile
     // more than needed, and trailing commas and unknown fields allowed.
     internal static readonly JsonSerializerOptions JsonOptions = new()
     {
+        TypeInfoResolver = PoserJsonContracts.TypeInfo,
         WriteIndented = true,
         AllowTrailingCommas = true,
         MaxDepth = SceneFileLimits.MaxJsonDepth,
@@ -427,6 +428,9 @@ public class SceneAnimationState
     public SceneAnimationLayer? Facial { get; set; }
     public SceneAnimationLayer? Additive { get; set; }
     public ushort? Lips { get; set; }
+    public float? LipsSpeed { get; set; }
+    public float LipsWeight { get; set; } = 1f;
+    public float? LipsSeconds { get; set; }
     /// <summary>The whole-actor speed Poser holds (0 = paused), or none.</summary>
     public float? OverallSpeed { get; set; }
     public ushort? HeldExpression { get; set; }
@@ -568,7 +572,6 @@ public class SceneActorMcdf
 [Serializable]
 public class SceneActorGaze
 {
-    public bool PoseAware { get; set; }
     public GazeTargetMode Mode { get; set; } = GazeTargetMode.None;
 
     /// <summary>Which parts follow the target.</summary>

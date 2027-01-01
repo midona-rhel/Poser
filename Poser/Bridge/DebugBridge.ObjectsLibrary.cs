@@ -21,10 +21,12 @@ public sealed partial class DebugBridge
         (ISceneObjectControl)_services.GetService(typeof(ISceneObjectControl))!;
     private IOverlayControl BridgeOverlays =>
         (IOverlayControl)_services.GetService(typeof(IOverlayControl))!;
-    private ILibrarySceneSave BridgeLibrarySave =>
-        (ILibrarySceneSave)_services.GetService(typeof(ILibrarySceneSave))!;
-    private ILibrarySceneActions BridgeLibraryActions =>
-        (ILibrarySceneActions)_services.GetService(typeof(ILibrarySceneActions))!;
+    private Game.Overlays.OverlayNodeService BridgeOverlayNodes =>
+        (Game.Overlays.OverlayNodeService)_services.GetService(typeof(Game.Overlays.OverlayNodeService))!;
+    private LibrarySceneSave BridgeLibrarySave =>
+        (LibrarySceneSave)_services.GetService(typeof(LibrarySceneSave))!;
+    private LibrarySceneActions BridgeLibraryActions =>
+        (LibrarySceneActions)_services.GetService(typeof(LibrarySceneActions))!;
 
     private object PropModelCommand(Dictionary<string, string> query)
     {
@@ -140,10 +142,13 @@ public sealed partial class DebugBridge
             return Json(new { accepted = false, terminal = true, outcome = "Refused",
                 reason = "A non-empty resource path is required." });
         Task<global::Poser.Domain.Outcome>? operation = null;
-        await _framework.RunOnFrameworkThread(() =>
+        var refusal = await _framework.RunOnFrameworkThread(() =>
         {
-            operation = BridgeObjects.Respawn(worldId, path);
+            var held = HeldByRunningAction("/worldobjectmodel", query);
+            if (held == null) operation = BridgeObjects.Respawn(worldId, path);
+            return held;
         });
+        if (refusal != null) return refusal;
         var result = await operation!;
         return await _framework.RunOnFrameworkThread(() =>
         {
@@ -157,7 +162,7 @@ public sealed partial class DebugBridge
 
     private object WorldObjectState(SelectionId selection, WorldObjectReading value)
     {
-        var transform = _parentingRuntime.Read(selection);
+        var transform = _parenting.ReadWorld(selection);
         return new
         {
             accepted = true,
@@ -194,6 +199,22 @@ public sealed partial class DebugBridge
         if (ResolveSelection(query.GetValueOrDefault("overlay", "")) is not
             { Overlay: { } overlayId } selection || BridgeOverlays.Read(overlayId) is not { } reading)
             return new { accepted = false, outcome = "Refused", reason = "Unknown overlay selection." };
+        if (query.ContainsKey("dragX") || query.ContainsKey("dragY"))
+        {
+            // ?dragX=&dragY= does what an on-screen drag ending there does,
+            // without the game's own mouse handling. Only overlays the mouse
+            // could drag are accepted.
+            if (!TryFloat(query, "dragX", out var dragX) || !TryFloat(query, "dragY", out var dragY))
+                return new { accepted = false, outcome = "Refused", reason = "Both finite dragX and dragY are required." };
+            if (reading.State.Kind == OverlayNodeKind.Collider || !reading.State.Visible || !reading.State.Draggable)
+                return new { accepted = false, outcome = "Refused",
+                    reason = "Only a visible, draggable dialog, balloon or status overlay can be dragged." };
+            var before = OverlayNodeState(selection, reading);
+            BridgeOverlayNodes.DebugDrag(_bindings.Resolve(overlayId).Value!, new Vector2(dragX, dragY));
+            return new { accepted = true, outcome = "Applied", before,
+                after = BridgeOverlays.Read(overlayId) is { } dragged ? OverlayNodeState(selection, dragged) : null,
+                historyLabel = _transforms.UndoDescription };
+        }
         if (query.ContainsKey("x") || query.ContainsKey("y") || query.ContainsKey("scale"))
         {
             var before = OverlayNodeState(selection, reading);
@@ -272,7 +293,7 @@ public sealed partial class DebugBridge
             if (ResolveLibrarySelection(query.GetValueOrDefault("entity", "")) is not { } entity)
                 return new { accepted = false, outcome = "Refused",
                     reason = "Unknown entity selection.", path };
-            var result = BridgeLibrarySave.SaveEntryTo(entity, path);
+            var result = BridgeLibrarySave.SaveEntryTo(entity, path, createOnly: true);
             return new { accepted = result.Success, path, kind = entity.Kind.ToString(),
                 outcome = result.Success ? "Pending" : "Refused", reason = result.Detail };
         }

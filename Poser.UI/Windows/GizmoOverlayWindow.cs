@@ -46,14 +46,14 @@ internal enum GizmoTargetType
 /// bones, lights, props and world objects, and turns drags on it into edits.</summary>
 public class GizmoOverlayWindow : Window
 {
-    private readonly SelectionSession _selection;
+    private readonly CurrentSelection _selection;
     private readonly SceneSession _scene;
     private readonly IViewportReads _viewport;
     private readonly EditorState _editorState;
     private readonly ICameraProjection _cameraService;
     private readonly IPoseInteraction _poseInteraction;
     private readonly IIkConfigurationPort _ikPort;
-    private readonly ITransformFacade _cleanTransforms;
+    private readonly ITransformEditing _transformEditing;
     private readonly IGazeControl _gazeValues;
     // Controls whether hidden bones keep their gizmo.
     private readonly SkeletonOverlayPresentation _presentation;
@@ -66,7 +66,7 @@ public class GizmoOverlayWindow : Window
 
     /// <summary>Size of the gizmo from the settings, before interface scaling.</summary>
     private float HandleSpanPixels =>
-        80f * Math.Clamp(GizmoConfig.GizmoScale, 0.5f, 2f);
+        WorldGizmo.HandleSpan * _configuration.Visual.Gizmo.GizmoScale;
     // Logs failed drags at the verbose level.
     private readonly Dalamud.Plugin.Services.IPluginLog _log;
 
@@ -78,7 +78,6 @@ public class GizmoOverlayWindow : Window
         public required TransformTool Tool { get; init; }
         public required TransformOrientation Orientation { get; init; }
         public required DomainSpace Space { get; init; }
-        public global::Poser.Domain.Transforms.GroupScaleMode GroupScale { get; init; }
         public bool IsGroup { get; init; }
         public bool CapsuleScale { get; init; }
         public required LegacyTransform Start { get; init; }
@@ -147,22 +146,37 @@ public class GizmoOverlayWindow : Window
     private static readonly Vector2 UniformScaleDirection =
         Vector2.Normalize(new Vector2(1f, -1f));
 
-    /// <summary>Drops the drag when the transform service already ended it
-    /// (a selection change or a despawned target cancels it there), or when
-    /// the selected kind of thing changed under it. The transform service
-    /// ignores a cancel for a drag it no longer runs.</summary>
-    private void ReconcileInteractionLifecycle(GizmoTargetType currentTarget)
+    /// <summary>Finish only this overlay's drags, even when the window or model
+    /// cannot draw. The fade during manipulation leaves the overlay open.</summary>
+    internal void PumpInteraction(bool pointerHeld, bool hidden)
     {
-        if (_gesture is { } gesture
-            && (_cleanTransforms.ActiveGesture != gesture.Id
-                || _gestureTargetType != currentTarget))
-        {
-            _cleanTransforms.Cancel(gesture.Id);
-            ClearGesture(suppress: true);
-        }
-
-        if (_beginSuppressed && !ImGui.IsMouseDown(ImGuiMouseButton.Left))
+        if (!pointerHeld)
             _beginSuppressed = false;
+        if (_gazeGesture != null && (!pointerHeld || hidden || !IsOpen))
+            EndGazeGesture();
+        if (_gesture is not { } gesture)
+            return;
+
+        if (_transformEditing.ActiveGesture == gesture.Id)
+        {
+            if (hidden || !IsOpen || _gestureTargetType != GetGizmoTargetType()
+                || gesture.Tool != _editorState.TransformTool
+                || gesture.Orientation != _editorState.TransformOrientation
+                || gesture.PivotChoice != _editorState.RotationPivot)
+                _transformEditing.Cancel(gesture.Id);
+            else if (pointerHeld)
+                return;
+            else
+                _transformEditing.Commit(gesture.Id);
+        }
+        ClearGesture();
+    }
+
+    private void EndGazeGesture()
+    {
+        _gazeGesture = null;
+        _gazeValues.Seal();
+        _beginSuppressed = ImGui.IsMouseDown(ImGuiMouseButton.Left);
     }
 
     private readonly global::Poser.Application.Settings.ConfigurationService _configuration;
@@ -175,12 +189,13 @@ public class GizmoOverlayWindow : Window
         ICameraProjection cameraService,
         IPoseInteraction poseInteraction,
         IIkConfigurationPort ikPort,
-        ITransformFacade cleanTransforms,
+        ITransformEditing transformEditing,
         IGazeControl gazeValues,
         SkeletonOverlayPresentation presentation,
         global::Poser.Application.Scene.SceneGroups groups,
         GroupTransformCoordinator groupCoordinator,
         ManipulationState manipulation,
+        BonePick bonePick,
         Dalamud.Plugin.Services.IPluginLog log)
         : base("##poser_gizmo_overlay",
             ImGuiWindowFlags.NoBackground |
@@ -205,12 +220,13 @@ public class GizmoOverlayWindow : Window
         _cameraService = cameraService;
         _poseInteraction = poseInteraction;
         _ikPort = ikPort;
-        _cleanTransforms = cleanTransforms;
+        _transformEditing = transformEditing;
         _gazeValues = gazeValues;
         _presentation = presentation;
         _groups = groups;
         _groupCoordinator = groupCoordinator;
         _manipulation = manipulation;
+        _bonePick = bonePick;
         _log = log;
 
         RespectCloseHotkey = false;
@@ -232,7 +248,6 @@ public class GizmoOverlayWindow : Window
         DrawShellDragReadout();
 
         var targetType = GetGizmoTargetType();
-        ReconcileInteractionLifecycle(targetType);
 
         // A hidden handle also hides the selection's gizmo, bones and the root
         // included. A drag already running carries on until release, but a
@@ -264,11 +279,7 @@ public class GizmoOverlayWindow : Window
 
         // Drop a gaze drag when its selection is no longer valid.
         if (_gazeGesture != null)
-        {
-            _gazeGesture = null;
-            _gazeValues.Seal();
-            _beginSuppressed = ImGui.IsMouseDown(ImGuiMouseButton.Left);
-        }
+            EndGazeGesture();
 
         if (targetType != GizmoTargetType.None)
             DrawWorldGizmo(targetType, PointerOverInterface());
@@ -311,25 +322,9 @@ public class GizmoOverlayWindow : Window
         if (state.Mode != GazeTargetMode.Position)
             return null;
         var part = selectedPart ?? GazePart.Anchor;
-        return (actorId, part, PartPosition(state, part), state);
+        if (!state.TargetType.Includes(part)) return null;
+        return (actorId, part, state.PartPosition(part.Target()), state);
     }
-
-    /// <summary>Returns the world position for one gaze part.</summary>
-    private static Vector3 PartPosition(GazeSettings state, GazePart part) => part switch
-    {
-        GazePart.Eyes => state.EyesPosition,
-        GazePart.Head => state.HeadPosition,
-        GazePart.Body => state.BodyPosition,
-        _ => state.Position,
-    };
-
-    /// <summary>Maps a gaze part to its service target.</summary>
-    private static GazeTargetType ToTargetType(GazePart part) => part switch
-    {
-        GazePart.Eyes => GazeTargetType.Eyes,
-        GazePart.Head => GazeTargetType.Head,
-        _ => GazeTargetType.Body,
-    };
 
     /// <summary>Draws the Move gizmo for the selected gaze point and handles dragging it.</summary>
     private void DrawGazeGizmo(
@@ -337,11 +332,7 @@ public class GizmoOverlayWindow : Window
         bool occluded)
     {
         if (_gazeGesture is { } held && (held.Actor != actor || held.Part != part))
-        {
-            _gazeGesture = null;
-            _gazeValues.Seal();
-            _beginSuppressed = ImGui.IsMouseDown(ImGuiMouseButton.Left);
-        }
+            EndGazeGesture();
         float uiScale = ImGuiHelpers.GlobalScale;
         var projection = WorldGizmoProjection.Create(
             _cameraService, ImGui.GetIO().DisplaySize, anchor,
@@ -394,16 +385,8 @@ public class GizmoOverlayWindow : Window
             ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !_beginSuppressed && !Interactive.Blocked)
             BeginGazeGesture(grab, layout!, actor, part, anchor, mouse);
 
-        if (_gazeGesture is not { } active)
-            return;
-        if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
+        if (_gazeGesture is { } active && ImGui.IsMouseDown(ImGuiMouseButton.Left))
             UpdateGazeGesture(active, io, mouse);
-        else
-        {
-            // Release ends the drag, and the drag is one step.
-            _gazeGesture = null;
-            _gazeValues.Seal();
-        }
     }
 
     /// <summary>Eight directions for the dark outline drawn behind an icon.</summary>
@@ -456,7 +439,7 @@ public class GizmoOverlayWindow : Window
             // Skip a marker that overlaps the selected point.
             void PartMarker(GazePart each)
             {
-                if (!projection.Project(PartPosition(state, each), out var at) ||
+                if (!state.TargetType.Includes(each) || !projection.Project(state.PartPosition(each.Target()), out var at) ||
                     Vector2.Distance(at, projection.Center) < clearance)
                     return;
                 IconAt(
@@ -558,14 +541,17 @@ public class GizmoOverlayWindow : Window
         if (gesture.Part == GazePart.Anchor)
             _gazeValues.SetGazePosition(gesture.Actor, target);
         else
-            _gazeValues.SetPartPosition(gesture.Actor, ToTargetType(gesture.Part), target);
+            _gazeValues.SetPartPosition(gesture.Actor, gesture.Part.Target(), target);
     }
 
     /// <summary>Whether a window or popup is under the mouse, so a click there
     /// never grabs a handle behind it. ImGui's own check sees every real
     /// window; Interactive also sees Poser's controls drawn without one, such
     /// as the bone hover list.</summary>
-    private static bool PointerOverInterface() =>
+    private readonly BonePick _bonePick;
+
+    private bool PointerOverInterface() =>
+        _bonePick.Active ||
         ImGui.IsWindowHovered(
             ImGuiHoveredFlags.AnyWindow |
             ImGuiHoveredFlags.AllowWhenBlockedByPopup |
@@ -605,35 +591,7 @@ public class GizmoOverlayWindow : Window
     private EffectiveTransformSelection? EffectiveSelection() =>
         TransformSelectionPolicy.Editing(_selection.Selected, _scene.Snapshot, _groups, _viewport);
 
-    /// <summary>Returns the running drag, or cancels it when Escape is pressed
-    /// or the tool, orientation, rotation pivot or group scale setting changed
-    /// since it began.</summary>
-    private GizmoGesture? GuardGesture(
-        TransformTool currentTool,
-        TransformOrientation currentOrientation,
-        Domain.Preferences.RotationPivot currentPivot)
-    {
-        if (_gesture is not { } gesture)
-            return null;
-        if (ImGui.IsKeyPressed(ImGuiKey.Escape))
-        {
-            _cleanTransforms.Cancel(gesture.Id);
-            ClearGesture(suppress: true);
-            return null;
-        }
-        if (gesture.GroupScale != _configuration.Config.Gizmo.GroupScale ||
-            gesture.Tool != currentTool ||
-            gesture.Orientation != currentOrientation ||
-            gesture.PivotChoice != currentPivot)
-        {
-            _cleanTransforms.Cancel(gesture.Id);
-            ClearGesture(suppress: true);
-            return null;
-        }
-        return gesture;
-    }
-
-    private void ClearGesture(bool suppress)
+    private void ClearGesture()
     {
         _gesture = null;
         _gestureTargetType = GizmoTargetType.None;
@@ -642,8 +600,7 @@ public class GizmoOverlayWindow : Window
         _dragAccumWorld = Vector3.Zero;
         _dragLogScale = 0f;
         _dragPrevUniformPixels = 0f;
-        if (suppress)
-            _beginSuppressed = ImGui.IsMouseDown(ImGuiMouseButton.Left);
+        _beginSuppressed = ImGui.IsMouseDown(ImGuiMouseButton.Left);
     }
 
     /// <summary>Draws the gizmo for the selection and handles dragging it.</summary>
@@ -653,14 +610,10 @@ public class GizmoOverlayWindow : Window
             return;
         var targets = selection.Targets;
         // The selection's first item decides both the gizmo kind and this
-        // primary target, so they are the same kind of thing. A mixed selection
-        // is moved as a group even when its first item is a bone.
+        // primary target, so they are the same kind of thing.
         var primary = selection.Primary;
         BoneId? primaryBone = targetType == GizmoTargetType.Bone ? primary.Bone : null;
         ActorId? primaryActor = primary.Actor;
-        LightId? primaryLight = primary.Light;
-        PropId? primaryProp = primary.Prop;
-        WorldObjectId? primaryWorldObject = primary.WorldObject;
         bool isBone = primaryBone != null;
         var modelMatrix = Matrix4x4.Identity;
 
@@ -689,7 +642,7 @@ public class GizmoOverlayWindow : Window
         var tool = _editorState.TransformTool;
         var orientation = _editorState.TransformOrientation;
         var pivotChoice = _editorState.RotationPivot;
-        var gesture = GuardGesture(tool, orientation, pivotChoice);
+        var gesture = _gesture;
 
         // During a drag, the gizmo follows the drag's own values instead of reading the game again.
         Transform currentTransform;
@@ -722,29 +675,11 @@ public class GizmoOverlayWindow : Window
         {
             currentTransform = Transform.FromPose(actorRest);
         }
-        else if (primaryLight is { } lightTarget &&
-            _viewport.GetModelTransform(TransformTargetId.ForLight(lightTarget))
-                is { } lightRest)
+        else if (primaryBone == null && primaryActor == null &&
+            _viewport.GetModelTransform(primary) is { } rest)
         {
-            currentTransform = Transform.FromPose(lightRest);
-        }
-        else if (primaryProp is { } propTarget &&
-            _viewport.GetModelTransform(TransformTargetId.ForProp(propTarget))
-                is { } propRest)
-        {
-            currentTransform = Transform.FromPose(propRest);
-        }
-        else if (targetType == GizmoTargetType.Collider &&
-            _viewport.GetModelTransform(primary) is { } colliderTransform)
-        {
-            currentTransform = Transform.FromPose(colliderTransform);
-        }
-        else if (primaryWorldObject is { } worldObjectTarget &&
-            _viewport.GetModelTransform(
-                TransformTargetId.ForWorldObject(worldObjectTarget))
-                is { } worldObjectRest)
-        {
-            currentTransform = Transform.FromPose(worldObjectRest);
+            // A light, object, world object or IK collider.
+            currentTransform = Transform.FromPose(rest);
         }
         else
         {
@@ -758,21 +693,14 @@ public class GizmoOverlayWindow : Window
         // own space below.
         var localFrame = Quaternion.Normalize(
             actorRotation * currentTransform.Rotation);
-        var translateFrame = orientation == TransformOrientation.Global
-            ? Quaternion.Identity
-            : localFrame;
+        var translateFrame = WorldGizmo.TranslationFrame(orientation, localFrame);
         var scaleFrame = localFrame;
 
-        // Parent pivot applies only to bone rotation with a valid parent.
-        bool pivotActive = tool == TransformTool.Rotate && isBone &&
-            pivotChoice != Domain.Preferences.RotationPivot.Self;
-        Vector3? restPivot = null;
-        if (pivotActive && gesture == null)
-        {
-            restPivot = _viewport.GetParentModelTransform(primaryBone!.Value)?.Position;
-            if (restPivot == null)
-                pivotActive = false;
-        }
+        // With Parent chosen, the rings sit on the joint above the bone, where
+        // a drag will turn it around.
+        Vector3? restPivot = isBone && gesture == null
+            ? _transformEditing.ParentPivotFor(primaryBone!.Value)
+            : null;
 
         bool ringDrag = gesture is { Handle.Kind: WorldHandleKind.RotateRing or WorldHandleKind.Roll };
         Quaternion ringFrame;
@@ -783,7 +711,7 @@ public class GizmoOverlayWindow : Window
         {
             ringFrame = _dragRingFrame;
         }
-        else if (pivotActive && gesture == null && restPivot is { } parentPosition)
+        else if (restPivot is { } parentPosition)
         {
             ringFrame = RotationGizmoRings.RadialFrame(
                 Vector3.Transform(parentPosition, modelMatrix),
@@ -795,9 +723,7 @@ public class GizmoOverlayWindow : Window
         }
 
         // While a ring is dragged the pivot stays where it started; when moving, it follows the item.
-        Vector3 pivotModel = pivotActive && restPivot is { } rest
-            ? rest
-            : currentTransform.Position;
+        Vector3 pivotModel = restPivot ?? currentTransform.Position;
         Vector3 pivotWorld = ringDrag
             ? _dragPivotWorld
             : Vector3.Transform(pivotModel, modelMatrix);
@@ -859,21 +785,13 @@ public class GizmoOverlayWindow : Window
         {
             BeginGesture(
                 grab, layout!, targetType, targets, primaryBone,
-                tool, orientation, pivotChoice, pivotActive, pivotModel,
+                tool, orientation, pivotChoice,
                 pivotWorld, currentTransform, modelMatrix, actorRotation,
                 translateFrame, scaleFrame, ringFrame, mouse);
         }
 
         if (_gesture is { } active && ImGui.IsMouseDown(ImGuiMouseButton.Left))
             UpdateGesture(active, primaryBone, io, mouse);
-
-        // Commit once on release.
-        if (_gesture is { } completed && !ImGui.IsMouseDown(ImGuiMouseButton.Left))
-        {
-            _cleanTransforms.Commit(completed.Id);
-            ClearGesture(suppress: false);
-            _beginSuppressed = false;
-        }
 
         if (_gesture != null)
         {
@@ -1043,8 +961,6 @@ public class GizmoOverlayWindow : Window
         TransformTool tool,
         TransformOrientation orientation,
         Domain.Preferences.RotationPivot pivotChoice,
-        bool pivotActive,
-        Vector3 pivotModel,
         Vector3 pivotWorld,
         Transform currentTransform,
         Matrix4x4 modelMatrix,
@@ -1161,23 +1077,7 @@ public class GizmoOverlayWindow : Window
         if (operation == DomainOperation.Scale && layout.CapsuleScale)
             space = DomainSpace.Local;
 
-        // Turning around the parent uses the parent's position from the start
-        // of the drag. Several items turn around their shared centre.
-        var cleanPivotMode = PivotMode.PerTarget;
-        Vector3? cleanCustomPivot = null;
-        if (ringHandle && isBone && pivotActive)
-        {
-            cleanPivotMode = PivotMode.Custom;
-            cleanCustomPivot = pivotModel;
-        }
-        else if (!isBone && targets.Count > 1)
-        {
-            // A group turns and scales around its centre from the start of the drag.
-            cleanPivotMode = PivotMode.Centroid;
-        }
-
-        var begin = _cleanTransforms.BeginDrag(
-            targets, operation, space, cleanPivotMode, cleanCustomPivot);
+        var begin = _transformEditing.BeginDrag(targets, operation, space);
         if (!begin.Success || begin.GestureId is not { } gestureId)
         {
             _log.Verbose(
@@ -1192,15 +1092,14 @@ public class GizmoOverlayWindow : Window
             Tool = tool,
             Orientation = orientation,
             Space = space,
-            GroupScale = _configuration.Config.Gizmo.GroupScale,
             IsGroup = !isBone && targets.Count > 1,
             CapsuleScale = layout.CapsuleScale,
             Start = currentTransform,
             Current = currentTransform,
             Projection = projection,
-            PivotMode = cleanPivotMode,
+            PivotMode = _transformEditing.ActivePivotMode!.Value,
             // The pivot the transform service fixed when the drag started.
-            Pivot = _cleanTransforms.ActivePivot!.Value,
+            Pivot = _transformEditing.ActivePivot!.Value,
             PivotChoice = pivotChoice,
         };
         _gestureTargetType = targetType;
@@ -1225,11 +1124,7 @@ public class GizmoOverlayWindow : Window
         _dragPrevAxisT = initialAxisT;
         _dragLogScale = 0f;
         _dragPrevUniformPixels = 0f;
-        _dragPivotDepth = _cameraService.GetDepthToPosition(pivotWorld);
     }
-
-    /// <summary>How far the pivot was from the camera when the drag started, for snapping to the mouse with X.</summary>
-    private float _dragPivotDepth;
 
     /// <summary>Moves the grabbed handle with the mouse, using the mapping fixed when the drag started.</summary>
     private void UpdateGesture(
@@ -1318,9 +1213,11 @@ public class GizmoOverlayWindow : Window
                 }
                 else if (raySnap)
                 {
-                    position = Vector3.Transform(
-                        _cameraService.ScreenToWorld(mouse, _dragPivotDepth),
-                        _dragInvModel);
+                    if (projection.Ray(mouse) is not (var origin, var direction, var parallel)) return;
+                    float depth = parallel
+                        ? Vector3.Dot(_dragPivotWorld - origin, direction)
+                        : Vector3.Distance(projection.CameraPosition, _dragPivotWorld);
+                    position = Vector3.Transform(origin + direction * depth, _dragInvModel);
                 }
                 else
                 {
@@ -1415,18 +1312,18 @@ public class GizmoOverlayWindow : Window
             gesture.Current = newTransform;
     }
 
-    /// <summary>Sends the total change since the drag started, and cancels the drag if that fails.</summary>
+    /// <summary>Sends the total change since the drag started. When that fails,
+    /// the transform service has already ended the drag.</summary>
     private bool DispatchUpdate(GizmoGesture gesture, Transform newTransform)
     {
-        var update = _cleanTransforms.Update(
+        var update = _transformEditing.Update(
             gesture.Id,
             ToDomainDelta(gesture.Start, newTransform, gesture.Space, gesture.IsGroup));
         if (update.Success)
             return true;
         _log.Verbose(
             $"Gizmo: {_gestureTargetType} gesture ended at Update — {update.Detail}");
-        _cleanTransforms.Cancel(gesture.Id);
-        ClearGesture(suppress: true);
+        ClearGesture();
         return false;
     }
 

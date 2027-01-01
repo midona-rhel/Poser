@@ -15,7 +15,7 @@ namespace Poser.Game.Cameras;
 internal sealed unsafe class FreeCameraController
 {
     private readonly VirtualCameraService _owner;
-    private readonly IKeyState? _keyState;
+    private readonly IKeyState _keyState;
 
     // Input collected by the input hook and consumed by the scene-update hook.
     private Vector3 _freeForward;
@@ -41,7 +41,7 @@ internal sealed unsafe class FreeCameraController
     public FreeCameraController(
         VirtualCameraService owner,
         Application.Input.CameraInputState input,
-        IKeyState? keyState)
+        IKeyState keyState)
     {
         _owner = owner;
         _input = input;
@@ -97,52 +97,41 @@ internal sealed unsafe class FreeCameraController
         }
 
         // Leave keyboard input untouched while the UI suppresses flight.
-        if (keyboard == null || !live.MovementEnabled || SuppressFlightKeys)
+        if (!live.MovementEnabled || SuppressFlightKeys)
             return;
 
-        // Read held keys from IKeyState; clear consumed keys in KeyboardFrame.
-        bool Held(VirtualKey key) => _keyState?[key] == true;
-        int forwardBack = 0;
-        if (Held(VirtualKey.W)) forwardBack -= 1;
-        if (Held(VirtualKey.S)) forwardBack += 1;
+        var settings = CameraSettings;
+        bool Held(VirtualKey key) => _keyState[key];
+        bool Matches(Domain.Preferences.KeyChord chord, bool consume)
+        {
+            if (!chord.IsBound || !Held((VirtualKey)chord.Key) ||
+                !_input.MatchesFlight(chord, new(Held(VirtualKey.CONTROL), Held(VirtualKey.SHIFT),
+                    Held(VirtualKey.MENU), chord.Key)))
+                return false;
+            if (consume) keyboard->HandleKey((VirtualKey)chord.Key);
+            return true;
+        }
 
-        int leftRight = 0;
-        if (Held(VirtualKey.A)) leftRight -= 1;
-        if (Held(VirtualKey.D)) leftRight += 1;
+        int Move(string action, bool consume = true) =>
+            _input.FlightKeys.TryGetValue(action, out var keys) &&
+            (Matches(keys.Primary, consume) | Matches(keys.Secondary, consume)) ? 1 : 0;
 
-        // Q/Space rises and E/C descends along camera up. Move2D ignores pitch
-        // when rotating the input vector.
-        int upDown = 0;
-        if (Held(VirtualKey.Q) ||
-            Held(VirtualKey.SPACE))
-            upDown += 1;
-        if (Held(VirtualKey.E) ||
-            Held(VirtualKey.C))
-            upDown -= 1;
+        int forwardBack = Move("Fly backward") - Move("Fly forward");
+        int leftRight = Move("Fly right") - Move("Fly left");
+        int upDown = Move("Fly up", settings.ConsumeModifiersWhileFlying)
+            - Move("Fly down", settings.ConsumeModifiersWhileFlying);
 
-        // Shift selects the fast multiplier; otherwise Ctrl selects the slow one.
         if (forwardBack != 0 || leftRight != 0 || upDown != 0)
             FlightActive = true;
 
-        var settings = CameraSettings;
         _freeMoveSpeed = live.MovementSpeed;
         if (Held(VirtualKey.SHIFT))
             _freeMoveSpeed = live.MovementSpeed * settings.FastMultiplier;
         else if (Held(VirtualKey.CONTROL))
             _freeMoveSpeed = live.MovementSpeed * settings.SlowMultiplier;
 
-        keyboard->HandleKey(VirtualKey.W);
-        keyboard->HandleKey(VirtualKey.A);
-        keyboard->HandleKey(VirtualKey.S);
-        keyboard->HandleKey(VirtualKey.D);
-        keyboard->HandleKey(VirtualKey.Q);
-        keyboard->HandleKey(VirtualKey.E);
-        keyboard->HandleKey(VirtualKey.C);
-        // Optionally consume Space and speed modifiers as well as movement letters.
-        // Alt is neither read nor consumed here.
         if (settings.ConsumeModifiersWhileFlying)
         {
-            keyboard->HandleKey(VirtualKey.SPACE);
             keyboard->HandleKey(VirtualKey.SHIFT);
             keyboard->HandleKey(VirtualKey.CONTROL);
         }

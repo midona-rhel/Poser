@@ -15,12 +15,19 @@ namespace Poser.Game.Cameras;
 /// step from where it last rested. A move still settling when another step is
 /// added, or when undo is pressed, is recorded first: it comes back before that
 /// step, and that undo takes it back. Poser's own
-/// camera edits (a slider being dragged, a gesture), undo and redo re-base the
-/// resting framing instead, so nothing is recorded twice.
+/// camera edits (a slider being dragged, a gesture, a scene load), undo and redo re-base the
+/// resting framing instead, so nothing is recorded twice. So does anything the
+/// camera does in the half second after a step, because the game camera follows
+/// an actor and rotates when that actor sits down.
 /// </summary>
 public sealed class CameraRestRecorder : IDisposable
 {
     public const long RestMilliseconds = 5000;
+
+    /// <summary>How long after a step the camera's changes belong to that step.
+    /// The game camera follows an actor, so an actor sitting down rotates it a
+    /// little in the frame after the emote starts.</summary>
+    private const long SettleMilliseconds = 500;
 
     private readonly IFramework _framework;
     private readonly IVirtualCameraService _cameras;
@@ -29,6 +36,7 @@ public sealed class CameraRestRecorder : IDisposable
     private readonly TransformGestureService _gestures;
     private readonly UndoJournal _undo;
     private readonly IEntityHistoryResolver<IVirtualCamera> _restored;
+    private readonly Poser.Application.Scene.ISceneWorkflow _scenes;
     private IVirtualCamera? _camera;
     private Framing _rested;
     private Framing _last;
@@ -37,12 +45,14 @@ public sealed class CameraRestRecorder : IDisposable
     private bool _moved;
     private bool _rebase;
     private bool _poserEdit;
+    private long _settleUntil;
 
     public CameraRestRecorder(IFramework framework, IVirtualCameraService cameras,
         ValueJournal journal, EditHistory history, TransformGestureService gestures, UndoJournal undo,
-        IEntityHistoryResolver<IVirtualCamera> restored)
+        IEntityHistoryResolver<IVirtualCamera> restored, Poser.Application.Scene.ISceneWorkflow scenes)
     {
         _restored = restored;
+        _scenes = scenes;
         _framework = framework;
         _cameras = cameras;
         _journal = journal;
@@ -87,11 +97,21 @@ public sealed class CameraRestRecorder : IDisposable
         var now = Framing.Read(live);
         if (!ReferenceEquals(live, _camera) || _rebase)
         {
+            if (_rebase)
+                _settleUntil = System.Environment.TickCount64 + SettleMilliseconds;
             _camera = live;
             _rested = _last = now;
             _moved = false;
             _rebase = false;
             _poserEdit = false;
+            return;
+        }
+        if (System.Environment.TickCount64 < _settleUntil)
+        {
+            // A step was just added, undone or redone: what the camera does
+            // now follows from that step, not from a person moving it.
+            _rested = _last = now;
+            _moved = false;
             return;
         }
         if (!now.Near(_last))
@@ -100,7 +120,7 @@ public sealed class CameraRestRecorder : IDisposable
             _changedAt = System.Environment.TickCount64;
             _moved = !now.Near(_rested);
             // Poser itself is moving the camera: its own step will follow.
-            _poserEdit |= _journal.IsStaging || _gestures.ActiveGesture != null;
+            _poserEdit |= _journal.IsStaging || _gestures.ActiveGesture != null || _scenes.Busy;
             return;
         }
         if (!_moved || System.Environment.TickCount64 - _changedAt < RestMilliseconds)
@@ -135,7 +155,7 @@ public sealed class CameraRestRecorder : IDisposable
     }
 
     /// <summary>What the camera's own controls change: a free camera's place and
-    /// turn, the game camera's orbit, and for both roll and field of view.</summary>
+    /// rotation, the game camera's orbit, and for both roll and field of view.</summary>
     private readonly record struct Framing(
         CameraKind Kind, Vector3 Position, Vector3 Rotation, Vector3 PositionOffset,
         Vector2 Angle, Vector2 Pan, float Zoom, float Roll, float FoV)

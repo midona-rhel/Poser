@@ -1,5 +1,78 @@
 # Changelog
 
+## 0.9.29-beta — Undo that follows restored actors, and steadier Reset
+
+### Undo
+
+- After an actor is removed and the removal is undone, undo and redo of that actor's earlier changes reach it again: appearance, colours, opacity, gaze, animation, face sliders, IK settings and bakes, equipment, Customize, Reset All and companions.
+- The camera keeps following an actor after its removal is undone, even when another actor took its place in the meantime.
+- Groups keep the right members, and their position, rotation and scale, after a member's removal is undone.
+- Undoing the removal of a copy with an MCDF applied gives the copy its own mods back.
+- A second undo while an actor is still coming back waits with a message instead of acting on the wrong actor.
+
+### Animation
+
+- Reset → All no longer sits the actor back down after Sit was played and the stance was then changed.
+- Applying an emote to a seated actor plays the seated version and keeps the actor seated.
+- Undoing a sitting stance keeps the actor seated.
+- Undo puts back the speed of a layer the game was playing.
+- The camera turn an emote causes is no longer recorded as a camera move.
+
+### Posing and IK
+
+- A hand that follows another actor's head or hand follows it in the same frame, including when the two actors follow each other.
+- A chain that follows a bone of its own actor, such as one hand following the other, picks up that bone's own edits.
+- IK collisions against a collider on another actor's bone follow that actor's pose.
+- IK chains are kept when an actor is redrawn.
+- Lock stops moving, rotating and scaling only.
+
+### Actors
+
+- Removing an actor with a minion attached works, and so does Set collection on that minion.
+- An actor's opacity is kept when it is hidden and shown again.
+
+### Scenes and world
+
+- Scenes save and load each actor's gaze.
+- A light keeps its old gobo when the game refuses a new one.
+
+### Library and files
+
+- Deleting or renaming a file updates the Library list straight away.
+- A failed MCDF from the Library says why it failed.
+- A pose file that can't be read says why.
+- The auto-save list opens faster.
+- Pickers show when their list from the game data could not be read.
+
+### Settings
+
+- Each Settings page's Reset says what it puts back, and puts back only that page's settings.
+- Library folders are kept when settings are reset.
+
+### Memory
+
+- Reloading or updating Poser no longer leaves the old copy of Poser in memory.
+
+## 0.9.28-beta — Mirroring, gaze and Customize+ fixes
+
+### Posing
+
+- Mirroring the eyes works with the head turned. The other eye no longer turns the wrong way.
+- Mirroring hands and other paired bones works when the two arms or legs aren't posed the same.
+- IK hands and feet no longer jump or drift on bodies with a Customize+ profile.
+
+### Gaze
+
+- The head and body look at the gaze target even after the spine is posed. The Pose-aware checkbox is gone, because this is always on now.
+- The neck and head can be turned by hand while gaze is on.
+- Looking at another actor aims at that actor's head.
+
+### Interface
+
+- Renaming an actor updates its name in the inspector straight away.
+- The About page shows the right version number.
+- Light theme text is easier to read.
+
 ## 0.9.27-beta — Improved MCDF handling in scenes, and prop tinting
 
 ### Scenes

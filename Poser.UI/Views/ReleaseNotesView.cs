@@ -3,28 +3,28 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
 using Poser.Application.Settings;
+using Poser.UI.Widgets;
 using static Poser.UI.Widgets.TextWidgets;
 using static Poser.UI.Widgets.Themes;
 using static Poser.UI.Widgets.WindowFrameWidgets;
 
 namespace Poser.UI.Views;
 
-public sealed class ReleaseNotesView(ReleaseNotesSession session)
+public sealed class ReleaseNotesView(ReleaseNotesState notes)
 {
     private int _shownRevision = -1;
 
     public void Draw()
     {
-        if (!session.IsOpen) return;
-        if (session.ShowingHistory && _shownRevision != session.ViewRevision)
+        if (!notes.IsOpen) return;
+        if (notes.ShowingHistory && _shownRevision != notes.ViewRevision)
             ImGui.SetNextWindowFocus();
         float scale = ImGuiHelpers.GlobalScale;
         ImGui.SetNextWindowSize(new Vector2(560, 380) * scale, ImGuiCond.Appearing);
         ImGui.SetNextWindowPos(ImGui.GetMainViewport().GetCenter(), ImGuiCond.Appearing, new Vector2(.5f));
         ImGui.SetNextWindowSizeConstraints(new Vector2(360, 220) * scale, new Vector2(float.MaxValue));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0);
-        bool open = session.IsOpen;
+        FloatingSurface.PushPanelStyle();
+        bool open = notes.IsOpen;
         try
         {
             bool visible = ImGui.Begin("What's new###poser-release-notes", ref open,
@@ -41,50 +41,38 @@ public sealed class ReleaseNotesView(ReleaseNotesSession session)
                 {
                     var frame = WindowFrame("release-notes", min, size, new WindowFrameProps
                     {
-                        Title = session.ShowingHistory ? "Release notes" : "What's new",
-                        OnClose = session.Dismiss,
+                        Title = notes.ShowingHistory ? "Release notes" : "What's new",
+                        OnClose = notes.Dismiss,
                         FooterRight = bar =>
                         {
-                            if (!session.ShowingHistory) bar.Button("All releases", session.Open);
-                            bar.Button("Close", session.Dismiss);
+                            if (!notes.ShowingHistory) bar.Button("All releases", notes.Open);
+                            bar.Button("Close", notes.Dismiss);
                         },
                     });
-                    ImGui.SetCursorScreenPos(frame.Body.Min);
-                    ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(16) * scale);
-                    try
+                    ScrollRegionWidgets.WindowBody("##release-notes-body", frame.Body, () =>
                     {
-                        bool bodyVisible = ImGui.BeginChild("##release-notes-body", frame.Body.Size,
-                            false, ImGuiWindowFlags.AlwaysUseWindowPadding);
-                        try
+                        if (_shownRevision != notes.ViewRevision)
                         {
-                            if (bodyVisible)
-                            {
-                                if (_shownRevision != session.ViewRevision)
-                                {
-                                    ImGui.SetScrollY(0);
-                                    _shownRevision = session.ViewRevision;
-                                }
-                                DrawBody();
-                                session.MarkPresented();
-                            }
+                            ImGui.SetScrollY(0);
+                            _shownRevision = notes.ViewRevision;
                         }
-                        finally { ImGui.EndChild(); }
-                    }
-                    finally { ImGui.PopStyleVar(); }
+                        DrawBody();
+                        notes.MarkPresented();
+                    });
                 }
                 finally { Interactive.EndOwner(owner); }
             }
             finally { ImGui.End(); }
         }
-        finally { ImGui.PopStyleVar(2); if (!open) session.Dismiss(); }
+        finally { FloatingSurface.PopPanelStyle(); if (!open) notes.Dismiss(); }
     }
 
     private void DrawBody()
     {
         var theme = ActiveTheme;
-        if (session.Entries.Count == 0)
+        if (notes.Entries.Count == 0)
             Text("No release notes are bundled for this version.");
-        foreach (var release in session.Entries)
+        foreach (var release in notes.Entries)
         {
             Text($"Poser {release.Version.ToString(3)} — {release.Title}",
                 new TextStyle

@@ -154,9 +154,7 @@ internal sealed unsafe partial class NativeCameraHooks
             if (!_gPose.IsGPosing || Live is not { } live)
                 return result;
 
-            // Pan, roll and zoom retain their one post-update reassertion.
-            // Angle writes use the native one-update discontinuity flag;
-            // reasserting yaw here would desynchronize it from the rendered view.
+            // The game can overwrite these edits during the first update after a drag.
             if (live.PendingPan is { } pendingPan)
             {
                 camera->Pan = pendingPan;
@@ -184,12 +182,7 @@ internal sealed unsafe partial class NativeCameraHooks
                 // an eye pin here would cancel every subsequent zoom movement.
                 live.RestoreOrbitPosition(camera->Camera.CameraBase.SceneCamera.Position);
                 var offset = live.PositionOffset + live.TargetOffset;
-                // Ktisis's WritePosition: a pinned camera measures its offset
-                // from the PIN instead of from wherever the game's update
-                // left it, which is what stops the shot drifting when the
-                // subject walks. Unpinned, this is the offset-only path it
-                // has always been — and offset-free AND unpinned still costs
-                // nothing.
+                // Move both points so the camera keeps looking in the same direction.
                 if (offset != Vector3.Zero || live.FixedPosition != null)
                 {
                     var scene = &camera->Camera.CameraBase.SceneCamera;
@@ -249,17 +242,21 @@ internal sealed unsafe partial class NativeCameraHooks
     // Runs after the native scene update and scenery anchors, before rendering.
     public void UpdateSceneCamera(SceneCamera* camera)
     {
-        if (!_gPose.IsGPosing ||
-            Live is not { Kind: CameraKind.Free } live ||
-            _cameraMatrixLoad == null)
+        if (!_gPose.IsGPosing || Live is not { } live || _cameraMatrixLoad == null)
             return;
 
-        camera->ViewMatrix = _owner.FreeCamera.UpdateMatrix(live);
-        var native = Native;
-        if (native != null)
-            _cameraMatrixLoad(
-                native->Camera.CameraBase.SceneCamera.RenderCamera,
-                (nint)(&camera->ViewMatrix));
+        var render = camera->RenderCamera;
+        if (render == null || render != Native->Camera.CameraBase.SceneCamera.RenderCamera)
+            return;
+        float shift = live.DollyShift(render->ProjectionMatrix.M22);
+        if (live.Kind == CameraKind.Free)
+            camera->ViewMatrix = _owner.FreeCamera.UpdateMatrix(live);
+        else if (shift == 0)
+            return;
+
+        // Translation along the view axis changes only the depth of each point.
+        camera->ViewMatrix.M43 -= shift;
+        _cameraMatrixLoad(render, (nint)(&camera->ViewMatrix));
     }
 
     /// <summary>Consumes free-camera movement and look input after the game fills
@@ -277,12 +274,8 @@ internal sealed unsafe partial class NativeCameraHooks
             if (!_gPose.IsGPosing || Live is not { } live)
                 return;
 
-            // Check the native singleton before dereferencing it; the managed catch
-            // is not a recovery mechanism for invalid native memory.
-            var atk = RaptureAtkModule.Instance();
-            if (atk == null || atk->AtkModule.IsTextInputActive())
+            if (RaptureAtkModule.Instance()->AtkModule.IsTextInputActive())
                 return;
-
 
             _owner.FreeCamera.FlightActive = false;
             if (live.Kind == CameraKind.Free)
@@ -298,16 +291,11 @@ internal sealed unsafe partial class NativeCameraHooks
                     mouse->HandleDelta();
                     mouse->ScrollValue = 0;
                 }
-                if (keyboard != null)
-                {
-                    keyboard->HandleKey(VirtualKey.W);
-                    keyboard->HandleKey(VirtualKey.A);
-                    keyboard->HandleKey(VirtualKey.S);
-                    keyboard->HandleKey(VirtualKey.D);
-                    keyboard->HandleKey(VirtualKey.Q);
-                    keyboard->HandleKey(VirtualKey.E);
-                    keyboard->HandleKey(VirtualKey.SPACE);
-                }
+                keyboard->HandleKey(VirtualKey.W);
+                keyboard->HandleKey(VirtualKey.A);
+                keyboard->HandleKey(VirtualKey.S);
+                keyboard->HandleKey(VirtualKey.D);
+                keyboard->HandleKey(VirtualKey.SPACE);
             }
         }
         catch (Exception ex)
@@ -334,12 +322,10 @@ internal sealed unsafe partial class NativeCameraHooks
                 live.Kind != CameraKind.Free &&
                 TrackedPivot is { } pivot &&
                 live.TrackedBones.Count > 0 &&
-                live.TrackedBones[0].Skeleton?.Actor is { } actor &&
+                live.TrackedBones[0].Skeleton.Actor is { } actor &&
                 actor.Address != nint.Zero &&
-                // Deref-time revalidation between the per-tick validity
-                // scans: the tracked bone's stored actor address is only a
-                // claim; unresolved is refusal for this frame.
-                _objectTable?.CreateObjectReference(actor.Address) is { } resolved &&
+                // The actor can disappear between the tracking update and this frame.
+                _objectTable.CreateObjectReference(actor.Address) is { } resolved &&
                 resolved.IsValid())
             {
                 var gameObject = (GameObject*)resolved.Address;

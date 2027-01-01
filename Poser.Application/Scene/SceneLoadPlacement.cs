@@ -9,7 +9,7 @@ namespace Poser.Application.Scene;
 /// Adjusts positions in the loaded document before creating game entities.
 /// Invalid placement returns a reason without requiring scene rollback.
 /// </summary>
-internal static class SceneLoadPlacement
+public static class SceneLoadPlacement
 {
     /// <summary>Rebases <paramref name="scene"/> in place. <paramref name="origin"/>
     /// is where the user stands now; only a relative-to-origin load reads it.
@@ -17,6 +17,11 @@ internal static class SceneLoadPlacement
     public static string? Apply(
         SceneFile scene, SceneLoadOptions options, Vector3? origin, List<string> notes)
     {
+        // Older entries may refer to a map object. Make it a copy before
+        // measuring the centre or moving the group to its new location.
+        if (options.IncludeWorldObjects && options.SpawnWorldObjectCopies)
+            SceneSavePolicy.CopyMapObjects(scene);
+
         // Validate both origins before changing the live scene.
         if (options.PlaceRelativeToCurrentOrigin)
         {
@@ -103,9 +108,9 @@ internal static class SceneLoadPlacement
         var sum = Vector3.Zero;
         int counted = 0;
         foreach (var actor in scene.Actors)
-            if (actor.ModelTransform is { } placement)
+            if ((actor.ModelTransform?.Position ?? ScenePlacementRebase.SavedPlacement(actor.Pose)?.Position) is { } position)
             {
-                sum += placement.Position;
+                sum += position;
                 counted++;
             }
         foreach (var prop in scene.Props)

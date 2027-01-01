@@ -13,20 +13,18 @@ public sealed class SceneAnimationCodecTests
             new LayerSnapshot(8008, true, true, 0.5f, 0.6f, null, null),
             new LayerSnapshot(null, false, false, null, 1f, null, null),
             new LayerSnapshot(671, false, false, null, 1f, null, 12f),
-            626, 0f, 605, AnimationStance.SitChair, 2, true, true, true);
+            new LayerSnapshot(626, true, false, 0.75f, 0.4f, 0.2f, null),
+            0f, 605, AnimationStance.SitChair, 2, true, true, true);
 
-        var back = SceneAnimationCodec.ToSnapshot(SceneAnimationCodec.ToDocument(snapshot));
+        var document = SceneAnimationCodec.ToDocument(snapshot);
+        Assert.Null(document.Facial);
+        Assert.Equal(snapshot, SceneAnimationCodec.ToSnapshot(document));
 
-        Assert.Equal(snapshot, back);
-    }
-
-    [Fact]
-    public void A_layer_Poser_never_played_is_left_out()
-    {
-        var snapshot = new AnimationSnapshot(
-            new LayerSnapshot(null, false, false, null, 1f, null, null), default, default, default,
-            null, null, null, AnimationStance.Idle, 0, false, false, false);
-
-        Assert.Null(SceneAnimationCodec.ToDocument(snapshot).Base);
+        document.OverallSpeed = 1f;
+        var running = SceneAnimationCodec.ToSnapshot(document).Lips;
+        Assert.Equal(0.2f, running.PlayedSeconds);
+        Assert.Null(running.HeldSeconds);
+        document.LipsSeconds = null;
+        Assert.Null(SceneAnimationCodec.ToSnapshot(document).Lips.PlayedSeconds);
     }
 }

@@ -1,6 +1,5 @@
 using System.Numerics;
-using System.Reflection;
-using Dalamud.Plugin.Services;
+using NSubstitute;
 using Poser.Application.Presentation;
 using Poser.Application.Scene;
 using Poser.Application.Transforms;
@@ -57,24 +56,16 @@ public sealed class LightBoundaryTests
         var earlier = new JournalStep("Earlier edit", () => true, () => true);
         f.History.Append(earlier);
         f.History.CommitUndo(earlier);
-        f.Ignored.Add("Intensity");
+        f.Light.When(l => l.Intensity = 5f).Do(_ => f.Light.Intensity.Returns(0f));
         var refused = f.Control.Set(f.Id, LightProperties.Intensity, 5f);
         f.CurrentId = f.Id.NextGeneration();
         var stale = f.Control.Set(f.Id, LightProperties.Range, 5f);
         Assert.Equal((false, "The light did not accept the value."), (refused.Success, refused.Detail));
         Assert.Equal((false, "The light is no longer available."), (stale.Success, stale.Detail));
         Assert.Equal(0f, f.Light.Range);
-        Assert.False(f.History.CanUndo);
-        Assert.Same(earlier, f.History.PeekRedo());
-    }
-
-    [Fact]
-    public void Replaced_target_cannot_receive_deferred_picks()
-    {
-        var f = new Fixture();
-        f.CurrentId = f.Id.NextGeneration();
         Assert.Null(f.Control.Read(f.Id));
         Assert.False(f.Control.ApplyGobo(f.Id, 0).Success);
+        Assert.Same(earlier, f.History.PeekRedo());
         Assert.False(f.History.CanUndo);
     }
 
@@ -82,72 +73,28 @@ public sealed class LightBoundaryTests
     {
         public readonly LightId Id = LightId.New();
         public LightId CurrentId;
-        public readonly BoneId BoneId = new(new(ActorId.New(), PoseSlot.Character, 0), 0, 1, "j_te_l");
-        public readonly ILight Light;
-        public readonly IBone Bone;
+        public readonly ILight Light = Substitute.For<ILight>();
         public readonly EditHistory History = new();
         public readonly ValueJournal Journal;
         public readonly LightControl Control;
-        public readonly HashSet<string> Ignored = new();
 
         public Fixture()
         {
             CurrentId = Id;
-            var state = new Dictionary<string, object?> { ["IsValid"] = true, ["Name"] = "Test light" };
-            Light = Stub<ILight>((m, a) =>
-            {
-                if (m.Name.StartsWith("set_"))
-                {
-                    if (!Ignored.Contains(m.Name[4..])) state[m.Name[4..]] = a![0];
-                    return null;
-                }
-                return state.TryGetValue(m.Name[4..], out var v) ? v :
-                    m.ReturnType.IsValueType ? Activator.CreateInstance(m.ReturnType) : null;
-            });
-            var skeleton = Stub<ISkeleton>((_, _) => true);
-            Bone = Stub<IBone>((_, _) => skeleton);
-            var bindings = Stub<IEntityBindings>((m, a) =>
-                m.Name switch
-                {
-                    "Resolve" when a![0] is LightId id => id == CurrentId
-                        ? new BindingResult<ILight>(BindingStatus.Success, Light)
-                        : new BindingResult<ILight>(BindingStatus.StaleTarget),
-                    "Resolve" => new BindingResult<IBone>(BindingStatus.Success, Bone),
-                    "GetLightId" => CurrentId,
-                    "GetBoneId" => BoneId,
-                    _ => throw new InvalidOperationException(m.Name),
-                });
-            var lighting = Stub<ILightingService>((m, a) =>
-            {
-                switch (m.Name)
-                {
-                    case "get_IsAvailable": return true;
-                    case "get_Gobos": return new[] { new GoboEntry("test.tex", "Test") };
-                    case "ApplyGobo": state["GoboPath"] = ((GoboEntry)a![1]!).Path; return true;
-                    case "ClearGobo": state["GoboPath"] = null; return null;
-                    default: throw new InvalidOperationException(m.Name);
-                }
-            });
+            Light.IsValid.Returns(true);
+            var bindings = Substitute.For<IEntityBindings>();
+            bindings.Resolve(Id).Returns(_ => CurrentId == Id
+                ? new BindingResult<ILight>(BindingStatus.Success, Light)
+                : new BindingResult<ILight>(BindingStatus.StaleTarget));
+            var lighting = Substitute.For<ILightingService>();
+            lighting.Gobos.Returns(new[] { new LightGobo("test.tex", "Test") });
             Journal = new(History);
-            var parenting = new TransformParenting(Stub<IParentingRuntime>((m, _) => m.Name switch
-            {
-                "CanParent" or "CanEdit" or "Write" => true,
-                "Read" => (Poser.Domain.Transforms.PoseTransform?)Poser.Domain.Transforms.PoseTransform.Identity,
-                _ => null,
-            }), History, Journal);
+            // Light control only reads parent links, so parenting gets the
+            // stub bindings and no posing service or viewport.
+            var parenting = new Poser.Game.Transforms.TransformParenting(bindings, null!,
+                new Poser.Application.Scene.SceneSession(new Poser.Application.Selection.CurrentSelection()),
+                new Poser.Application.Scene.SceneGroups(), null!, History, Journal);
             Control = new(bindings, lighting, Journal, parenting);
         }
-    }
-
-    private static T Stub<T>(Func<MethodInfo, object?[]?, object?> call) where T : class
-    {
-        var proxy = DispatchProxy.Create<T, StubProxy>();
-        ((StubProxy)(object)proxy).Call = call;
-        return proxy;
-    }
-    public class StubProxy : DispatchProxy
-    {
-        public Func<MethodInfo, object?[]?, object?> Call = null!;
-        protected override object? Invoke(MethodInfo? method, object?[]? args) => Call(method!, args);
     }
 }

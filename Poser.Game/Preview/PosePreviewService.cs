@@ -11,6 +11,8 @@ using Poser.Game.Posing;
 
 using Poser.Application.Posing;
 using Poser.Domain.Identity;
+using Poser.Domain.Operations;
+using Poser.Domain.Posing;
 using Poser.Domain.Actors;
 using Poser.Documents.Files;
 using Poser.Application.Lifecycle;
@@ -65,19 +67,10 @@ public sealed unsafe class PosePreviewService : IDisposable, IPosePreview, IPose
     /// framework thread resolves this to a native appearance source.</summary>
     private ActorId? _requestedSourceId;
 
-    /// <summary>Why the standing request could not be shown, or null. A refused
-    /// import leaves the body exactly where the last successful stage left it,
-    /// so without this the surface shows a perfectly good render and says
-    /// nothing about the pose the user actually picked. Superseded by the next
-    /// statement. NOT a readiness channel — see <see cref="_skeletonWaitTicks"/>
-    /// — only a verdict about the file.</summary>
     private volatile string? _refusalText;
 
-    /// <summary>The standing request, in the order it must land: the first
-    /// stage alone for a single-stage request, both for a
-    /// <see cref="ShowSequence"/>. The SERIAL is what the framework
-    /// side watches — a new statement supersedes whatever the sequence had
-    /// reached, wholesale.</summary>
+    // Apply the source pose first, then the selected file. Replacing either
+    // invalidates both stages and any outstanding completion callback.
     private PosePreviewRequest? _requestedFirst;
     private PosePreviewRequest? _requestedSecond;
     private long _requestSerial;
@@ -90,6 +83,7 @@ public sealed unsafe class PosePreviewService : IDisposable, IPosePreview, IPose
     // Framework thread only.
     private bool _initialized;
     private nint _copiedSource;
+    private ActorId? _copiedActor;
 
     /// <summary>The last source the copy refused, so a source that stays
     /// unresolvable is logged once rather than once per tick.</summary>
@@ -109,12 +103,9 @@ public sealed unsafe class PosePreviewService : IDisposable, IPosePreview, IPose
 
     private uint _counter = 1;
 
-    /// <summary>The serial the body currently stands for, and how many of its
-    /// stages have been dispatched. -1 is "this body stands for nothing" — a
-    /// fresh CharaView, a re-copied appearance — which re-runs the whole
-    /// sequence rather than only its tail.</summary>
-    private long _appliedSerial = -1;
-    private int _appliedStage;
+    private ActorId? _previewActor;
+    private enum Stage { Baseline, File, Pending, Applied, Rendered, Failed }
+    private volatile Stage _stage;
     private float _viewPanY;
     private float _zoomAccum;
     private Vector3? _panBasePosition;
@@ -140,42 +131,40 @@ public sealed unsafe class PosePreviewService : IDisposable, IPosePreview, IPose
         _log = log;
     }
 
-    /// <summary>The CharaView is initialized and rendering a body.</summary>
+    /// <summary>The preview has a body, including while its last image stays on screen.</summary>
     public bool IsActive => _rendering;
 
     /// <summary>Null while the preview renders; otherwise a short reason to
     /// show in place of the image.</summary>
     public string? StatusText => _statusText;
 
-    /// <summary>
-    /// Null while the standing request is showing; otherwise the typed reason
-    /// the pose was refused, to state OVER the render. Distinct from
-    /// <see cref="StatusText"/> because a refusal happens with the body
-    /// standing and the texture live: there is no empty well to put it in, and
-    /// without it the refusal is invisible.
-    /// </summary>
+    /// <summary>A refused or cancelled import leaves the preview area available for its reason.</summary>
     public string? RefusalText => _refusalText;
 
-    /// <summary>
-    /// The shader resource view of <c>CharaViewTextures[1]</c>, or 0 when the
-    /// preview is closed or the target does not exist yet. Fetched fresh on
-    /// every read: the texture is the game's, never cached and never ref-held.
-    /// </summary>
+    // The game owns this view. Only compare its identity, and always draw
+    // using the handle read from the current render target.
+    private nint _displayedView;
+
     public nint TextureHandle
     {
         get
         {
-            if (!_open)
-                return 0;
-            var texture = CharaViewTexture();
-            return texture == null ? 0 : (nint)texture->D3D11ShaderResourceView;
+            lock (_gate)
+            {
+                if (!_open || !_rendering || _copiedActor == null || _copiedActor != _requestedSourceId)
+                    return 0;
+                var current = CurrentView();
+                if (_stage == Stage.Rendered) _displayedView = current;
+                return current == _displayedView ? current : 0;
+            }
         }
     }
 
-    private static FFXIVClientStructs.FFXIV.Client.Graphics.Kernel.Texture* CharaViewTexture()
+    private static nint CurrentView()
     {
         var manager = RenderTargetManager.Instance();
-        return manager == null ? null : manager->CharaViewTextures[(int)CharaViewIndex].Value;
+        var texture = manager == null ? null : manager->CharaViewTextures[(int)CharaViewIndex].Value;
+        return texture == null ? 0 : (nint)texture->D3D11ShaderResourceView;
     }
 
     /// <summary>
@@ -195,7 +184,11 @@ public sealed unsafe class PosePreviewService : IDisposable, IPosePreview, IPose
 
         // Draw only names the actor. Resolve its current native binding on the framework tick.
         lock (_gate)
-            _requestedSourceId = appearanceSource;
+            if (_requestedSourceId != appearanceSource)
+            {
+                Supersede(keepFrame: false);
+                _requestedSourceId = appearanceSource;
+            }
 
         if (_open)
             return;
@@ -207,24 +200,18 @@ public sealed unsafe class PosePreviewService : IDisposable, IPosePreview, IPose
         RunOnFramework(InitializeCharaView);
     }
 
-    /// <summary>
-    /// TWO poses in order, which is how a preview shows what an import will
-    /// actually do: the body is first stood in the target's own pose
-    /// (<paramref name="first"/>) and the file then lands on top of it
-    /// (<paramref name="second"/>) with the user's real options — a layering
-    /// import layers over the same stance the confirm will.
-    ///
-    /// <para>The pair is ONE request: a later statement replaces both stages
-    /// wherever the sequence had got to, and the sequence itself survives every
-    /// retry the pending path makes (the body has no binding yet, an import is
-    /// already in flight) because the stage counter, not the caller, is what
-    /// advances it.</para>
-    /// </summary>
-    public void ShowSequence(PosePreviewRequest first, PosePreviewRequest second) =>
-        Request(first, second);
+    public void Supersede(bool keepFrame)
+    {
+        lock (_gate)
+        {
+            if (!keepFrame) _displayedView = 0;
+            _requestedFirst = _requestedSecond = null;
+            ResetSequence();
+        }
+    }
 
-    /// <summary>Replaces the request unless both stage values compare equal.</summary>
-    private void Request(PosePreviewRequest first, PosePreviewRequest? second)
+    /// <summary>Apply the target's baseline first, then the selected pose with its import options.</summary>
+    public void ShowSequence(PosePreviewRequest first, PosePreviewRequest second)
     {
         lock (_gate)
         {
@@ -234,11 +221,7 @@ public sealed unsafe class PosePreviewService : IDisposable, IPosePreview, IPose
                 return;
             _requestedFirst = first;
             _requestedSecond = second;
-            _requestSerial++;
-            // Inside the gate, WITH the bump: the verdict named the pose the
-            // serial just replaced, so a framework tick must never be able to
-            // observe the new serial still carrying the old reason.
-            _refusalText = null;
+            ResetSequence();
         }
     }
 
@@ -317,13 +300,10 @@ public sealed unsafe class PosePreviewService : IDisposable, IPosePreview, IPose
         _open = false;
         _rendering = false;
         _statusText = null;
-        _refusalText = null;
         lock (_gate)
         {
             _requestedSourceId = null;
-            _requestedFirst = null;
-            _requestedSecond = null;
-            _requestSerial++;
+            Supersede(keepFrame: false);
         }
 
         // Unsubscribe eagerly rather than inside the framework hop: a hop that
@@ -355,7 +335,6 @@ public sealed unsafe class PosePreviewService : IDisposable, IPosePreview, IPose
         _skeletonWaitTicks = 0;
         _proveWaitTicks = 0;
         ForgetProvenSource();
-        ForgetAppliedPose();
         ClearPanBase();
         CopyAppearance(agent);
         agent->CharaView.Update(_counter, agent->CharaView.GetCharacter());
@@ -370,7 +349,6 @@ public sealed unsafe class PosePreviewService : IDisposable, IPosePreview, IPose
         _skeletonWaitTicks = 0;
         _proveWaitTicks = 0;
         ForgetProvenSource();
-        ForgetAppliedPose();
         _counter = 1;
         // The body goes back where the game put it, and the next preview opens
         // centred — a released CharaView loses its yaw and zoom the same way.
@@ -389,32 +367,45 @@ public sealed unsafe class PosePreviewService : IDisposable, IPosePreview, IPose
             sourceId = _requestedSourceId;
         if (sourceId is not { } id
             || _bindings.Resolve(id) is not { Success: true, Value: { } sourceActor })
+        {
+            ForgetProvenSource();
+            _proveWaitTicks++;
             return;
+        }
         var source = sourceActor.Address;
         var named = sourceActor.Id;
+
+        // An accepted import can still write to this body until it finishes.
+        if ((_copiedActor != id || _copiedSource != source) && _poses.IsImportBusy)
+        {
+            ForgetProvenSource();
+            return;
+        }
 
         // Preserve the request while its source is unavailable. Check the table
         // slot before copying; retry a refused source on later ticks.
         if (source != _provenSource && !ProveSource(source, named))
+        {
+            ForgetProvenSource();
             return;
+        }
         _proveWaitTicks = 0;
         if (!ProvenSourceStillStands())
         {
-            // The proof no longer holds. _copiedSource goes with it: leaving it
-            // set would let the short-circuit below FOSSILIZE a copy taken from
-            // an actor that has since left, with no path back.
+            // A later actor can reuse this address. Discard the copy with the slot proof.
             _log.Debug(
                 "PosePreviewService: appearance source left its slot; the copy "
                 + "is dropped and the source must prove itself again");
             ForgetProvenSource();
             return;
         }
-        if (source == _copiedSource)
+        if (source == _copiedSource && _copiedActor == id)
             return;
 
         _refusedSource = nint.Zero;
         agent->CharaView.ModelData.CopyFromCharacter((Character*)source);
         _copiedSource = source;
+        _copiedActor = id;
         // A new body carries none of the previous pose, and stands wherever the
         // game stages it — the pan base is re-read against it.
         ForgetAppliedPose();
@@ -490,14 +481,47 @@ public sealed unsafe class PosePreviewService : IDisposable, IPosePreview, IPose
         _provenIndex = ushort.MaxValue;
         _provenObjectId = 0;
         _copiedSource = nint.Zero;
+        _copiedActor = null;
+        ForgetAppliedPose();
     }
 
-    /// <summary>The body stands for nothing: the standing request runs again
-    /// from its FIRST stage.</summary>
     private void ForgetAppliedPose()
     {
-        _appliedSerial = -1;
-        _appliedStage = 0;
+        lock (_gate)
+        {
+            if (_previewActor != null) ResetSequence();
+            _displayedView = 0;
+            _previewActor = null;
+        }
+    }
+
+    // Called under _gate. A replacement body can receive the same file.
+    // Retire the callback even if the source actor and path did not change.
+    private void ResetSequence()
+    {
+        _stage = Stage.Baseline;
+        _requestSerial++;
+        _refusalText = null;
+    }
+
+    // Render initializes the camera and texture. Pause only a ready view
+    // that still holds the last image shown for this actor.
+    private bool ShouldResume(nint current, uint state, long? completed)
+    {
+        lock (_gate)
+        {
+            const uint ready = 6;
+            if (state != ready || current != _displayedView) _displayedView = 0;
+            return _displayedView == 0 || completed == _requestSerial;
+        }
+    }
+
+    private void FinishRender(long serial)
+    {
+        lock (_gate)
+            if (serial == _requestSerial && _stage == Stage.Applied && _previewActor != null
+                && _copiedActor != null && _copiedActor == _requestedSourceId)
+                _stage = Stage.Rendered;
     }
 
     private void OnFrameworkUpdate(IFramework framework)
@@ -514,6 +538,7 @@ public sealed unsafe class PosePreviewService : IDisposable, IPosePreview, IPose
         if (agent == null)
         {
             _rendering = false;
+            ForgetProvenSource();
             _statusText = "The inspect view is unavailable.";
             return;
         }
@@ -535,11 +560,25 @@ public sealed unsafe class PosePreviewService : IDisposable, IPosePreview, IPose
         var character = previewAddress != nint.Zero
             ? (Character*)previewAddress
             : agent->CharaView.GetCharacter();
-        agent->CharaView.Update(_counter, character);
-        agent->CharaView.Render(_counter++);
+        if (_previewActor is { } body &&
+            (previewAddress == 0 || _bindings.Resolve(body) is not { Success: true, Value: { } actor }
+                || actor.Address != previewAddress))
+            ForgetAppliedPose();
+
+        // Capture completion before Update. An import that finishes during
+        // this frame must wait for the next render.
+        long? completed = _stage == Stage.Applied ? _requestSerial : null;
+        uint frame = _counter++;
+        agent->CharaView.Update(frame, character);
+        if (_stage == Stage.Rendered || _displayedView == 0
+            || ShouldResume(CurrentView(), agent->CharaView.State, completed))
+        {
+            agent->CharaView.Render(frame);
+            if (completed is { } serial) FinishRender(serial);
+        }
         ApplyViewPan();
 
-        _rendering = previewAddress != nint.Zero;
+        _rendering = previewAddress != nint.Zero && _copiedActor != null;
         _statusText = _rendering ? null : "Preparing preview…";
         // The frame's own status is written first and the WAITS speak over it:
         // CopyAppearance ran before this line and TryApplyPendingPose runs
@@ -552,39 +591,21 @@ public sealed unsafe class PosePreviewService : IDisposable, IPosePreview, IPose
             TryApplyPendingPose(previewAddress);
     }
 
-    /// <summary>Dispatches each stage once after actor, binding and skeleton
-    /// readiness. Waits while the import engine is busy. A synchronous refusal
-    /// consumes the stage; terminal import receipts are not observed here.</summary>
+    /// <summary>Wait for a successful baseline before importing the selected file.</summary>
     private void TryApplyPendingPose(nint previewAddress)
     {
-        PosePreviewRequest? first;
-        PosePreviewRequest? second;
+        PosePreviewRequest request;
+        bool fileStage;
         long serial;
         lock (_gate)
         {
-            first = _requestedFirst;
-            second = _requestedSecond;
+            if (_copiedActor == null || _copiedActor != _requestedSourceId
+                || _stage is not (Stage.Baseline or Stage.File)) return;
+            fileStage = _stage == Stage.File;
+            if ((fileStage ? _requestedSecond : _requestedFirst) is not { } next) return;
+            request = next;
             serial = _requestSerial;
         }
-        if (first is null)
-            return;
-        if (serial != _appliedSerial)
-        {
-            _appliedSerial = serial;
-            _appliedStage = 0;
-        }
-        // The sequence is one stage or two (rebase then
-        // file). Once every stage has been dispatched the body stands for the
-        // whole request and NOTHING more is armed — the bug this guards was a
-        // second stage re-arming every idle tick, which held the shared import
-        // pipeline busy forever and jittered the body between the two stages.
-        int stageCount = second is null ? 1 : 2;
-        if (_appliedStage >= stageCount)
-            return;
-        if ((_appliedStage == 0 ? first : second) is not { } request)
-            return;
-        // The engine arms one import at a time; a stage refused for that alone
-        // would be spent below, so the wait happens before it is attempted.
         if (_poses.IsImportBusy)
             return;
 
@@ -617,28 +638,61 @@ public sealed unsafe class PosePreviewService : IDisposable, IPosePreview, IPose
         // Rebase without stale constraints, then snapshot the source IK for
         // the file stage. The copied targets are preview-model values only.
         ActorId? sourceId;
-        lock (_gate) sourceId = _requestedSourceId;
-        var ikSource = sourceId is { } id
-            && _bindings.Resolve(id) is { Success: true, Value: { } sourceActor }
-            ? sourceActor : null;
-        _posing.CopyPreviewIk(_appliedStage == 0 && second != null ? null : ikSource, actor);
-
+        lock (_gate)
+        {
+            if (serial != _requestSerial) return;
+            sourceId = _requestedSourceId;
+        }
+        if (sourceId is not { } id
+            || _bindings.Resolve(id) is not { Success: true, Value: { } sourceActor }
+            || sourceActor.Address != _copiedSource)
+        {
+            ForgetProvenSource();
+            return;
+        }
+        lock (_gate)
+        {
+            if (serial != _requestSerial) return;
+            if (_previewActor != null && _previewActor != previewId)
+            {
+                ForgetAppliedPose();
+                return;
+            }
+            _previewActor = previewId;
+            _stage = Stage.Pending;
+        }
+        _posing.CopyPreviewIk(fileStage ? sourceActor : null, actor);
         var result = request.Pose is { } pose
-            ? _poses.ImportPose(previewId, pose, request.Options, "Preview pose")
-            : _poses.ImportPose(previewId, request.Path!, request.Options);
-        if (!result.Success)
-            _log.Debug(
-                $"Pose preview could not show '{request.Key}': {result.Detail}");
-        // Only a FILE stage's verdict is the user's to read. The rebase
-        // baseline is this service's own machinery — the doc above already
-        // says a baseline that cannot be stood in still lets the file show —
-        // so its refusal stays a log line and never dresses the render in a
-        // reason about a pose the user never picked.
-        if (request.Path is not null)
-            _refusalText = result.Success
-                ? null
-                : result.Detail ?? "This pose could not be shown.";
-        _appliedStage++;
+            ? _poses.ImportPose(previewId, pose, request.Options, "Preview pose",
+                ShowResultOf(serial, previewId, fileStage))
+            : PoseEditResult.Fail(request.ReadFailure ?? "The pose file could not be read.");
+        if (!result.Success || result.OperationReceipt?.State != OperationReceiptState.Pending)
+            CompleteStage(serial, previewId, fileStage, result.Success ? result.OperationReceipt : null,
+                result.Detail);
+    }
+
+    private Action<OperationReceipt> ShowResultOf(long serial, ActorId previewId, bool fileStage) =>
+        OperationReceipt.WhenFinal(previewId, receipt =>
+            CompleteStage(serial, previewId, fileStage, receipt, receipt.Detail));
+
+    private void CompleteStage(long serial, ActorId previewId, bool fileStage,
+        OperationReceipt? receipt, string? detail)
+    {
+        lock (_gate)
+        {
+            if (serial != _requestSerial || _stage != Stage.Pending || _previewActor != previewId
+                || _copiedActor == null || _copiedActor != _requestedSourceId)
+                return;
+            if (receipt is { State: OperationReceiptState.Applied } && receipt.TargetActorId == previewId)
+            {
+                _stage = fileStage ? Stage.Applied : Stage.File;
+                return;
+            }
+            _stage = Stage.Failed;
+            _refusalText = receipt?.State == OperationReceiptState.Cancelled
+                ? "Preview cancelled."
+                : detail ?? (fileStage ? "This pose could not be shown." : "The starting pose could not be applied.");
+        }
     }
 
     /// <summary>Writes the captured base position plus pan, avoiding accumulated
@@ -707,7 +761,7 @@ public sealed unsafe class PosePreviewService : IDisposable, IPosePreview, IPose
         catch (Exception ex)
         {
             // Scheduling failed. The native release may remain unfinished.
-            _log.Debug($"Pose preview could not reach the framework thread: {ex.Message}");
+            _log.Debug($"Pose preview could not reach the framework thread ({ex.GetType().Name}).");
         }
     }
 

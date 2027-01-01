@@ -30,12 +30,11 @@ namespace Poser.UI;
 public sealed class OverlayPane
 {
     private readonly SceneSession _scene;
-    private readonly SelectionScope _selection;
+    private readonly CurrentSelection _selection;
     private readonly IStatusIconCatalog _statusIcons;
 
     /// <summary>Adding and removing a node goes through the lifecycle seam, so
     /// both land in the shell's undo history.</summary>
-    private readonly ISceneCreation _creation;
     private readonly EntityActions _entityActions;
 
     private readonly GameIconResolver _icons;
@@ -63,7 +62,6 @@ public sealed class OverlayPane
     /// refresh has bound it.</summary>
     private readonly IPendingSceneCreation _pendingCreation;
 
-    private string _status = string.Empty;
 
     /// <summary>One pickable icon, as a picker row. The picker takes reference
     /// types and the catalog entry is a struct, so the label and the ImGui key
@@ -75,38 +73,27 @@ public sealed class OverlayPane
         SceneSession scene,
         PropertiesContext properties,
         IStatusIconCatalog statusIcons,
-        ISceneCreation creation,
         IPendingSceneCreation pendingCreation,
         EntityActions entityActions,
         ITextureProvider textures,
         ScenePane scenePane,
-        global::Poser.UI.Controls.EntityNameModal names,
+        UserNotices notices,
         IOverlayControl values)
     {
+        _notices = notices;
         _values = values;
         _scene = scene;
         _selection = properties.Selection;
         _statusIcons = statusIcons;
-        _creation = creation;
         _pendingCreation = pendingCreation;
         _entityActions = entityActions;
         _icons = new GameIconResolver(textures);
         _scenePane = scenePane;
-        _names = names;
     }
 
     private readonly ScenePane _scenePane;
-    private readonly global::Poser.UI.Controls.EntityNameModal _names;
+    private readonly UserNotices _notices;
     private readonly IOverlayControl _values;
-
-    /// <summary>Selects a node some other surface just created — the spawn
-    /// browser's rows and this pane's own duplicate. The scene has not
-    /// rescanned yet, so the id is resolved on a later frame.</summary>
-    private void SelectWhenBound(SceneEntityHandle? node)
-    {
-        if (node != null)
-            _pendingCreation.SelectWhenReady(node);
-    }
 
     public void Draw(Vector2 origin, Vector2 size)
     {
@@ -166,7 +153,7 @@ public sealed class OverlayPane
                     disabled: collider.Shape == Domain.Posing.IkColliderShape.Mesh),
                 "Collision", cell => cell.Switch("##collider-enabled", collider.Enabled,
                     next => _values.EditCollider(node.Id, c => c with { Enabled = next })));
-            form.Pair("Lock transform", cell => cell.Switch("##collider-lock", collider.Locked,
+            form.Pair("Lock", cell => cell.Switch("##collider-lock", collider.Locked,
                     next => _values.EditCollider(node.Id, c => c with { Locked = next })),
                 "Visible", cell => cell.Switch("##collider-visible", node.State.Visible,
                     next => _values.Set(node.Id, OverlayProperties.Visible, next)));
@@ -196,7 +183,7 @@ public sealed class OverlayPane
                 node.State.Draggable,
                 next => _values.Set(node.Id, OverlayProperties.Draggable, next),
                 help: "Grab the overlay itself and drag it"));
-        ScreenPointRows(form, node);
+        if (!Widgets.Themes.InInspector) ScreenPointRows(form, node);
         form.Pair(
             "Scale",
             cell => cell.Slider(
@@ -230,39 +217,14 @@ public sealed class OverlayPane
         });
     }
 
-    // ── the rail's overlay arm ───────────────────────────────────────────
-
-    /// <summary>Whether the inspector rail has an overlay node to edit. The
-    /// camera pane's <c>HasRailCamera</c>, for the same reason: the rail asks
-    /// the pane that owns the entity rather than resolving it a second
-    /// time.</summary>
-    public bool HasRailNode => SelectedNode() != null;
-
-    /// <summary>The rail pad's node — the camera pane's BallCamera idiom:
-    /// the rail asks the pane that owns the entity.</summary>
     public OverlayReading? RailNode => SelectedNode();
 
-    /// <summary>
-    /// Draws the overlay rail controls for position, text, and direct dragging.
-    ///
-    /// <para>It is the same seam as the pane, literally: both call the row
-    /// helpers below, so both surfaces share their formatting and writes. The
-    /// rail omits scale, opacity, and kind-specific controls.</para>
-    ///
-    /// <para>Overlay placement uses screen pixels and therefore does not use
-    /// the world-translation controls.</para>
-    /// </summary>
+    /// <summary>The pad and the position fields both use screen pixels.</summary>
     public void DrawRailPlacement(FormScope form)
     {
-        if (SelectedNode() is not { } node)
-            return;
-        ScreenPointRows(form, node);
-        TextRow(form, node);
-        DraggableRow(form, node);
+        if (SelectedNode() is { } node) ScreenPointRows(form, node);
     }
 
-    /// <summary>The X and Y wells. Both surfaces draw these, so the pixel
-    /// format, the per-pixel rate and the wheel step are stated once.</summary>
     private void ScreenPointRows(FormScope form, OverlayReading node)
     {
         var position = node.State.Position;
@@ -288,32 +250,6 @@ public sealed class OverlayPane
                     onCommit: null));
         },
         help: "Where the overlay sits, in screen pixels from the top-left");
-    }
-
-    private void DraggableRow(FormScope form, OverlayReading node)
-    {
-        form.Switch(
-            "Drag on screen",
-            node.State.Draggable,
-            next => _values.Set(node.Id, OverlayProperties.Draggable, next),
-            help: "Grab the overlay itself and drag it");
-    }
-
-    /// <summary>The node's own words. The LABEL is the kind's, because "Line"
-    /// and "Effect" are what the tab calls the same field — a rail row that
-    /// renamed it would read as a second, different setting.</summary>
-    private void TextRow(FormScope form, OverlayReading node)
-    {
-        bool status = node.State.Kind is not (
-            OverlayNodeKind.Talk or OverlayNodeKind.Balloon);
-        form.TextInput(
-            status ? "Effect" : "Line",
-            node.State.Text,
-            next => _values.Set(node.Id, OverlayProperties.Text, next),
-            placeholder: status ? "What the effect is called" : "What they say",
-            help: status
-                ? "The name the status bar shows"
-                : "The words this overlay draws");
     }
 
     private void ContentRows(FormScope form, OverlayReading node)
@@ -457,16 +393,11 @@ public sealed class OverlayPane
     {
         form.Actions(string.Empty, actions =>
         {
-            actions.Button("Save to library", () => _names.Open(
-                    "Save overlay to library", node.State.Name,
-                    name =>
-                    {
-                        if (_values.Read(node.Id) != null)
-                            _scenePane.SaveEntry(SelectionId.ForOverlay(node.Id), name);
-                    }));
+            actions.Button("Save to library",
+                () => _scenePane.AskSaveEntry(SelectionId.ForOverlay(node.Id), "overlay", node.State.Name));
             actions.Button(
                 "Duplicate",
-                () => _pending = () => Duplicate(node.Id),
+                () => _pending = () => _pendingCreation.DuplicateAndSelect(SelectionId.ForOverlay(node.Id)),
                 help: "Duplicate this overlay");
             actions.Button(
                 "Delete",
@@ -477,7 +408,6 @@ public sealed class OverlayPane
                 variant: ButtonVariant.Danger,
                 help: "Take this overlay off the screen");
         });
-        if (_status.Length > 0) form.Status(_status);
     }
 
     // ── the icon picker ──────────────────────────────────────────────────
@@ -487,6 +417,7 @@ public sealed class OverlayPane
     private void OpenIconPicker(OverlayReading node)
     {
         _iconTarget = node.Id;
+        _statusIcons.Retry();
         _iconChoices.Clear();
         foreach (var entry in _statusIcons.Entries)
             _iconChoices.Add(new StatusIconChoice(
@@ -502,9 +433,7 @@ public sealed class OverlayPane
             static choice => choice.Key,
             node.State.StatusIconId.ToString(
                 System.Globalization.CultureInfo.InvariantCulture),
-            loadError: _iconChoices.Count == 0
-                ? "The status sheet declared no icons."
-                : null,
+            loadError: _statusIcons.LoadFailure,
             options: new PickerOptions<StatusIconChoice>
             {
                 // A picture picker has to show the pictures: the row's mark is
@@ -516,24 +445,13 @@ public sealed class OverlayPane
     private void ApplyIcon(StatusIconChoice choice)
     {
         if (_iconTarget is { } id)
-            _values.Set(id, OverlayProperties.StatusIconId, choice.IconId);
+            _notices.Report(_values.Set(id, OverlayProperties.StatusIconId, choice.IconId), "Status icon");
         _iconTarget = null;
     }
 
     // ── acts ─────────────────────────────────────────────────────────────
 
     /// <summary>Duplicates an overlay from either the pane or context menu.</summary>
-    private void Duplicate(OverlayId id)
-    {
-        var result = _creation.Duplicate(SelectionId.ForOverlay(id));
-        if (result.Handle is { } copy)
-        {
-            SelectWhenBound(copy);
-            _status = string.Empty;
-        }
-        else _status = result.Detail ?? "The overlay could not be duplicated.";
-    }
-
     private static Vector2 Centred(OverlayReading node)
     {
         var viewport = ImGui.GetMainViewport().Size;
@@ -552,9 +470,6 @@ public sealed class OverlayPane
             return null;
         return _values.Read(overlayId);
     }
-
-    /// <summary>Second half of <see cref="SelectWhenBound"/>: once the scene
-    /// refresh has bound the new node, select it and forget it.</summary>
 
     private static string ContentTitle(OverlayNodeKind kind) => kind switch
     {

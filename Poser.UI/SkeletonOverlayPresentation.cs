@@ -1,4 +1,6 @@
 using System;
+using System.Linq;
+using Poser.Application.Presentation;
 using System.Collections.Generic;
 using Poser.Domain.Identity;
 using Poser.Domain.Scene;
@@ -74,15 +76,20 @@ public sealed class SkeletonOverlayPresentation
     public bool AreVisible(IReadOnlyList<BoneId> bones) =>
         Resolve(bones) == OverlayVisibility.All;
 
-    /// <summary>
-    /// A group's THREE states — Brio's tri-state category checkbox
-    /// (<c>ImBrio.TristateCheckbox</c>: 1 all, −1 none, 0 mixed). A row that
-    /// covers a hundred bones of which two are shown is not "hidden", and
-    /// answering that question with a bool is what made it look hidden.
-    ///
-    /// <para>An EMPTY group is <see cref="OverlayVisibility.None"/>: there is
-    /// nothing shown in it, and it is certainly not partly shown.</para>
-    /// </summary>
+    public bool CanApplyDefaults(IReadOnlyList<BoneId> scope) =>
+        BoneVisibilityDefaults.CanApply(_configuration.Config.Skeleton, scope);
+
+    public void ApplyPresets(IReadOnlyList<BoneId> scope, bool showOther = false)
+    {
+        var names = _configuration.Config.Skeleton.BoneVisibilityPresets
+            .Where(item => showOther || item.ShowByDefault).SelectMany(item => item.Bones);
+        var matched = BoneVisibilityDefaults.Match(scope, names);
+        if (!showOther && matched.Length == 0) return;
+        SetVisible(scope, showOther);
+        SetVisible(matched, !showOther);
+    }
+
+    /// <summary>Empty groups count as hidden.</summary>
     public OverlayVisibility Resolve(IReadOnlyList<BoneId> bones)
     {
         int shown = 0;

@@ -5,6 +5,7 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
 using Poser.Domain.Library;
+using Poser.Documents.Files;
 using static Poser.UI.Widgets.ActionBarWidgets;
 using static Poser.UI.Widgets.ButtonWidgets;
 using static Poser.UI.Widgets.DropdownWidgets;
@@ -27,25 +28,9 @@ namespace Poser.UI.Widgets;
 public sealed class FileDialog
 {
     /// <summary>
-    /// Logical size of Back, Forward, and Up buttons.
-    /// </summary>
-    private const float NavActionSize = 24f;
-
-    /// <summary>
     /// Logical width reserved for the modified-date text.
     /// </summary>
     private const float ModifiedColumnWidth = 92f;
-
-    /// <summary>A row's leading mark, on the list-row band.</summary>
-    private const float EntryIconSlot = 22f;
-
-    /// <summary>
-    /// Left margin before a quick-access row's icon.
-    /// </summary>
-    private const float QuickIconMargin = 2f;
-
-    /// <summary>The row highlight's corner.</summary>
-    private const float RowPillRadius = 5f;
 
     /// <summary>The preview panel's caption band.</summary>
     private const float PreviewCaptionHeight = 20f;
@@ -56,9 +41,6 @@ public sealed class FileDialog
     private const float RailFooterMinShare = 0.4f;
     private const float RailFooterMaxShare = 0.6f;
 
-    private static readonly string[] SortOptions =
-        ["Name", "Newest", "Oldest"];
-
     private static int CompareEntries(
         FileListingEntry left,
         FileListingEntry right,
@@ -66,12 +48,8 @@ public sealed class FileDialog
     {
         if (left.IsDirectory != right.IsDirectory)
             return left.IsDirectory ? -1 : 1;
-        int modified = LibraryBrowseOrdering.CompareModified(
-            left.Modified, right.Modified, sort);
-        return modified != 0
-            ? modified
-            : string.Compare(
-                left.Name, right.Name, StringComparison.OrdinalIgnoreCase);
+        return LibraryBrowseOrdering.Compare(
+            left.Name, left.Modified, right.Name, right.Modified, sort);
     }
 
     private readonly Comparison<FileListingEntry> _compareEntries;
@@ -131,6 +109,11 @@ public sealed class FileDialog
     private string? _lastError;
     private string? _pendingSelect;
     private Action<string>? _onSelect;
+    private string? _replacePath;
+    private string? _saveMessage;
+    public bool AllowReplace { get; init; } = true;
+    public bool CreateOnly { get; private set; }
+
     public string? ConfirmLabel { get; init; }
 
     /// <summary>Opt-in open-dialog behavior: one activation navigates a
@@ -302,45 +285,38 @@ public sealed class FileDialog
         NavigateTo(initialPath);
     }
 
-    private void DrawFrame(FloatingSurfaceFrame frame) =>
-        RenderFrame(frame.Min, frame.Size, hostPaintsChrome: true);
-
-    /// <summary>
-    /// The frame, rendered into the product window's caller-owned box.
-    /// </summary>
-    /// <param name="hostPaintsChrome"><c>FloatingSurface.Window</c> already
-    /// draws the glass for every window it hosts, so the product path tells
-    /// the frame not to draw a second shadow over the first.</param>
-    private void RenderFrame(
-        Vector2 origin, Vector2 size, bool hostPaintsChrome = false)
+    private void DrawFrame(FloatingSurfaceFrame frame)
     {
         Theme theme = ActiveTheme;
-        float scale = ImGuiHelpers.GlobalScale;
+        float scale = frame.Scale;
+        ActionBarScope? actions = null;
         ResolvePreview();
 
         bool canConfirm = _isSaveMode
             ? _fileName.Trim().Length > 0
             : SelectedFile is not null;
-        string confirmLabel = ConfirmLabel ?? (_isSaveMode ? "Save" : "Load");
+        string confirmLabel = _replacePath != null ? "Replace" : ConfirmLabel ?? (_isSaveMode ? "Save" : "Load");
 
         var rects = WindowFrame(
             _id,
-            origin,
-            size,
+            frame.Min,
+            frame.Size,
             new WindowFrameProps
             {
                 Title = _title,
                 OnClose = Close,
                 CloseHelp = "Close without choosing a file",
                 RailWidth = RailWidth(),
-                BandHeight = theme.Floating.ModalBarHeight,
+                BandHeight = theme.Floating.BarHeight,
                 BottomBandHeight = BottomExtra(),
                 BottomBandRightInset = PersistentRightPanel is { } panel
                     ? panel.Width + 1f
                     : 0f,
-                HostPaintsChrome = hostPaintsChrome,
                 FooterRight = right =>
                 {
+                    actions = right;
+                    if (_saveMessage is { } message)
+                        right.Label(message);
                     FooterBeforeCancel?.Invoke(right);
                     right.Button(
                         "Cancel",
@@ -360,7 +336,7 @@ public sealed class FileDialog
         DrawBody(rects.Body, scale);
         DrawBottomBand(rects.BottomBand, scale);
         DrawPersistentRightPanel(rects.Body, rects.BottomBand, scale);
-        DrawFooterFill(rects.Footer, confirmLabel, scale);
+        DrawFooterFill(rects.Footer, actions!.DrawnWidth, scale);
     }
 
     /// <summary>
@@ -386,7 +362,7 @@ public sealed class FileDialog
         Theme theme = ActiveTheme;
         float inset = theme.Floating.HeaderInset * scale;
         float gap = theme.Page.ActionGap * scale;
-        var square = ControlStyle.Square(NavActionSize);
+        var square = ControlStyle.Square(theme.Floating.CloseActionSize);
 
         ActionBar(
             _navId,
@@ -410,14 +386,14 @@ public sealed class FileDialog
         // Place the path field after the three navigation buttons and align its
         // right edge with the content inset below.
         float control = theme.Controls.ComfortableHeight * scale;
-        float pathX = band.Min.X + inset + (NavActionSize * scale + gap) * 3f;
+        float pathX = band.Min.X + inset + (theme.Floating.CloseActionSize * scale + gap) * 3f;
         float pathWidth = band.Max.X - theme.Page.Inset * scale - pathX;
         ImGui.SetCursorScreenPos(new Vector2(
             pathX, band.Min.Y + (band.Size.Y - control) * 0.5f));
         TextInput(
             _pathId,
             _pathEdit,
-            next => _pathEdit = next,
+            next => { ResetConfirmation(); _pathEdit = next; },
             new ControlStyle
             {
                 Height = UiHeight.Comfortable,
@@ -446,34 +422,11 @@ public sealed class FileDialog
             list.Size.Y / scale - inset * 2f,
             region =>
             {
-                float width = RowWidth(region) * scale;
-                float gutter = theme.Scrollbar.GutterWidth * scale;
                 for (int i = 0; i < _quick.Count; i++)
                 {
                     FileQuickEntry entry = _quick[i];
-                    var hit = Row(
-                        Ids.Join(_quickRowPrefix, entry.Path),
-                        width,
-                        gutter,
-                        string.Equals(
-                            entry.Path,
-                            _currentPath,
-                            StringComparison.OrdinalIgnoreCase),
-                        scale);
-                    float height = hit.Size.Y;
-                    float glyph = theme.Controls.SmallIconSize * scale;
-                    var slot = new Vector2(
-                        hit.ScreenMin.X + QuickIconMargin * scale,
-                        hit.ScreenMin.Y);
-                    var mark = slot + new Vector2((height - glyph) * 0.5f);
-                    IconIn(mark, mark + new Vector2(glyph), entry.Icon);
-                    float labelX = slot.X + height;
-                    RowLabel(
-                        new Vector2(labelX, hit.ScreenMin.Y),
-                        new Vector2(
-                            hit.ScreenMax.X - gutter - labelX, height),
-                        entry.Name,
-                        theme.Text);
+                    var hit = Row(Ids.Join(_quickRowPrefix, entry.Path), region, scale,
+                        entry.Icon, entry.Name, string.Equals(entry.Path, _currentPath, StringComparison.OrdinalIgnoreCase));
                     if (hit.Activated)
                         picked = i;
                 }
@@ -610,30 +563,20 @@ public sealed class FileDialog
         float inset = theme.Page.Inset;
         int picked = -1;
         bool second = false;
-        // Align glyph centres, not the search field's invisible padding.
-        float searchLeft = inset + EntryIconSlot * 0.5f
-            - theme.Controls.InputPaddingX - theme.Controls.SmallIconSize * 0.5f;
         float searchHeight = theme.Controls.WorkspaceHeight;
-        float sortWidth = 110f;
         float sortGap = theme.Page.ActionGap;
-        ImGui.SetCursorScreenPos(body.Min + new Vector2(searchLeft, inset) * scale);
+        ImGui.SetCursorScreenPos(body.Min + new Vector2(inset, inset) * scale);
         FilterPill(_searchId, _search, SetSearch, "Search",
             ControlStyle.Workspace with
             {
                 Width = UiWidth.Fixed(MathF.Max(1f,
-                    body.Size.X / scale - searchLeft - theme.Scrollbar.GutterWidth
-                    - sortWidth - sortGap)),
+                    body.Size.X / scale - inset - theme.Scrollbar.GutterWidth
+                    - FileSortWidth - sortGap)),
             });
         ImGui.SetCursorScreenPos(new Vector2(
-            body.Max.X - (theme.Scrollbar.GutterWidth + sortWidth) * scale,
+            body.Max.X - (theme.Scrollbar.GutterWidth + FileSortWidth) * scale,
             body.Min.Y + inset * scale));
-        Dropdown(
-            $"{_id}-sort",
-            SortOptions,
-            (int)_sort,
-            _setSort,
-            ControlStyle.Workspace with { Width = UiWidth.Fixed(sortWidth) },
-            help: "Sort files and folders");
+        FileSortDropdown($"{_id}-sort", _sort, _setSort);
         float listTop = inset + searchHeight + theme.Spacing.Four;
         ImGui.SetCursorScreenPos(body.Min + new Vector2(inset, listTop) * scale);
         ScrollRegion(
@@ -662,57 +605,15 @@ public sealed class FileDialog
                     return;
                 }
 
-                float width = RowWidth(region) * scale;
-                float gutter = theme.Scrollbar.GutterWidth * scale;
                 for (int i = 0; i < _entries.Count; i++)
                 {
                     FileListingEntry entry = _entries[i];
                     if (!MatchesSearch(entry.Name))
                         continue;
-                    var hit = Row(
-                        Ids.Join(_entryRowPrefix, entry.FullPath),
-                        width,
-                        gutter,
-                        string.Equals(
-                            entry.FullPath,
-                            _selectedPath,
-                            StringComparison.OrdinalIgnoreCase),
-                        scale);
-                    float height = hit.Size.Y;
-                    float glyph = theme.Controls.SmallIconSize * scale;
-                    var mark = hit.ScreenMin + new Vector2(
-                        (EntryIconSlot * scale - glyph) * 0.5f,
-                        (height - glyph) * 0.5f);
-                    IconIn(
-                        mark,
-                        mark + new Vector2(glyph),
-                        entry.IsDirectory
-                            ? TablerIcon.Folder
-                            : TablerIcon.FileText);
-
-                    // Keep the modified date before the scrollbar gutter and row padding.
-                    float readoutWidth = ModifiedColumnWidth * scale;
-                    float readoutX = hit.ScreenMax.X - gutter
-                        - theme.Spacing.Four * scale - readoutWidth;
-                    float labelX = hit.ScreenMin.X + EntryIconSlot * scale;
-                    RowLabel(
-                        new Vector2(labelX, hit.ScreenMin.Y),
-                        new Vector2(
-                            readoutX - theme.Spacing.Two * scale - labelX,
-                            height),
-                        entry.Name,
-                        theme.Text);
-                    TextInBand(
-                        new Vector2(readoutX, hit.ScreenMin.Y),
-                        new Vector2(readoutWidth, height),
-                        Modified(entry.Modified),
-                        new TextStyle
-                        {
-                            Size = theme.Typography.CaptionSize,
-                            Family = FontFamily.Mono,
-                            Color = FormLabelColor,
-                        },
-                        TextAlign.End);
+                    var hit = Row(Ids.Join(_entryRowPrefix, entry.FullPath), region, scale,
+                        entry.IsDirectory ? TablerIcon.Folder : TablerIcon.FileText, entry.Name,
+                        string.Equals(entry.FullPath, _selectedPath, StringComparison.OrdinalIgnoreCase),
+                        entry.Modified);
 
                     bool singleClick = SingleClickActivation && !_isSaveMode;
                     if (!hit.Activated && !(hit.DoubleClicked && !singleClick))
@@ -777,19 +678,16 @@ public sealed class FileDialog
     /// Draws the save filename or selected-file label before Cancel and confirmation.
     /// </summary>
     private void DrawFooterFill(
-        WindowFrameRect footer, string confirmLabel, float scale)
+        WindowFrameRect footer, float actions, float scale)
     {
         Theme theme = ActiveTheme;
         float inset = theme.Floating.HeaderInset * scale;
         float gap = theme.Page.ActionGap * scale;
-        float x = footer.Min.X + inset + gap;
-        float actions =
-            MeasureButton("Cancel", ControlStyle.Comfortable).X
-            + gap
-            + MeasureButton(confirmLabel, ControlStyle.Comfortable).X;
+        float x = footer.Min.X + inset;
         float width = MathF.Max(
             0f, footer.Max.X - inset - actions - gap - x);
 
+        if (!(width > 0f)) return;
         if (_isSaveMode)
         {
             float control = theme.Controls.ComfortableHeight * scale;
@@ -798,7 +696,7 @@ public sealed class FileDialog
             TextInput(
                 _nameId,
                 _fileName,
-                next => _fileName = next,
+                next => { ResetConfirmation(); _fileName = next; },
                 new ControlStyle
                 {
                     Height = UiHeight.Comfortable,
@@ -808,8 +706,6 @@ public sealed class FileDialog
             return;
         }
 
-        if (!(width > 0f))
-            return;
         string text = SelectedFile is { } chosen
             ? Path.GetFileName(chosen)
             : "No file selected";
@@ -818,7 +714,7 @@ public sealed class FileDialog
             Size = theme.Typography.CaptionSize,
             Color = SelectedFile is null ? FormHintColor : FormValueColor,
         };
-        Fitted(
+        LabelInBand(
             new Vector2(x, footer.Min.Y),
             new Vector2(width, footer.Size.Y),
             text,
@@ -828,72 +724,34 @@ public sealed class FileDialog
 
     // ── row primitives ───────────────────────────────────────────────────
 
-    /// <summary>
-    /// Row hit width, including the scrollbar gutter. Painted content excludes the gutter.
-    /// </summary>
-    private static float RowWidth(ScrollRegionScope region) =>
-        region.ContentWidth + ActiveTheme.Scrollbar.GutterWidth;
-
-    /// <summary>
-    /// Reserves a row with no vertical gap and paints its highlight before the scrollbar gutter.
-    /// </summary>
-    private static InteractionResult Row(
-        string id, float width, float gutter, bool selected, float scale)
+    private static InteractionResult Row(string id, ScrollRegionScope region, float scale,
+        TablerIcon icon, string label, bool selected, DateTime? modified = null)
     {
-        Theme theme = ActiveTheme;
+        var theme = ActiveTheme;
         float height = theme.Controls.ListRowHeight * scale;
-        var spacing = ImGui.GetStyle().ItemSpacing;
-        ImGui.PushStyleVar(
-            ImGuiStyleVar.ItemSpacing, new Vector2(spacing.X, 0f));
-        var hit = Interactive.Reserve(
-            id,
-            new Vector2(MathF.Max(1f, width), height),
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(ImGui.GetStyle().ItemSpacing.X, 0f));
+        var hit = Interactive.Reserve(id, new Vector2(MathF.Max(1f, region.ContentWidth * scale), height),
             disabled: false);
         ImGui.PopStyleVar();
 
-        var fill = selected
-            ? theme.Chrome.SidebarSelected
-            : hit.Hovered
-                ? theme.Chrome.SidebarHover
-                : Vector4.Zero;
-        if (fill.W > 0f)
-            ImGui.GetWindowDrawList().AddRectFilled(
-                hit.ScreenMin,
-                new Vector2(hit.ScreenMax.X - gutter, hit.ScreenMax.Y),
-                ImGui.ColorConvertFloat4ToU32(fill),
-                RowPillRadius * scale);
+        if (!ImGui.IsRectVisible(hit.ScreenMin, hit.ScreenMax)) return hit;
+        TreeRowWidgets.DrawChoiceHighlight(hit.ScreenMin, hit.ScreenMax, selected, hit.Hovered);
+        float glyph = theme.Controls.SmallIconSize * scale;
+        var mark = hit.ScreenMin + new Vector2((height - glyph) * 0.5f);
+        IconIn(mark, mark + new Vector2(glyph), icon);
+        float right = hit.ScreenMax.X - theme.Spacing.Four * scale;
+        float left = hit.ScreenMin.X + height;
+        float dateWidth = ModifiedColumnWidth * scale;
+        if (modified is { } stamp && right - left > dateWidth + height)
+        {
+            right -= dateWidth;
+            TextInBand(new Vector2(right, hit.ScreenMin.Y), new Vector2(dateWidth, height), Modified(stamp),
+                new TextStyle { Size = theme.Typography.CaptionSize, Color = FormLabelColor }, TextAlign.End);
+            right -= theme.Page.ActionGap * scale;
+        }
+        LabelInBand(new Vector2(left, hit.ScreenMin.Y), new Vector2(right - left, height), label,
+            new TextStyle { Size = theme.Typography.BodySize, Color = theme.Text }, besideIcon: true);
         return hit;
-    }
-
-    /// <summary>A row's name, seated against the mark beside it.</summary>
-    private static void RowLabel(
-        Vector2 min, Vector2 band, string text, Vector4 color) =>
-        Fitted(
-            min,
-            band,
-            text,
-            new TextStyle
-            {
-                Size = ActiveTheme.Typography.BodySize,
-                Color = color,
-            },
-            besideIcon: true);
-
-    /// <summary>
-    /// Centers text vertically and applies truncation only if it exceeds the available width.
-    /// </summary>
-    private static void Fitted(
-        Vector2 min, Vector2 band, string text, in TextStyle style,
-        bool besideIcon)
-    {
-        if (!(band.X > 0f))
-            return;
-        if (MeasureText(text, style).X <= band.X)
-            TextInBand(min, band, text, style, TextAlign.Start, besideIcon);
-        else
-            TextInBand(
-                min, band, text, style, TextConstraint.Truncate(band.X),
-                TextAlign.Start, besideIcon);
     }
 
     /// <summary>
@@ -906,7 +764,7 @@ public sealed class FileDialog
         var band = new Vector2(
             region.ContentWidth * scale,
             theme.Controls.ListRowHeight * scale);
-        Fitted(
+        LabelInBand(
             ImGui.GetCursorScreenPos(),
             band,
             text,
@@ -922,16 +780,11 @@ public sealed class FileDialog
     private string? SelectedFile =>
         _selectedIsDirectory ? null : _selectedPath;
 
-    /// <summary>
-    /// Modified-date display shared by file-browser and library rows.
-    /// </summary>
-    private const string ModifiedFormat = "yy-MM-dd HH:mm";
-
     private static string Modified(DateTime stamp) =>
         stamp == default
             ? "—"
             : stamp.ToString(
-                ModifiedFormat,
+                LibraryStamp.DateTimeFormat,
                 System.Globalization.CultureInfo.InvariantCulture);
 
     // ── dispatch ─────────────────────────────────────────────────────────
@@ -943,6 +796,7 @@ public sealed class FileDialog
         if ((uint)index >= (uint)_entries.Count)
             return;
         FileListingEntry entry = _entries[index];
+        ResetConfirmation();
         _selectedPath = entry.FullPath;
         _selectedIsDirectory = entry.IsDirectory;
         if (!entry.IsDirectory && _isSaveMode)
@@ -1008,6 +862,12 @@ public sealed class FileDialog
         Travel(next);
     }
 
+    private void ResetConfirmation()
+    {
+        _replacePath = null;
+        _saveMessage = null;
+    }
+
     private void Confirm()
     {
         string path;
@@ -1016,9 +876,27 @@ public sealed class FileDialog
             string name = _fileName.Trim();
             if (name.Length == 0)
                 return;
+            string folder = _pathEdit.Trim();
+            if (folder.Length == 0 || !_source.DirectoryExists(folder))
+            {
+                _saveMessage = "Choose an existing folder.";
+                return;
+            }
+            if (FileNamePolicy.HasInvalidCharacters(name) || name is "." or "..")
+            {
+                _saveMessage = "Enter a file name without a path.";
+                return;
+            }
             if (_extensions.Length > 0 && !HasKnownExtension(name))
                 name += _extensions[0];
-            path = Path.Combine(_currentPath, name);
+            path = Path.GetFullPath(Path.Combine(folder, name));
+            CreateOnly = !File.Exists(path);
+            if (!CreateOnly && _replacePath != path)
+            {
+                _replacePath = AllowReplace ? path : null;
+                _saveMessage = AllowReplace ? "Replace the existing file?" : "This name is taken.";
+                return;
+            }
         }
         else
         {
@@ -1045,6 +923,7 @@ public sealed class FileDialog
         _search = _nameFilter = string.Empty;
         _resetEntriesScroll = true;
         _currentPath = path;
+        ResetConfirmation();
         _pathEdit = path;
         _selectedPath = null;
         _selectedIsDirectory = false;

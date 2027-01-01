@@ -13,22 +13,11 @@ namespace Poser.Application.Library;
 /// <inheritdoc cref="IPoseLibraryService"/>
 public sealed class PoseLibraryService : IPoseLibraryService
 {
-    private static readonly PoseLibrarySnapshot EmptySnapshot = new()
-    {
-        Revision = 0,
-        Generation = 0,
-        TerminalResult = PoseLibraryScanResult.Initial,
-        Entries = [],
-        Folders = [],
-        Sources = []
-    };
-
     private readonly ConfigurationService _config;
     private readonly LibraryScanner _scanner;
-    private readonly int _maxSources;
     private readonly object _sync = new();
 
-    private PoseLibrarySnapshot _snapshot = EmptySnapshot;
+    private PoseLibrarySnapshot _snapshot;
     private string _sourceSignature;
     private CancellationTokenSource? _scanCancellation;
     private long _generation;
@@ -43,12 +32,10 @@ public sealed class PoseLibraryService : IPoseLibraryService
 
     public PoseLibraryService(
         ConfigurationService config,
-        LibraryScanner scanner,
-        int maxSources = PoseLibraryLimits.MaxSources)
+        LibraryScanner scanner)
     {
         _config = config;
         _scanner = scanner;
-        _maxSources = Math.Clamp(maxSources, 1, PoseLibraryLimits.MaxSources);
         _sourceSignature = BuildSourceSignature();
         _snapshot = new PoseLibrarySnapshot
         {
@@ -58,7 +45,7 @@ public sealed class PoseLibraryService : IPoseLibraryService
             Entries = [],
             Folders = [],
             Sources = CaptureSources(PoseLibrarySourceHealth.Unscanned),
-            SkippedSourceCount = Math.Max(0, _config.Config.Library.Sources.Count - _maxSources)
+            SkippedSourceCount = Math.Max(0, _config.Config.Library.Sources.Count - PoseLibraryLimits.MaxSources)
         };
         _config.OnConfigurationChanged += OnConfigurationChanged;
     }
@@ -73,6 +60,16 @@ public sealed class PoseLibraryService : IPoseLibraryService
                 return _scanning;
         }
     }
+
+    private volatile LibraryIndexMode _indexMode;
+    public LibraryIndexMode IndexMode { set => _indexMode = value; }
+
+    private bool NeedsMetadata(PoseLibraryEntryKind kind) => _indexMode switch
+    {
+        LibraryIndexMode.SearchPoses => true,
+        LibraryIndexMode.Browse => kind != PoseLibraryEntryKind.Pose,
+        _ => false,
+    };
 
     public void RequestScan()
     {
@@ -164,7 +161,16 @@ public sealed class PoseLibraryService : IPoseLibraryService
             {
                 var sources = _config.Config.Library.Sources
                     .Select(source => new LibrarySourceSpec(source.Name, source.Path, source.Enabled)).ToArray();
-                var result = _scanner.Scan(sources, generation, Snapshot.Revision + 1, token);
+                var previous = Snapshot;
+                var result = _scanner.Scan(sources, generation, previous.Revision + 1, token, NeedsMetadata);
+                // Publish every completed scan. Reuse unchanged lists so an open browser
+                // can keep its rows without comparing thousands of files on the draw thread.
+                if (previous.TerminalResult == result.TerminalResult
+                    && previous.SkippedSourceCount == result.SkippedSourceCount
+                    && previous.Sources.SequenceEqual(result.Sources)
+                    && previous.Folders.SequenceEqual(result.Folders)
+                    && previous.Entries.SequenceEqual(result.Entries))
+                    result = previous with { Revision = result.Revision, Generation = generation };
                 lock (_sync)
                 {
                     if (!_disposed && generation == _generation && !token.IsCancellationRequested)
@@ -192,7 +198,11 @@ public sealed class PoseLibraryService : IPoseLibraryService
                     return;
                 }
 
-                if (_scanQueued)
+                // A request made after this pass's token was created, but
+                // before this pass read it, cancelled the token, and its
+                // queued flag was cleared at the top of the pass. Scan again
+                // for it.
+                if (_scanQueued || token.IsCancellationRequested)
                 {
                     _scanCancellation?.Dispose();
                     _scanCancellation = new CancellationTokenSource();
@@ -212,8 +222,8 @@ public sealed class PoseLibraryService : IPoseLibraryService
         string? detail = null)
     {
         var sources = _config.Config.Library.Sources;
-        var result = new List<PoseLibrarySourceSnapshot>(Math.Min(sources.Count, _maxSources));
-        for (var i = 0; i < Math.Min(sources.Count, _maxSources); i++)
+        var result = new List<PoseLibrarySourceSnapshot>(Math.Min(sources.Count, PoseLibraryLimits.MaxSources));
+        for (var i = 0; i < Math.Min(sources.Count, PoseLibraryLimits.MaxSources); i++)
         {
             var source = sources[i];
             var state = source.Enabled ? health : PoseLibrarySourceHealth.Disabled;
@@ -252,7 +262,7 @@ public sealed class PoseLibraryService : IPoseLibraryService
                 Entries = [],
                 Folders = [],
                 Sources = CaptureSources(PoseLibrarySourceHealth.Failed, detail),
-                SkippedSourceCount = Math.Max(0, _config.Config.Library.Sources.Count - _maxSources)
+                SkippedSourceCount = Math.Max(0, _config.Config.Library.Sources.Count - PoseLibraryLimits.MaxSources)
             });
         }
     }

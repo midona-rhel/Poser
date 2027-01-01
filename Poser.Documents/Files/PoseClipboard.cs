@@ -34,6 +34,7 @@ public static class PoseClipboard
     /// fields included, no converters, default naming.</summary>
     private static readonly JsonSerializerOptions BrioOptions = new()
     {
+        TypeInfoResolver = PoserJsonContracts.TypeInfo,
         IncludeFields = true,
     };
 
@@ -184,20 +185,16 @@ public static class PoseClipboard
             return null;
         }
 
-        var pose = payload[0] == '{'
-            ? FromJson(payload)
-            : FromJson(Decompress(payload));
-        if (pose == null)
+        var json = payload[0] == '{' ? payload : Decompress(payload);
+        if (string.IsNullOrEmpty(json))
         {
             error = "The clipboard does not hold a pose.";
             return null;
         }
-        // Brio's clipboard shape bypasses the file codec, so it is validated
-        // here: a null collection or a non-finite number is refused by name.
-        var validation = PoseFileValidation.Validate(pose);
-        if (!validation.Succeeded)
+        var result = AtomicPoseFileStore.Default.Parse(json, BrioOptions);
+        if (result.Pose is not { } pose)
         {
-            error = $"The clipboard pose is invalid: {validation.Failure!.Detail}";
+            error = $"The clipboard pose is invalid: {result.Failure!.Detail}";
             return null;
         }
         if (pose.Bones.Count == 0 && pose.MainHand.Count == 0 &&
@@ -222,33 +219,19 @@ public static class PoseClipboard
             using var compressed = new MemoryStream(bytes);
             using var zip = new GZipStream(compressed, CompressionMode.Decompress);
             using var result = new MemoryStream();
-            zip.CopyTo(result);
-            bytes = result.ToArray();
-            if (bytes.Length < 2)
+            var buffer = new byte[8192];
+            int read;
+            while ((read = zip.Read(buffer)) > 0)
+            {
+                if (result.Length + read > PoseFileLimits.MaxFileBytes + 1) return null;
+                result.Write(buffer, 0, read);
+            }
+            if (result.Length < 2)
                 return null;
             // The leading byte is the format version, not JSON. Brio ignores
             // the value on paste (FileUIHelpers.cs:577 discards the return),
             // so a future version still parses as far as its shape allows.
-            return Encoding.UTF8.GetString(Utf8Bom.Strip(bytes.AsSpan(1)));
-        }
-        catch (Exception)
-        {
-            return null;
-        }
-    }
-
-    /// <summary>Both numerics shapes: the .pose file's comma-strings first
-    /// (<see cref="PoseFile.FromJson"/> carries those converters), then Brio's
-    /// clipboard objects.</summary>
-    private static PoseFile? FromJson(string? json)
-    {
-        if (string.IsNullOrEmpty(json))
-            return null;
-        if (PoseFile.FromJson(json) is { } file)
-            return file;
-        try
-        {
-            return JsonSerializer.Deserialize<PoseFile>(json, BrioOptions);
+            return Encoding.UTF8.GetString(Utf8Bom.Strip(result.GetBuffer().AsSpan(1, (int)result.Length - 1)));
         }
         catch (Exception)
         {

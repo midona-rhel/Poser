@@ -57,7 +57,8 @@ public sealed partial class PoseLibraryPane
         if (clicked < 0 || clicked >= _menuActionRows.Count
             || _vm.MenuTile < 0 || _vm.MenuTile >= _vm.Tiles.Count)
             return;
-        Dispatch(_menuActionRows[clicked], _vm.MenuTile);
+        if (VerbTargets(_vm.MenuTile).Count > 0)
+            Dispatch(_menuActionRows[clicked], _vm.MenuTile);
     }
 
     private void BuildTileMenu(int index)
@@ -78,15 +79,14 @@ public sealed partial class PoseLibraryPane
                 disabled: !_vm.CanApply));
             if (!scenes && !objects)
                 Row(TileMenuAction.Spawn, new ContextMenuItem(
-                    "Spawn as new actor", TablerIcon.UserPlus,
-                    disabled: !_vm.CanSpawn));
+                    "Spawn as new actor", TablerIcon.UserPlus));
         }
         if (_vm.CanFavorite)
             Row(TileMenuAction.Favorite, new ContextMenuItem(
                 (tile.Favorite ? "Unfavorite" : "Favorite") + many, TablerIcon.Star));
 
         bool poses = _type == LibraryType.Poses;
-        var status = _tileStatus[index];
+        var status = tile.Status;
         if (count == 1 && poses && status != PoseLibraryMetadataStatus.Valid)
         {
             Separator();
@@ -117,10 +117,10 @@ public sealed partial class PoseLibraryPane
             _moveMore.Clear();
             foreach (var target in VerbTargets(index))
                 if (target != index)
-                    _moveMore.Add(_vm.Tiles[target].ThumbKey);
+                    _moveMore.Add(_vm.Tiles[target].Id);
             Row(TileMenuAction.MoveTo, new ContextMenuItem(
                 count > 1 ? $"Move{many} to folder…" : "Move to folder…", TablerIcon.Folder,
-                submenuItems: BuildMoveSubmenu(tile.ThumbKey)));
+                submenuItems: BuildMoveSubmenu(tile.Id)));
         }
         Separator();
         if (count == 1)
@@ -158,21 +158,19 @@ public sealed partial class PoseLibraryPane
         _type == LibraryType.Poses
         && index >= 0
         && index < _vm.Tiles.Count
-        && index < _tileStatus.Count
-        && _tileStatus[index] == PoseLibraryMetadataStatus.Valid
-        && !_vm.Tiles[index].ThumbKey.EndsWith(
+        && _vm.Tiles[index].Status == PoseLibraryMetadataStatus.Valid
+        && !_vm.Tiles[index].Id.EndsWith(
             ".cmp", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>The tile's primary verb. A pose or a character file needs a
-    /// TARGET, so it opens the actor picker; a scene is the whole session and
-    /// has no target, so it starts its own transaction straight away.</summary>
-    /// <summary>What activating a TILE means: a scene loads outright, and
-    /// everything else opens the actor picker. A tile is not a button, so the
-    /// picker hangs at the pointer that opened it rather than at a seat.
-    /// </summary>
     private void ActivateTile(int index)
     {
         Select(index);
+        RunTileAction(index);
+    }
+
+    private void RunTileAction(int index)
+    {
+        if ((uint)index >= (uint)_vm.Tiles.Count) return;
         if (IsSceneTile(index))
         {
             LoadScene(index);
@@ -189,7 +187,7 @@ public sealed partial class PoseLibraryPane
     private void Dispatch(TileMenuAction action, int index)
     {
         var tile = _vm.Tiles[index];
-        var path = tile.ThumbKey;
+        var path = tile.Id;
         switch (action)
         {
             case TileMenuAction.Apply:
@@ -224,23 +222,18 @@ public sealed partial class PoseLibraryPane
             case TileMenuAction.Delete:
             {
                 var targets = VerbTargets(index);
-                _deletePath = path;
-                _deleteMore.Clear();
-                foreach (var target in targets)
-                    if (target != index)
-                        _deleteMore.Add(_vm.Tiles[target].ThumbKey);
-                _deleteName = targets.Count > 1
-                    ? $"{targets.Count} files"
+                var prepared = _fileOperations.PrepareDelete(targets.Select(i => _vm.Tiles[i].Id), out _deleteFiles);
+                if (!prepared.Success)
+                {
+                    _notices.Report(prepared, "Delete");
+                    break;
+                }
+                _deleteName = _deleteFiles.Count > 1
+                    ? $"{_deleteFiles.Count} files"
                     : System.IO.Path.GetFileName(path);
                 _deleteOpen = true;
                 break;
             }
         }
     }
-
-    // ── the recovery and authoring verbs ─────────────────────────────────
-    // Disk work happens on the click, exactly as an apply's file load does;
-    // every outcome is TYPED and is announced through the notification
-    // channel, and a successful mutation asks the scan for a fresh complete
-    // pass rather than editing the published snapshot.
 }

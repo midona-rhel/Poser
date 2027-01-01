@@ -7,6 +7,7 @@ using Poser.Domain.Presentation;
 using Poser.Domain.Scene;
 using Poser.Domain.Identity;
 using Poser.Game.Overlays;
+using Poser.Game.Posing;
 using Poser.Game.WorldObjects;
 using Poser.Application.Scene;
 using Poser.Domain.Transforms;
@@ -29,20 +30,21 @@ public sealed class SceneLifecycleHistory : ISceneLifecycleHistory,
     IEntityHistoryBinding<IVirtualCamera>, IEntityHistoryBinding<IPropHandle>,
     IEntityHistoryBinding<IOverlayNode>, IEntityHistoryBinding<IActor>
 {
-    private readonly EditHistory _history;
-    private readonly ILightingService _lighting;
-    private readonly IVirtualCameraService _cameras;
 
     /// <summary>One helper per kind of thing keeps the slots for that kind.
     /// This class only passes calls on to them.</summary>
-    private readonly LightLifecycleOwner _lightOwner;
-    private readonly CameraLifecycleOwner _cameraOwner;
-    private readonly ActorLifecycleOwner _actorOwner;
-    private readonly PropLifecycleOwner _propOwner;
-    private readonly OverlayLifecycleOwner _overlayOwner;
-    private readonly WorldObjectLifecycleOwner _worldObjectOwner;
+    private readonly LightUndoSteps _lightOwner;
+    private readonly CameraUndoSteps _cameraOwner;
+    private readonly ActorUndoSteps _actorOwner;
+    private readonly PropUndoSteps _propOwner;
+    private readonly OverlayUndoSteps _overlayOwner;
+    private readonly WorldObjectUndoSteps _worldObjectOwner;
 
-    internal IActorLifecycle ActorStatePort => _actorOwner.Port;
+    internal IActorRemoveRestore ActorStatePort => _actorOwner.Port;
+
+    /// <summary>True while an actor brought back by undo or redo is still
+    /// getting its saved state back. The action gate reads it.</summary>
+    public bool IsRestoringActor => _actorOwner.Port.IsRestoring;
 
     /// <summary>The helpers are internal to the game code, so the plugin
     /// cannot create them. This constructor takes what they need and builds
@@ -57,8 +59,8 @@ public sealed class SceneLifecycleHistory : ISceneLifecycleHistory,
         ISkeletonService skeletons,
         IPoseFileService poseFiles,
         IPoseImportCommands poses,
-        PoseImportCoordinator imports,
-        Poser.Application.Animation.AnimationSession animation,
+        Poser.Game.Posing.PoseImportCoordinator imports,
+        Poser.Game.Animation.AnimationSession animation,
         Dalamud.Plugin.Services.IFramework framework,
         Dalamud.Plugin.Services.IPluginLog log,
         PropSpawnService props,
@@ -67,7 +69,6 @@ public sealed class SceneLifecycleHistory : ISceneLifecycleHistory,
         GazeService gaze,
         Poser.Application.Integration.IntegrationSelectors integration,
         Poser.Application.Integration.McdfTransaction mcdf,
-        Poser.Application.Integration.IntegrationReset reset,
         Bindings.StableBindingRegistry bindings,
         IBonePosingService bonePosing,
         IActorManager actorManager,
@@ -78,53 +79,50 @@ public sealed class SceneLifecycleHistory : ISceneLifecycleHistory,
             history,
             lighting,
             cameras,
-            new ActorServiceLifecycle(
+            new ActorRemoveRestore(
                 configuration,
                 actors, posing, skeletons, poseFiles, poses, imports, animation, framework, log,
-                gaze, integration, mcdf, reset, bindings, bonePosing, actorManager, actorStates, collections, exports),
-            new PropServiceLifecycle(props),
-            new OverlayServiceLifecycle(overlays),
-            new WorldObjectServiceLifecycle(worldObjects),
+                gaze, integration, mcdf, bindings, bonePosing, actorManager, actorStates, collections, exports),
+            new PropRemoveRestore(props),
+            new OverlayRemoveRestore(overlays),
+            worldObjects,
             light => bindings.GetLightId(light) is { } id
                 ? TransformTargetId.ForLight(id) : null,
-            worldObject => bindings.GetWorldObjectId((AdoptedWorldObject)worldObject) is { } id
+            worldObject => bindings.GetWorldObjectId(worldObject) is { } id
                 ? TransformTargetId.ForWorldObject(id) : null,
             prop => bindings.GetPropId((PropHandle)prop) is { } id
                 ? TransformTargetId.ForProp(id) : null,
             overlay => overlay is OverlayNodeHandle { Kind: OverlayNodeKind.Collider } node
                 && bindings.GetOverlayId(node) is { } id
-                ? TransformTargetId.ForCollider(id) : null)
+                ? TransformTargetId.ForCollider(id) : null,
+            actor => bindings.GetActorId(actor) is { } id
+                ? TransformTargetId.ForActor(id) : null)
     { }
 
-    /// <summary>For tests: actors, props, overlays and world objects are
-    /// passed in as interfaces, so undo and redo can be tested without real
-    /// game objects.</summary>
     internal SceneLifecycleHistory(
         EditHistory history,
         ILightingService lighting,
         IVirtualCameraService cameras,
-        IActorLifecycle actors,
-        IPropLifecycle props,
-        IOverlayLifecycle overlays,
-        IWorldObjectLifecycle worldObjects,
+        IActorRemoveRestore actors,
+        IPropRemoveRestore props,
+        IOverlayRemoveRestore overlays,
+        WorldObjectService worldObjects,
         Func<ILight, TransformTargetId?>? lightTarget = null,
-        Func<object, TransformTargetId?>? worldObjectTarget = null,
+        Func<AdoptedWorldObject, TransformTargetId?>? worldObjectTarget = null,
         Func<object, TransformTargetId?>? propTarget = null,
-        Func<object, TransformTargetId?>? overlayTarget = null)
+        Func<object, TransformTargetId?>? overlayTarget = null,
+        Func<IActor, TransformTargetId?>? actorTarget = null)
     {
-        _history = history;
-        _lighting = lighting;
-        _cameras = cameras;
         _worldObjectOwner = new(history, worldObjects, worldObjectTarget);
         _lightOwner = new(history, lighting, lightTarget);
         _cameraOwner = new(history, cameras);
-        _actorOwner = new(history, actors);
+        _actorOwner = new(history, actors, actorTarget);
         _propOwner = new(history, props, propTarget);
         _overlayOwner = new(history, overlays, overlayTarget);
         // A slot only exists for undo steps. When the history is cleared,
         // most importantly on leaving GPose, the slots point at objects that
         // no longer exist, so they are cleared too.
-        _history.Cleared += ForgetSlots;
+        history.Cleared += ForgetSlots;
     }
 
     private void ForgetSlots()
@@ -195,16 +193,12 @@ public sealed class SceneLifecycleHistory : ISceneLifecycleHistory,
 
     /// <summary>Records one actor spawn as an undo step. <paramref name="spawn"/>
     /// must be safe to run again, because redo runs it.</summary>
-    public IActor? SpawnActor(string description, Func<IActor?> spawn, IActor? source = null, string? name = null) =>
-        _actorOwner.SpawnActor(description, spawn, source, name);
+    public IActor? SpawnActor(string description, Func<IActor?> spawn, IActor? source = null, string? name = null, bool withPose = false) =>
+        _actorOwner.SpawnActor(description, spawn, source, name, withPose);
 
-    /// <summary>See <see cref="IActorLifecycle.WhenPosable"/>.</summary>
+    /// <summary>See <see cref="IActorRemoveRestore.WhenPosable"/>.</summary>
     public void WhenPosable(IActor actor, Action<IActor> act) =>
         _actorOwner.WhenPosable(actor, act);
-
-    public IActor? SpawnActorWithPose(
-        string description, Func<IActor?> spawn, IActor source) =>
-        _actorOwner.SpawnActorWithPose(description, spawn, source);
 
     /// <summary>
     /// Removes an actor Poser spawned, saving its state first so undo can
@@ -236,17 +230,17 @@ public sealed class SceneLifecycleHistory : ISceneLifecycleHistory,
 
     public object? SpawnOverlay(OverlayNodeKind kind) => _overlayOwner.SpawnOverlay(kind);
 
-    internal OverlayLifecycleOwner.PendingOverlayGroup BeginOverlayGroup(
-        IReadOnlyList<OverlayNodeState> states, GroupSteps groupSteps) =>
-        _overlayOwner.BeginOverlayGroup(states, groupSteps);
+    internal IReadOnlyList<OverlayLifecycleSlot> BeginOverlayGroup(
+        IReadOnlyList<OverlayNodeState> states) =>
+        _overlayOwner.BeginOverlayGroup(states);
 
-    internal SceneGroup? TryCompleteOverlayGroup(OverlayLifecycleOwner.PendingOverlayGroup pending, string name,
+    internal SceneGroup? TryCompleteOverlayGroup(IReadOnlyList<OverlayLifecycleSlot> pending, string name,
         SceneGroups groups, GroupSteps groupSteps,
         Func<object, SelectionId?> selection,
         Action<SelectionId, int>? initialize = null) =>
         _overlayOwner.TryCompleteOverlayGroup(pending, name, groups, groupSteps, selection, initialize);
 
-    internal void AbortOverlayGroup(OverlayLifecycleOwner.PendingOverlayGroup pending) =>
+    internal void AbortOverlayGroup(IReadOnlyList<OverlayLifecycleSlot> pending) =>
         _overlayOwner.AbortOverlayGroup(pending);
 
     /// <summary>Adds one overlay as an undo step, from its full state: a new
@@ -260,10 +254,10 @@ public sealed class SceneLifecycleHistory : ISceneLifecycleHistory,
     /// <summary>Takes over one map object as an undo step. Undoing it gives
     /// the object back to the map, exactly where the map placed it; it never
     /// destroys the object.</summary>
-    internal object? AdoptWorldObject(nint address)
+    internal AdoptedWorldObject? AdoptWorldObject(nint address)
         => _worldObjectOwner.Adopt(address);
 
-    internal void RecordAcquiredWorldObject(IWorldObject worldObject) =>
+    internal void RecordAcquiredWorldObject(AdoptedWorldObject worldObject) =>
         _worldObjectOwner.AppendAcquisition(worldObject);
 
     /// <summary>Copies a world object's settings into a new object, with the next free name.</summary>
@@ -276,51 +270,6 @@ public sealed class SceneLifecycleHistory : ISceneLifecycleHistory,
 
     /// <summary>Gives one taken-over object back to the map as an undo step.
     /// The step is recorded only once the object has really been given back.</summary>
-    internal bool ReleaseWorldObject(object worldObject) =>
+    internal bool ReleaseWorldObject(AdoptedWorldObject worldObject) =>
         _worldObjectOwner.Release(worldObject);
-
-    /// <summary>Removes the given things as one undo step. Each is removed the
-    /// usual way for its kind, and only those really removed are counted.</summary>
-    public int DestroySelection(
-        IReadOnlyList<IActor>? actors = null,
-        IReadOnlyList<object>? props = null,
-        IReadOnlyList<ILight>? lights = null,
-        IReadOnlyList<IVirtualCamera>? cameras = null,
-        IReadOnlyList<object>? overlays = null)
-    {
-        int removed = 0;
-        var actorPort = _actorOwner.Port;
-        var propPort = _propOwner.Port;
-        var overlayPort = _overlayOwner.Port;
-        _history.RecordLifecycleBatch("Remove selection", () =>
-        {
-            foreach (var actor in actors ?? Array.Empty<IActor>())
-                if (actorPort.IsSpawned(actor) && DespawnActor(actor)) removed++;
-            foreach (var prop in props ?? Array.Empty<object>())
-            {
-                if (!propPort.IsLive(prop)) continue;
-                DestroyProp(prop);
-                if (!propPort.IsLive(prop)) removed++;
-            }
-            foreach (var light in lights ?? Array.Empty<ILight>())
-            {
-                if (!_lighting.Lights.Contains(light)) continue;
-                DestroyLight(light);
-                if (!_lighting.Lights.Contains(light)) removed++;
-            }
-            foreach (var camera in cameras ?? Array.Empty<IVirtualCamera>())
-            {
-                if (camera.IsDefault || !_cameras.Cameras.Contains(camera)) continue;
-                DestroyCamera(camera);
-                if (!_cameras.Cameras.Contains(camera)) removed++;
-            }
-            foreach (var overlay in overlays ?? Array.Empty<object>())
-            {
-                if (!overlayPort.IsLive(overlay)) continue;
-                DestroyOverlay(overlay);
-                if (!overlayPort.IsLive(overlay)) removed++;
-            }
-        });
-        return removed;
-    }
 }

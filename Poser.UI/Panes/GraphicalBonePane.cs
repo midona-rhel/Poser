@@ -27,23 +27,19 @@ using static Poser.UI.Widgets.Themes;
 
 namespace Poser.UI;
 
-/// <summary>
-/// Inline Body and Face graphical bone selection surface. This pane owns its
-/// textures and hit-testing state. Its editor window is drawn by another partial.
-/// </summary>
 public sealed partial class GraphicalBonePane : IDisposable
 {
     private const float HitRadius = 18f;
 
-    private readonly SelectionScope _selection;
-    private readonly SelectionScope _targets;
+    private readonly CurrentSelection _selection;
+    private readonly CurrentSelection _targets;
     private readonly SceneSession _scene;
 
     private readonly List<(SelectionId Id, Vector2 Pos, string Name, bool Matches)>
         _dotCandidates = new();
-    // Box select: a press on empty map, dragged, selects the dots inside the box.
-    // The box stays inside the map area and draws in the map's own window.
     private Vector2? _marqueeStart;
+    private object? _marqueeOwner;
+    private readonly object _inspectorHoverOwner = new();
     private readonly ITextureProvider _textureProvider;
     private readonly ICustomizeReadRuntimePort _customizeRead;
     private readonly IReferenceSkeletonReadPort _referenceSkeleton;
@@ -51,18 +47,12 @@ public sealed partial class GraphicalBonePane : IDisposable
     private readonly GraphicalBoneConfig _config;
     private readonly Dictionary<string, IDalamudTextureWrap?> _textures = new();
 
-    /// <summary>Decodes in flight, polled by <see cref="GetTexture"/>. A map
-    /// frame simply skips the image until its decode lands.</summary>
     private readonly Dictionary<string, System.Threading.Tasks.Task<IDalamudTextureWrap>>
         _pendingTextures = new();
 
-    /// <summary>Each map's pixel size, read off the PNG header the moment
-    /// its decode is started — so the first frame lays the map out at its
-    /// exact size and the decode's arrival shifts nothing.</summary>
+    // Read the PNG dimensions before decoding so the dots stay still when the image appears.
     private readonly Dictionary<string, Vector2> _imageSizes = new();
 
-    /// <summary>The size a PNG declares in its header, or null when the
-    /// bytes are not a PNG.</summary>
     private static Vector2? PngSize(byte[] bytes)
     {
         if (bytes.Length < 24 || bytes[0] != 0x89 || bytes[1] != 0x50
@@ -73,30 +63,15 @@ public sealed partial class GraphicalBonePane : IDisposable
         return width > 0 && height > 0 ? new Vector2(width, height) : null;
     }
 
-    /// <summary>
-    /// Mirror selection (Brio GraphicalSidesSwapped): swaps which side each
-    /// map dot addresses, so the pose can be edited as seen from the front.
-    /// Applies to the graphical maps only — never the tree, matrix, 3D view,
-    /// or overlay.
-    /// </summary>
+    /// <summary>Mirror swaps the selection targets while keeping the saved dot positions.</summary>
     public bool SidesSwapped { get; set; }
 
-    /// <summary>
-    /// The map's own bone filter — Brio's <c>BoneSearchControl</c>, which its
-    /// graphical window reaches from the same top bar. A map cannot hide a dot
-    /// by removing a row, so a dot the filter rejects stays where the drawing
-    /// puts it and goes quiet: faint and unhoverable.
-    /// Held here rather than by the host so both hosts get it, and so it
-    /// survives a tab change the way the sidebar's filter does.
-    /// </summary>
     private string _filter = "";
 
     private float _closestHoverDistance;
     private SelectionId? _hoveredBone;
     private int _hoveredDotIndex = -1;
-    // Rebuilt per frame from the selected actor's snapshot descriptors: the
-    // maps identify dots by (canonical name, partial) without touching the
-    // binding registry.
+    private int _firstDetailDot;
     private readonly Dictionary<BoneId, SelectionId> _dotIds = new();
 
     private readonly Application.Posing.IIkConfigurationPort _ikPort;
@@ -138,71 +113,109 @@ public sealed partial class GraphicalBonePane : IDisposable
 
         _config = GraphicalBoneReader.ReadEmbeddedResource();
 
-        // Start decoding bundled maps early; drawing still handles pending results.
         foreach (var section in _config.PoseImages.Values)
             if (!string.IsNullOrEmpty(section.Image))
                 GetTexture(section.Image);
     }
 
-    /// <summary>
-    /// Renders the Body (0) or Face (1) map inline inside the AppShell Pose
-    /// surface: the seg swaps the pose surface — no window detour.
-    /// Returns false when there is nothing to draw (no actor/skeleton).
-    /// </summary>
-    public bool DrawInline(int page, Vector2 contentArea) => DrawMap(page, contentArea, null);
+    private static readonly string[] InspectorPages = ["Body", "Face", "Gear"];
+    private enum PoseView { Body, Face, Gear }
+    private PoseView _inspectorPage;
+    internal Action<bool> SetMirror { get; set; } = null!;
 
-    private bool DrawMap(int page, Vector2 contentArea, ActorDescriptor? editActor)
+    private static float MapHeader(bool humanoid)
+    {
+        float row = InspectorStyle.FieldHeight + ActiveTheme.Page.ActionGap;
+        return ActiveTheme.Spacing.Six + row + (humanoid ? InspectorStyle.TabHeight + row : 0f);
+    }
+
+    internal float MinimumHeight(ActorId actor) => MapHeader(IsHumanoid(actor)) + InspectorStyle.CompactMapHeight;
+
+    internal float DrawInspectorMap(ActorId actor, float width, float availableHeight)
+    {
+        bool humanoid = IsHumanoid(actor);
+        var page = humanoid ? _inspectorPage : PoseView.Body;
+        float header = MapHeader(humanoid);
+        float drawing = Math.Clamp(availableHeight - header, InspectorStyle.CompactMapHeight, InspectorStyle.MapHeight);
+        float height = header + drawing;
+        var size = new Vector2(width, height * ImGuiHelpers.GlobalScale);
+        return DrawMap(page == PoseView.Face ? 1 : 0, size, null, page == PoseView.Gear,
+            inspector: true) ? size.Y : 0f;
+    }
+
+    private bool DrawMap(int page, Vector2 contentArea, ActorDescriptor? editActor,
+        bool gear = false, bool inspector = false)
     {
         bool editing = editActor != null;
         _drawingEditor = editing;
-        object hoverOwner = editing ? _editorHoverOwner : this;
+        object hoverOwner = editing ? _editorHoverOwner : inspector ? _inspectorHoverOwner : this;
         _presentation.PublishMapHover(hoverOwner, null);
         _drawnPoints.Clear();
         _closestHoverDistance = float.MaxValue;
         _hoveredBone = null;
         _hoveredDotIndex = -1;
+        _firstDetailDot = int.MaxValue;
         _dotCandidates.Clear();
         _dotKeys.Clear();
         _dotParents.Clear();
         _dotIds.Clear();
 
         var actor = editActor ?? GetSelectedActor();
-        if (actor != null) PopulateBoneIds(actor);
-        var actorId = actor?.Id;
-        if (actor == null)
+        if (actor?.CharacterSkeleton is not { } skeleton)
             return false;
-        var skeleton = actor.CharacterSkeleton;
-        if (skeleton == null)
-            return false;
+        PopulateBoneIds(actor);
         bool humanoid = _customizeRead.IsStandardHumanoid(actor.Id);
-        var preset = humanoid && !editing ? SelectedPreset(page, actor) : null;
+        var preset = humanoid && !editing && !gear ? SelectedPreset(page, actor) : null;
         var liveDraft = editing ? _draft : preset == null ? null : MatchingEditor(actor.Id, preset);
-        _layout = !humanoid ? null : liveDraft?.Points ?? preset?.Points;
+        // Saved maps and open drafts use coordinates relative to the entire drawing.
+        bool showRegions = page == 0 && liveDraft == null && preset != null && BoneMapTemplates.IsBuiltIn(preset.Id);
+        _layout = showRegions ? null : liveDraft?.Points ?? preset?.Points;
         _mapBackground = !humanoid ? null : liveDraft != null ? liveDraft.Background : preset?.Background;
         _mapTemplate = !humanoid ? null : liveDraft != null ? liveDraft.Template : preset?.Template;
 
+        bool hasTail = false;
+        bool hasFeet = false;
+        if (humanoid && page == 0 && !gear)
+        {
+            hasTail = FindBone(skeleton, "n_sippo_a") is { } tail && _dotIds.ContainsKey(tail.Id);
+            hasFeet = _configuration.Config.Display.ShowNsfwBones
+                && FindBone(skeleton, "iv_asi_oya_a_l") is { } toe && _dotIds.ContainsKey(toe.Id);
+        }
+
         var theme = ActiveTheme;
         float scale = ImGuiHelpers.GlobalScale;
-        // The filter is a FIXED HEADER over the map: it breathes off the
-        // surface top and closes with a separator, exactly as the matrix's
-        // does — the two surfaces had drifted apart here.
         float bandPad = theme.Page.ActionGap * scale;
-        var bandOrigin = ImGui.GetCursorScreenPos()
-            + new Vector2(0f, bandPad);
-        float bandHeight = bandPad
-            + theme.Controls.WorkspaceHeight * scale
-            + theme.Page.ActionGap * scale;
+        var origin = ImGui.GetCursorScreenPos();
+        float top = inspector ? theme.Spacing.Six * scale : bandPad;
+        var bandOrigin = origin + new Vector2(0f, top);
+        float field = inspector ? InspectorStyle.FieldHeight : theme.Controls.WorkspaceHeight;
+        float bandHeight = top + field * scale + bandPad;
+        float trailing = !humanoid ? 164f : inspector ? 0f : PresetActionsWidth() + InspectorStyle.ActionGap;
         ImGui.SetCursorScreenPos(bandOrigin);
         if (!editing) FilterPill(
             "##graphical-bone-filter",
             _filter,
             next => _filter = next,
-            "Search",
+            "Find a bone",
             ControlStyle.Workspace with
             {
-                Width = UiWidth.Region(MathF.Max(60f, contentArea.X / scale - (humanoid ? 206f : 164f))),
+                Height = UiHeight.Fixed(field),
+                Width = UiWidth.Region(contentArea.X / scale - trailing),
             });
-        if (!editing && humanoid) DrawPresetActions(page, actor, bandOrigin, contentArea.X);
+        if (humanoid && !editing)
+        {
+            float width = contentArea.X;
+            if (inspector)
+            {
+                bandOrigin.Y += field * scale + bandPad;
+                bandHeight += field * scale + bandPad;
+                width -= ActionBarWidgets.SwitchWidth("Mirror", scale) + bandPad;
+                ActionBarWidgets.ActionBar("inspector-map-mirror", bandOrigin, new Vector2(contentArea.X, field * scale),
+                    static _ => { }, right => right.Switch("Mirror", SidesSwapped, SetMirror,
+                        "Swap left and right on the Body, Face and Gear maps."), ActionBarSeparator.None);
+            }
+            DrawPresetActions(page, actor, preset?.Id, bandOrigin, width, inspector);
+        }
         if (!humanoid)
         {
             ImGui.SetCursorScreenPos(bandOrigin + new Vector2(contentArea.X - 158f * scale, 0));
@@ -210,24 +223,25 @@ public sealed partial class GraphicalBonePane : IDisposable
                 value => { _generatedView = value; _generatedLayoutSize = Vector2.Zero; },
                 ControlStyle.Workspace with { Width = UiWidth.Fixed(158f) });
         }
-        float ruleY = bandOrigin.Y
-            + theme.Controls.WorkspaceHeight * scale
-            + theme.Page.ActionGap * scale - 1f * scale;
-        if (!editing) ImGui.GetWindowDrawList().AddRectFilled(
-            new Vector2(bandOrigin.X, ruleY),
-            new Vector2(bandOrigin.X + contentArea.X, ruleY + 1f * scale),
-            ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(
-                theme.FormSeparator)));
 
-        var origin = bandOrigin + new Vector2(
-            0f, bandHeight - bandPad + 1f * scale);
-        var mapArea = new Vector2(
-            contentArea.X, MathF.Max(1f, contentArea.Y - bandHeight));
-        if (editing)
+        float header = editing ? 0f : bandHeight;
+        if (inspector && humanoid)
         {
-            origin = bandOrigin - new Vector2(0f, bandPad);
-            mapArea = contentArea;
+            float tabs = InspectorStyle.TabHeight;
+            var at = origin + new Vector2(0f, header - bandPad);
+            ImGui.SetCursorScreenPos(at);
+            SegmentedControlWidgets.InspectorTabs("##inspector-map", InspectorPages, (int)_inspectorPage,
+                index => _inspectorPage = (PoseView)index, new Vector2(contentArea.X, tabs * scale));
+            header += tabs * scale;
         }
+        else if (humanoid && !editing)
+        {
+            ImGui.SetCursorScreenPos(origin + new Vector2(0f, header - bandPad));
+            DrawRegionTabs(hasTail, hasFeet, contentArea.X / scale, showRegions);
+            header += theme.Controls.NavigationHeight * scale;
+        }
+        origin.Y += header;
+        var mapArea = new Vector2(contentArea.X, MathF.Max(1f, contentArea.Y - header));
         if (!humanoid)
         {
             ImGui.SetCursorScreenPos(origin);
@@ -247,8 +261,6 @@ public sealed partial class GraphicalBonePane : IDisposable
             _mapOrigin = origin;
             _mapSize = mapArea;
             ImGui.SetCursorScreenPos(origin);
-            // The canvas owns presses so an empty-space drag box-selects
-            // instead of moving the host window; editor points drag instead.
             ImGui.InvisibleButton("##bone-map-canvas", mapArea);
             ImGui.SetItemAllowOverlap();
             ImGui.SetCursorScreenPos(origin);
@@ -257,11 +269,14 @@ public sealed partial class GraphicalBonePane : IDisposable
             if (!humanoid)
                 DrawGeneratedBones(actor, origin, mapArea);
             else if (page == 0)
-                DrawBodyPage(skeleton, mapArea);
+            {
+                var region = inspector ? Region.Overview : _region;
+                DrawBodyPage(skeleton, mapArea, gear ? Region.Gear : showRegions ? region : Region.CompleteMap, hasTail, hasFeet);
+            }
             else
-                DrawFacePage(skeleton, actorId, mapArea);
+                DrawFacePage(skeleton, actor.Id, mapArea);
             DrawAdditionalPoints(actor);
-            ResolveAndDrawDots();
+            ResolveAndDrawDots(inspector && humanoid);
             drawList.PopClipRect();
 
             bool hovered = ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows)
@@ -276,30 +291,26 @@ public sealed partial class GraphicalBonePane : IDisposable
 
             if (_hoveredBone is { } hoveredId && ImGui.IsMouseClicked(ImGuiMouseButton.Left) && hovered)
             {
-                // Ctrl AND Shift both extend: the map has no
-                // row order, so there is no range gesture to reserve Shift for.
                 var io = ImGui.GetIO();
                 if (io.KeyCtrl || io.KeyShift)
                     _selection.Toggle(hoveredId);
                 else
                     _selection.Select(hoveredId);
             }
-            BoxSelect(origin, mapArea, hovered);
+            BoxSelect(origin, mapArea, hovered, hoverOwner);
 
             return true;
         }
     }
 
-    /// <summary>Box select on the map: a press on empty map starts it, the box
-    /// follows the mouse clamped to the map area, and the release selects the
-    /// dots inside (Ctrl or Shift adds to the selection). A box that catches
-    /// nothing leaves the selection as it was; a dot the filter greys is not
-    /// caught.</summary>
-    private void BoxSelect(Vector2 origin, Vector2 mapArea, bool hovered)
+    private void BoxSelect(Vector2 origin, Vector2 mapArea, bool hovered, object owner)
     {
         if (_hoveredBone == null && hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        {
+            _marqueeOwner = owner;
             _marqueeStart = ImGui.GetMousePos();
-        if (_marqueeStart is not { } start)
+        }
+        if (_marqueeOwner != owner || _marqueeStart is not { } start)
             return;
         var mouse = Vector2.Clamp(ImGui.GetMousePos(), origin, origin + mapArea);
         var min = Vector2.Min(start, mouse);
@@ -332,117 +343,128 @@ public sealed partial class GraphicalBonePane : IDisposable
             _selection.Add(id);
     }
 
-    private void DrawBodyPage(SkeletonDescriptor skeleton, Vector2 contentArea)
+    private enum Region { Overview, Hands, Feet, Tail, Gear, CompleteMap }
+    private static readonly string[] RegionNames = ["Overview", "Hands", "Feet", "Tail"];
+    private Region _region;
+
+    private void DrawRegionTabs(bool tail, bool feet, float width, bool enabled)
     {
-        // This is a canvas, not a flow layout. Stable design-space slots keep
-        // every image centered and prevent optional tail/toe sections from
-        // rearranging the rest of the map as the viewport changes.
-        const float designWidth = 2054f;
-        const float designHeight = 1147f;
-        float s = ImGuiHelpers.GlobalScale;
-        float margin = 12f * s;
-        var viewportOrigin = ImGui.GetCursorScreenPos();
-        var available = Vector2.Max(
-            Vector2.One,
-            contentArea - new Vector2(margin * 2f));
-        float fit = MathF.Min(
-            available.X / designWidth,
-            available.Y / designHeight);
-        var canvasSize = new Vector2(designWidth, designHeight) * fit;
-        var canvasOrigin =
-            viewportOrigin + (contentArea - canvasSize) * 0.5f;
-        _mapOrigin = canvasOrigin;
-        _mapSize = Vector2.Max(Vector2.One, canvasSize);
-        DrawPictureBackground(canvasOrigin, canvasSize);
-
-        Vector4 Slot(float x, float y, float width, float height) =>
-            new(
-                canvasOrigin.X + x * fit,
-                canvasOrigin.Y + y * fit,
-                width * fit,
-                height * fit);
-
-        DrawBoneSectionAt(
-            "body",
-            Slot(0f, 0f, 674f, 1147f),
-            drawMirrors: true,
-            skeleton);
-        // The ROOT selector: the whole-skeleton anchor gets a dot of its
-        // own beneath the figure — no map image ever offered it. It goes
-        // through DrawBoneAt, so hover, click and filter treat
-        // it exactly as any drawn dot.
-        if (FindBone(skeleton, "n_root") is { } rootBone)
+        bool Disabled(int index) => !enabled || (Region)index switch
         {
-            _pointSection = "body";
-            var rootSeat = Slot(337f, 1105f, 0f, 0f);
-            DrawBoneAt(rootBone, new Vector2(rootSeat.X, rootSeat.Y));
-        }
-        DrawBoneSectionAt(
-            "armor",
-            Slot(714f, 0f, 700f, 1147f),
-            drawMirrors: true,
-            skeleton);
-        DrawBoneSectionAt(
-            "hands",
-            Slot(1454f, 0f, 600f, 427f),
-            drawMirrors: true,
-            skeleton);
-
-        if (FindBone(skeleton, "n_sippo_a") != null)
-        {
-            DrawBoneSectionAt(
-                "tail",
-                Slot(1529f, 447f, 450f, 464f),
-                drawMirrors: false,
-                skeleton);
-        }
-
-        // Every dot in this section is an IVCS bone, so with the switch off it
-        // would draw as a bare image over an empty map.
-        if (FindBone(skeleton, "iv_asi_oya_a_l") != null
-            && _configuration.Config.Display.ShowNsfwBones)
-        {
-            DrawBoneSectionAt(
-                "ivcs_toes",
-                Slot(1454f, 931f, 600f, 216f),
-                drawMirrors: true,
-                skeleton);
-        }
+            Region.Tail => !tail,
+            Region.Feet => !feet,
+            _ => false,
+        };
+        if (enabled && Disabled((int)_region)) _region = Region.Overview;
+        SegmentedControlWidgets.SegmentedControl("##body-region", RegionNames, enabled ? (int)_region : 0,
+            index => _region = (Region)index,
+            new ControlStyle { Width = UiWidth.Region(width) },
+            itemDisabled: Disabled, underline: true);
     }
 
-    /// <summary>Fallback dimensions when neither a decoded texture nor PNG header
-    /// size is available. Initially square.</summary>
+    private void DrawBodyPage(SkeletonDescriptor skeleton, Vector2 contentArea, Region region, bool tail, bool feet)
+    {
+        float margin = ActiveTheme.Spacing.Six * ImGuiHelpers.GlobalScale;
+        var available = Vector2.Max(Vector2.One, contentArea - new Vector2(margin * 2f));
+        var origin = ImGui.GetCursorScreenPos();
+
+        static Vector4 Fit(Vector2 size, Vector2 center, Vector2 bounds)
+        {
+            float scale = MathF.Min(bounds.X / size.X, bounds.Y / size.Y);
+            return new Vector4(center - size * scale * 0.5f, size.X * scale, size.Y * scale);
+        }
+
+        void Body(Vector4 rect)
+        {
+            DrawBoneSectionAt("body", rect, true, skeleton);
+            if (FindBone(skeleton, "n_root") is { } root)
+            {
+                _pointSection = "body";
+                DrawBoneAt(root, new Vector2(rect.X + rect.Z * 0.5f, rect.Y + rect.W * (1105f / 1147f)));
+            }
+        }
+
+        var center = origin + contentArea * 0.5f;
+        if (region == Region.CompleteMap)
+        {
+            // Presets store every dot as a fraction of this 2054 by 1147 drawing.
+            var canvas = Fit(new(2054, 1147), center, available);
+            _mapOrigin = new(canvas.X, canvas.Y);
+            _mapSize = new(canvas.Z, canvas.W);
+            DrawPictureBackground(_mapOrigin, _mapSize);
+            float scale = canvas.Z / 2054f;
+            Vector4 Slot(float x, float y, float w, float h) =>
+                new(canvas.X + x * scale, canvas.Y + y * scale, w * scale, h * scale);
+            Body(Slot(0, 0, 674, 1147));
+            DrawBoneSectionAt("armor", Slot(714, 0, 700, 1147), true, skeleton);
+            DrawBoneSectionAt("hands", Slot(1454, 0, 600, 427), true, skeleton);
+            if (tail) DrawBoneSectionAt("tail", Slot(1529, 447, 450, 464), false, skeleton);
+            if (feet) DrawBoneSectionAt("ivcs_toes", Slot(1454, 931, 600, 216), true, skeleton);
+            return;
+        }
+
+        if (region != Region.Overview)
+        {
+            var (name, size) = region switch
+            {
+                Region.Hands => ("hands", new Vector2(600, 427)),
+                Region.Feet => ("ivcs_toes", new Vector2(600, 216)),
+                Region.Gear => ("armor", new Vector2(700, 1147)),
+                Region.Tail => ("tail", new Vector2(450, 464)),
+                _ => throw new ArgumentOutOfRangeException(nameof(region)),
+            };
+            DrawBoneSectionAt(name, Fit(size, center, available), region != Region.Tail, skeleton);
+            return;
+        }
+
+        // The Inspector keeps the detail drawings centred at a fixed scale. The
+        // workspace divides its whole right column among the available drawings.
+        bool inspector = InInspector;
+        var area = inspector ? contentArea : available;
+        var start = origin + (contentArea - area) * 0.5f;
+        float column = area.X * 0.46f;
+        float scaleY = area.Y / InspectorStyle.MapHeight;
+        float gap = inspector ? InspectorStyle.MapGap * scaleY : 0f;
+        var bodyCenter = start + new Vector2(column, area.Y) * 0.5f;
+        Body(Fit(new(674, 1147), bodyCenter, new(column, area.Y - 2f * gap)));
+        if (inspector) _firstDetailDot = _dotCandidates.Count;
+
+        float hands = inspector ? InspectorStyle.HandHeight : 427f;
+        float tailHeight = inspector ? InspectorStyle.TailHeight : 300f;
+        float toes = inspector ? InspectorStyle.FeetHeight : 216f;
+        float units = hands + (tail ? tailHeight : 0f) + (feet ? toes : 0f);
+        float factor = inspector ? scaleY : area.Y / units;
+        float total = units * factor + (tail ? gap : 0f) + (feet ? gap : 0f);
+        float y = start.Y + (area.Y - total) * 0.5f;
+        void Side(string name, Vector2 size, float height)
+        {
+            var slot = new Vector2(area.X - column, height * factor);
+            var mid = new Vector2(start.X + column, y) + slot * 0.5f;
+            var bounds = inspector ? slot : Vector2.Max(Vector2.One, slot - new Vector2(margin));
+            DrawBoneSectionAt(name, Fit(size, mid, bounds), name != "tail", skeleton);
+            y += slot.Y + gap;
+        }
+        Side("hands", new(600, 427), hands);
+        if (tail) Side("tail", new(450, 464), tailHeight);
+        if (feet) Side("ivcs_toes", new(600, 216), toes);
+    }
+
     private Vector2 _faceSourceSize = Vector2.One;
 
-    private void DrawFacePage(SkeletonDescriptor skeleton, ActorId? actorId, Vector2 contentArea)
+    private void DrawFacePage(SkeletonDescriptor skeleton, ActorId actorId, Vector2 contentArea)
     {
-        // Face-map variant (race → head section) is a native customize read
-        // and lives behind the Game read port; without a stable id for the
-        // actor the map keeps the default human section.
-        string headSection = _mapTemplate ?? (actorId is { } id
-            ? _customizeRead.HeadSectionFor(id)
-            : ICustomizeReadRuntimePort.DefaultHeadSection);
+        string headSection = _mapTemplate ?? _customizeRead.HeadSectionFor(actorId);
         if (!_config.PoseImages.TryGetValue(headSection, out var section) ||
             string.IsNullOrEmpty(section.Image))
         {
-            // No head map resolves for this model — a minion, a mount, a
-            // creature. Brio says so where it happens; drawing nothing reads
-            // as a broken page (PosingGraphicalWindow.cs:534-543). Brio also
-            // offers "Make Human", which is an APPEARANCE action and stays
-            // with Glamourer under the standing exclusion.
             DrawFaceEmptyState(
                 contentArea,
-                "This model has no face map. Face posing here is for "
-                    + "humanoid characters; the bone list and the matrix "
-                    + "still reach every bone it has.");
+                "This model has no face map. Select a bone in the bone list or Matrix.");
             return;
         }
         var texture = GetTexture(section.Image);
         if (texture == null && !_pendingTextures.ContainsKey(section.Image))
         {
-            // The section names an image the build cannot decode. That is a
-            // packaging fault rather than a property of the actor, and it is
-            // worth saying out loud instead of leaving a blank rectangle.
             DrawFaceEmptyState(
                 contentArea,
                 "The face map for this model could not be loaded.");
@@ -450,7 +472,7 @@ public sealed partial class GraphicalBonePane : IDisposable
         }
 
         float s = ImGuiHelpers.GlobalScale;
-        float margin = 12f * s;
+        float margin = ActiveTheme.Spacing.Six * s;
         var viewportOrigin = ImGui.GetCursorScreenPos();
         var available = Vector2.Max(
             Vector2.One,
@@ -468,12 +490,6 @@ public sealed partial class GraphicalBonePane : IDisposable
             viewportOrigin + (contentArea - imageSize) * 0.5f;
         _mapOrigin = imageOrigin;
         _mapSize = Vector2.Max(Vector2.One, imageSize);
-        if (texture == null)
-        {
-            // Reserve the map's rect and paint a quiet fill in it: the
-            // decode's arrival must not shift a single pixel of layout.
-            DrawPendingFill(imageOrigin, imageSize);
-        }
         _faceSourceSize = sourceSize;
         DrawPictureBackground(imageOrigin, imageSize);
         DrawBoneSectionAt(
@@ -487,10 +503,6 @@ public sealed partial class GraphicalBonePane : IDisposable
             skeleton);
     }
 
-    /// <summary>The map's empty state, centred in the page's own content box.
-    /// The maps draw with raw draw-list calls and hold no page scope, so this
-    /// reproduces the form's hint tone rather than borrowing
-    /// <c>PageScope.EmptyState</c>.</summary>
     private static void DrawFaceEmptyState(Vector2 contentArea, string text)
     {
         float s = ImGuiHelpers.GlobalScale;
@@ -499,10 +511,7 @@ public sealed partial class GraphicalBonePane : IDisposable
             Size = ActiveTheme.Typography.LabelSize,
             Color = ActiveTheme.FormHint,
         };
-        // Wrapped to a comfortable measure and centred horizontally; the run
-        // sits at the page's upper third, where a reader looks first, rather
-        // than at a vertical centre that would need the wrapped height.
-        float wrap = MathF.Max(1f, MathF.Min(contentArea.X - 32f * s, 360f * s));
+        float wrap = MathF.Max(1f, contentArea.X - 2f * ActiveTheme.Spacing.Eight * s);
         var origin = ImGui.GetCursorScreenPos();
         TextAt(
             origin + new Vector2(
@@ -528,27 +537,24 @@ public sealed partial class GraphicalBonePane : IDisposable
         Vector2 sourceSize;
         if (texture != null)
         {
-            // Preview art never changes the coordinate system or the actor's
-            // available bones. Under a chosen picture (or None) the section's
-            // own art steps aside; DrawPictureBackground drew the picture.
             if (_mapBackground == null)
-                ImGui.GetWindowDrawList().AddImage(texture.Handle, min, min + size,
-                    Vector2.Zero, Vector2.One, ColorEx.ApplyAlpha(0xFFFFFFFFu));
+            {
+                // PoseHand includes a thin frame. Trim only the image so the bone coordinates stay aligned.
+                var trim = section.Image == "PoseHand" ? new Vector2(0.015f, 0.017f) : Vector2.Zero;
+                var bottom = new Vector2(1f - trim.X, 1f);
+                ImGui.GetWindowDrawList().AddImage(texture.Handle, min + size * trim, min + size * bottom,
+                    trim, bottom, ColorEx.ApplyAlpha(0xFFFFFFFFu));
+            }
             sourceSize = new Vector2(texture.Width, texture.Height);
         }
         else if (_pendingTextures.ContainsKey(section.Image)
             && _imageSizes.TryGetValue(section.Image, out var declared))
         {
-            // The decode is in flight but the header already said the size,
-            // so the dots take their final places now over a quiet fill;
-            // the image lands under them and nothing moves.
             DrawPendingFill(min, size);
             sourceSize = declared;
         }
         else
         {
-            // A missing or failed image stays absent; a decode whose header
-            // gave no size reserves its rect and waits.
             if (_pendingTextures.ContainsKey(section.Image))
                 DrawPendingFill(min, size);
             return;
@@ -580,8 +586,6 @@ public sealed partial class GraphicalBonePane : IDisposable
         }
     }
 
-    /// <summary>The preset's chosen picture across the map's area, its own
-    /// proportions kept and centred; nothing under Auto or None.</summary>
     private void DrawPictureBackground(Vector2 origin, Vector2 size)
     {
         if (_mapBackground is null or "none" || GetTexture(_mapBackground) is not { } picture)
@@ -596,8 +600,6 @@ public sealed partial class GraphicalBonePane : IDisposable
 
     private void DrawBoneAt(BoneDescriptor bone, Vector2 screenPos)
     {
-        // Selection identity is the stable id from the snapshot table; the
-        // descriptor also supplies labels and parent connections without a native read.
         if (!_dotIds.ContainsKey(bone.Id)) return;
         var portable = Poser.Domain.Posing.PortableBoneId.From(bone.Id);
         string section = _pointSection;
@@ -608,7 +610,6 @@ public sealed partial class GraphicalBonePane : IDisposable
             screenPos = _mapOrigin + new Vector2(saved.X, saved.Y) * _mapSize;
         }
         _drawnPoints.Add((portable, section));
-        // Layout identity stays unswapped; Mirror changes the posing target, never saved positions.
         if (!_drawingEditor && SidesSwapped && GetMirrorBoneName(bone.Id.CanonicalName) is { } mirrorName)
         {
             if (_scene.Snapshot.FindActor(bone.Id.Skeleton.Actor) is { } actor
@@ -618,7 +619,6 @@ public sealed partial class GraphicalBonePane : IDisposable
         }
         var selectionId = _dotIds[bone.Id];
         bool matches = _drawingEditor || MatchesFilter(bone.DisplayName, bone.Id.CanonicalName);
-        // Connect only to a direct parent drawn in the same map section.
         (string, PoseSlot, string, int)? parentKey = bone.Parent is { } parent
             ? (_pointSection, parent.Slot, parent.CanonicalName, parent.PartialId)
             : null;
@@ -628,17 +628,11 @@ public sealed partial class GraphicalBonePane : IDisposable
         _dotCandidates.Add((selectionId, screenPos, bone.DisplayName, matches));
     }
 
-    /// <summary>Brio's <c>BoneSearchControl</c> matcher: the friendly name or
-    /// the raw skeleton name, case-insensitively, and an empty filter matches
-    /// everything.</summary>
     private bool MatchesFilter(string displayName, string canonicalName) =>
         _filter.Length == 0
         || displayName.Contains(_filter, StringComparison.OrdinalIgnoreCase)
         || canonicalName.Contains(_filter, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>How present a dot the filter rejected stays: enough to keep
-    /// the map readable as a map, not enough to be mistaken for an
-    /// offer.</summary>
     private const float FilteredDotOpacity = 0.25f;
 
     private static uint FadeU32(uint color, float factor)
@@ -652,14 +646,19 @@ public sealed partial class GraphicalBonePane : IDisposable
         new();
     private readonly List<(string, PoseSlot, string, int)?> _dotParents = new();
 
-    private void ResolveAndDrawDots()
+    private readonly HashSet<(SkeletonId Skeleton, int Partial, string Name)> _armedIk = new();
+    private readonly HashSet<SkeletonId> _checkedSkeletons = new();
+    private readonly HashSet<(SkeletonId Skeleton, int Partial, string Name)> _mirrorPartners = new();
+
+    private void ResolveAndDrawDots(bool inspectorMap)
     {
         float s = ImGuiHelpers.GlobalScale;
         var mouse = ImGui.GetMousePos();
-        for (int i = 0; i < _dotCandidates.Count; i++)
+        bool hovering = ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows);
+        for (int i = 0; hovering && i < _dotCandidates.Count; i++)
         {
             var candidate = _dotCandidates[i];
-            if (!candidate.Matches || !ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows)
+            if (!candidate.Matches
                 || !ImGui.IsMouseHoveringRect(candidate.Pos - new Vector2(HitRadius * s), candidate.Pos + new Vector2(HitRadius * s)))
                 continue;
             float distance = Vector2.Distance(mouse, candidate.Pos);
@@ -673,34 +672,27 @@ public sealed partial class GraphicalBonePane : IDisposable
 
         var drawList = ImGui.GetWindowDrawList();
         string? hoveredName = null;
-        // The overlay's own facts, on the map (#98 bullet 3): armed IK
-        // chains wear the IK color and the selection's opposite-side
-        // partners wear the mirror color — same swatches, same priority
-        // (selected > hovered > IK > mirror), body and face alike.
         var skeletonColors =
-            _configuration.Config.Skeleton;
-        var armedIk = new HashSet<(SkeletonId Skeleton, int Partial, string Name)>();
-        var checkedSkeletons = new HashSet<SkeletonId>();
-        var mirrorPartners = new HashSet<(SkeletonId Skeleton, int Partial, string Name)>();
+            _configuration.Visual.Skeleton;
+        _armedIk.Clear();
+        _checkedSkeletons.Clear();
+        _mirrorPartners.Clear();
         foreach (var (id, _, _, _) in _dotCandidates)
         {
             if (id.Bone is not { } fact)
                 continue;
-            if (checkedSkeletons.Add(fact.Skeleton))
+            if (_checkedSkeletons.Add(fact.Skeleton))
             {
                 foreach (var chain in _ikPort.Chains(fact.Skeleton))
                 {
                     if (!chain.Config.Enabled)
                         continue;
                     foreach (var chainBone in chain.Bones)
-                        armedIk.Add((fact.Skeleton, chain.Endpoint.PartialId, chainBone));
+                        _armedIk.Add((fact.Skeleton, chain.Endpoint.PartialId, chainBone));
                 }
             }
             if (!_selection.IsSelected(id))
                 continue;
-            // Link (Copy) and Mirror both drive the opposite-side
-            // partner, so BOTH modes show it — resolved per bone through
-            // the one symmetry rule, in the maps exactly as the overlay.
             var appConfig =
                 _configuration.Config;
             if (Domain.Posing.BoneSymmetry.EffectiveMode(
@@ -711,15 +703,13 @@ public sealed partial class GraphicalBonePane : IDisposable
                     fact.CanonicalName) != SymmetryMode.Off
                 && Domain.Posing.PoseMath.GetMirrorBoneName(fact.CanonicalName)
                     is { } mirror)
-                mirrorPartners.Add((fact.Skeleton, fact.PartialId, mirror));
+                _mirrorPartners.Add((fact.Skeleton, fact.PartialId, mirror));
             if (_bonePosing.LinkedBonesEnabled)
                 foreach (var linked in global::Poser.Domain.Posing
                     .BoneLinkCatalog.GetLinked(fact.CanonicalName))
-                    mirrorPartners.Add((fact.Skeleton, fact.PartialId, linked));
+                    _mirrorPartners.Add((fact.Skeleton, fact.PartialId, linked));
         }
         float circleRadius = skeletonColors.MapDotRadius;
-        // Colors resolve FIRST so the connector lines can wear the child
-        // dot's own color and draw UNDER every circle.
         Span<uint> colors = _dotCandidates.Count <= 512
             ? stackalloc uint[_dotCandidates.Count]
             : new uint[_dotCandidates.Count];
@@ -729,28 +719,20 @@ public sealed partial class GraphicalBonePane : IDisposable
             bool isSelected = _selection.IsSelected(candidate.Id);
             bool isHovered = i == _hoveredDotIndex;
             var fact = candidate.Id.Bone;
-            // Resolve configured selection and hover colors before IK and mirror colors.
             uint circleColor = isSelected
                 ? skeletonColors.ResolveSelectedBoneColor()
                 : isHovered
                     ? skeletonColors.ResolveHoveredBoneColor()
-                    : fact is { } ikBone && armedIk.Contains((ikBone.Skeleton, ikBone.PartialId, ikBone.CanonicalName))
+                    : fact is { } ikBone && _armedIk.Contains((ikBone.Skeleton, ikBone.PartialId, ikBone.CanonicalName))
                         ? skeletonColors.IkChainColor
-                        : fact is { } paired && mirrorPartners.Contains((paired.Skeleton, paired.PartialId, paired.CanonicalName))
+                        : fact is { } paired && _mirrorPartners.Contains((paired.Skeleton, paired.PartialId, paired.CanonicalName))
                             ? skeletonColors.MirroredBoneColor
                             : skeletonColors.BoneColor;
-            // A dot the filter rejects keeps its place — the map is a
-            // drawing and its dots ARE the anatomy — and goes faint, which
-            // is a map's way of saying what a list says by not listing a row.
             if (!candidate.Matches)
                 circleColor = FadeU32(circleColor, FilteredDotOpacity);
             colors[i] = ColorEx.ApplyAlpha(circleColor);
         }
-        // The connector lines the maps were missing (#98): each dot to its
-        // direct on-map parent, in the child's own color, faded so the
-        // anatomy stays a drawing, under every circle.
-        for (int i = 0; i < _dotCandidates.Count
-            && i < _dotParents.Count; i++)
+        for (int i = 0; !inspectorMap && i < _dotParents.Count; i++)
         {
             if (_dotParents[i] is not { } parentKey
                 || !_dotKeys.TryGetValue(parentKey, out var parentPos))
@@ -759,30 +741,22 @@ public sealed partial class GraphicalBonePane : IDisposable
                 _dotCandidates[i].Pos, parentPos,
                 FadeU32(colors[i], 0.55f), 1f * s);
         }
-        for (int i = 0; i < _dotCandidates.Count; i++)
+        // A selected or hovered dot must remain visible when two fingers overlap.
+        for (int pass = 0; pass < (inspectorMap ? 2 : 1); pass++)
         {
-            var candidate = _dotCandidates[i];
-            bool isSelected = _selection.IsSelected(candidate.Id);
-            bool isHovered = i == _hoveredDotIndex;
-            uint circleColor = colors[i];
-            drawList.AddCircleFilled(
-                candidate.Pos, circleRadius * s,
-                ImGui.GetColorU32(ImGuiCol.ChildBg));
-            drawList.AddCircle(
-                candidate.Pos, circleRadius * s, circleColor);
-            if (isSelected || isHovered)
+            for (int i = 0; i < _dotCandidates.Count; i++)
             {
-                drawList.AddCircleFilled(
-                    candidate.Pos,
-                    (circleRadius - 3f) * s,
-                    circleColor);
+                var candidate = _dotCandidates[i];
+                bool selected = _selection.IsSelected(candidate.Id);
+                bool hovered = i == _hoveredDotIndex;
+                if (inspectorMap && (hovered || selected) != (pass == 1)) continue;
+                float radius = i >= _firstDetailDot ? circleRadius * (5f / 6f) : circleRadius;
+                BoneMapWidgets.Dot(drawList, candidate.Pos, radius * s, colors[i], selected, hovered, inspectorMap);
+                if (hovered) hoveredName = candidate.Name;
             }
-            if (isHovered)
-                hoveredName = candidate.Name;
         }
 
-        if (hoveredName != null
-            && ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows))
+        if (hoveredName != null)
         {
             HoverHelp.Preview("gbp-dot",
                 mouse - new Vector2(4f, 4f),
@@ -791,9 +765,6 @@ public sealed partial class GraphicalBonePane : IDisposable
         }
     }
 
-    /// <summary>The reserved rect's fill while its decode is in flight: the
-    /// theme's raised surface, so a pending map reads as a surface rather
-    /// than a hole, and its arrival changes pixels but never layout.</summary>
     private static void DrawPendingFill(Vector2 min, Vector2 size)
     {
         ImGui.GetWindowDrawList().AddRectFilled(
@@ -809,11 +780,6 @@ public sealed partial class GraphicalBonePane : IDisposable
         if (_textures.TryGetValue(imageName, out var cached))
             return cached;
 
-        // The decode is ASYNC and the map draws nothing until it lands: the
-        // old task.Wait() here blocked the render thread for the whole PNG
-        // decode, which Dalamud logged as a 300ms-class UiBuilder hitch on
-        // every first draw of an uncached variant (fresh load, redraws that
-        // switch race/gender maps).
         if (_pendingTextures.TryGetValue(imageName, out var pending))
         {
             if (!pending.IsCompleted)
@@ -865,26 +831,20 @@ public sealed partial class GraphicalBonePane : IDisposable
         }
     }
 
-    private static string? GetMirrorBoneName(string boneName)
-    {
-        if (boneName.EndsWith("_l"))
-            return boneName[..^2] + "_r";
-        if (boneName.EndsWith("_r"))
-            return boneName[..^2] + "_l";
-        return null;
-    }
+    private static string? GetMirrorBoneName(string boneName) =>
+        Domain.Posing.PoseMath.GetMirrorBoneName(boneName);
 
     public void Dispose()
     {
         CloseEditor();
         _presentation.PublishMapHover(this, null);
+        _presentation.PublishMapHover(_inspectorHoverOwner, null);
         _presentation.PublishMapHover(_editorHoverOwner, null);
         foreach (var texture in _textures.Values)
         {
             texture?.Dispose();
         }
         _textures.Clear();
-        // In-flight decodes dispose their wrap on arrival instead of leaking.
         foreach (var pending in _pendingTextures.Values)
             pending.ContinueWith(
                 static task =>

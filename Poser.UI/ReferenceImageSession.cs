@@ -59,8 +59,6 @@ public sealed class ReferenceImageInstance
 /// </summary>
 public sealed class ReferenceImageSession : IDisposable
 {
-    /// <summary>Brio's own filter, verbatim
-    /// (<c>Brio/UI/Controls/Editors/SpawnMenu.cs:268-280</c>).</summary>
     private static readonly string[] ImageExtensions =
         [".png", ".jpg", ".jpeg"];
 
@@ -75,16 +73,11 @@ public sealed class ReferenceImageSession : IDisposable
 
     /// <summary>The only cross-thread channel. A null wrap carries the reason
     /// instead.</summary>
-    private readonly ConcurrentQueue<(int Id, int Generation,
+    private readonly ConcurrentQueue<(ReferenceImageInstance Instance,
         IDalamudTextureWrap? Wrap, string? Failure)> _completed = new();
 
     private readonly global::Poser.UI.Controls.RememberedFolder _folder =
         new(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures));
-
-    /// <summary>Bumped by <see cref="Dispose"/>; a load carries the value it
-    /// started under, so a wrap that lands after teardown is disposed instead
-    /// of stored.</summary>
-    private int _generation;
 
     private bool _restored;
     private bool _dirty;
@@ -111,39 +104,31 @@ public sealed class ReferenceImageSession : IDisposable
     private ReferenceImageConfiguration Roster =>
         _configuration.Config.ReferenceImages;
 
-    /// <summary>
-    /// Rebuilds the stored roster, once per plugin lifetime. Ktisis does the
-    /// same at scene setup (<c>Ktisis/Scene/SceneManager.cs:87-93</c>); the
-    /// difference is that a picture whose file has gone keeps its window and
-    /// says so, rather than silently not appearing.
-    /// </summary>
+    /// <summary>Open each saved image once. Missing files keep a window that explains the failure.</summary>
     public void Restore()
     {
         if (_restored || _disposed)
             return;
         _restored = true;
-        // Snapshotted: a refused entry stays in the roster, and Adopt writes
-        // nothing back, but the guard costs nothing and states the intent.
-        var stored = Roster.Images.ToArray();
-        foreach (var entry in stored)
+        foreach (var entry in Roster.Images)
             Adopt(entry);
     }
 
-    /// <summary>Opens the picker. The dialog is owned here rather than by the
-    /// surface that opened it, for the reason LightPane's is: the spawn
-    /// browser closes on focus loss, and a dialog pumped from a closed window
-    /// is a dead dialog.</summary>
-    public void OpenAddDialog()
-    {
-        _folder.Open(_browser, path =>
-        {
-            Add(path);
-        });
-    }
+    /// <summary>The picker stays open even when the window that launched it closes.</summary>
+    public void OpenAddDialog() => _folder.Open(_browser, path => Add(path));
 
     /// <summary>Pumped every frame from the UI root, outside every window —
     /// see <see cref="OpenAddDialog"/>.</summary>
     public void DrawDialogs() => _browser.Draw();
+
+    public int Revision { get; private set; }
+
+    public void Rename(ReferenceImageInstance image, string name)
+    {
+        image.Entry.Name = name;
+        Revision++;
+        _configuration.Save();
+    }
 
     public ReferenceImageInstance Add(string filePath)
     {
@@ -160,6 +145,7 @@ public sealed class ReferenceImageSession : IDisposable
         ArgumentNullException.ThrowIfNull(instance);
         if (!_instances.Remove(instance))
             return;
+        Revision++;
         Roster.Remove(instance.Id);
         _dirty = false;
         _configuration.Save();
@@ -201,15 +187,14 @@ public sealed class ReferenceImageSession : IDisposable
     public ReferenceImageInstance Duplicate(ReferenceImageInstance instance)
     {
         ArgumentNullException.ThrowIfNull(instance);
-        var copy = Add(instance.Entry.FilePath);
-        copy.Entry.Opacity = instance.Entry.Opacity;
+        var copy = Roster.Add(instance.Entry.FilePath);
+        copy.Opacity = instance.Entry.Opacity;
         _dirty = false;
         _configuration.Save();
-        return copy;
+        return Adopt(copy);
     }
 
-    /// <summary>Writes an opacity through the floor and marks the roster for
-    /// the end-of-gesture save.</summary>
+    /// <summary>Save the final opacity when the drag ends.</summary>
     public void SetOpacity(ReferenceImageInstance instance, float opacity)
     {
         ArgumentNullException.ThrowIfNull(instance);
@@ -221,14 +206,8 @@ public sealed class ReferenceImageSession : IDisposable
     }
 
     /// <summary>
-    /// Records where a window ended up this frame. Placement uses logical
-    /// the stored roster is independent of the global UI scale.
-    ///
-    /// <para>Compared with a half-pixel tolerance rather than exactly: a size
-    /// written out as logical, scaled up by ImGui and divided back down does
-    /// not always land on the same float, and an exact comparison would mark
-    /// the roster dirty on every idle frame — which is a config file write per
-    /// frame.</para>
+    /// Store the window in logical units. Ignore rounding below half a pixel
+    /// so scaling the window does not trigger a save every frame.
     /// </summary>
     public void SetPlacement(
         ReferenceImageInstance instance, Vector2 position, Vector2 size)
@@ -255,7 +234,7 @@ public sealed class ReferenceImageSession : IDisposable
     public void Tick()
     {
         while (_completed.TryDequeue(out var done))
-            Integrate(done.Id, done.Generation, done.Wrap, done.Failure);
+            Integrate(done.Instance, done.Wrap, done.Failure);
 
         // The save waits for every button to come up: a window drag and an
         // opacity drag both write the entry per frame, and the config is a
@@ -269,22 +248,20 @@ public sealed class ReferenceImageSession : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
-            return;
-        _disposed = true;
-        // Bump first: anything a worker enqueues from here on is stale and is
-        // disposed by the drain below rather than stored.
-        _generation++;
-        if (_dirty)
+        // A worker must either enqueue before this drain or release its own texture.
+        lock (_completed)
         {
-            _dirty = false;
-            _configuration.Save();
+            if (_disposed)
+                return;
+            _disposed = true;
         }
         foreach (var instance in _instances)
             Release(instance);
         _instances.Clear();
         while (_completed.TryDequeue(out var done))
             done.Wrap?.Dispose();
+        if (_dirty)
+            _configuration.Save();
     }
 
     private ReferenceImageInstance Adopt(ReferenceImageEntry entry)
@@ -294,6 +271,7 @@ public sealed class ReferenceImageSession : IDisposable
             entry.Name = ReferenceImageConfiguration.NameFor(entry.FilePath);
         var instance = new ReferenceImageInstance(entry);
         _instances.Add(instance);
+        Revision++;
         StartLoad(instance);
         OnAdded?.Invoke(instance);
         return instance;
@@ -311,11 +289,7 @@ public sealed class ReferenceImageSession : IDisposable
     {
         instance.Loading = true;
         instance.Failure = null;
-        int id = instance.Id;
-        int generation = _generation;
         string path = instance.Entry.FilePath;
-        var queue = _completed;
-        var textures = _textures;
         _ = Task.Run(async () =>
         {
             IDalamudTextureWrap? wrap = null;
@@ -328,7 +302,7 @@ public sealed class ReferenceImageSession : IDisposable
                 {
                     var bytes = await File.ReadAllBytesAsync(path)
                         .ConfigureAwait(false);
-                    wrap = await textures
+                    wrap = await _textures
                         .CreateFromImageAsync(bytes, "Poser reference image")
                         .ConfigureAwait(false);
                 }
@@ -339,7 +313,15 @@ public sealed class ReferenceImageSession : IDisposable
                 wrap = null;
                 failure = "unreadable";
             }
-            queue.Enqueue((id, generation, wrap, failure));
+            lock (_completed)
+            {
+                if (!_disposed)
+                {
+                    _completed.Enqueue((instance, wrap, failure));
+                    return;
+                }
+            }
+            wrap?.Dispose();
         });
     }
 
@@ -348,15 +330,9 @@ public sealed class ReferenceImageSession : IDisposable
     /// once and include the image name.
     /// </summary>
     private void Integrate(
-        int id, int generation, IDalamudTextureWrap? wrap, string? failure)
+        ReferenceImageInstance instance, IDalamudTextureWrap? wrap, string? failure)
     {
-        if (_disposed || generation != _generation)
-        {
-            wrap?.Dispose();
-            return;
-        }
-        var instance = Find(id);
-        if (instance is null)
+        if (!_instances.Contains(instance))
         {
             // Closed while the load was in flight.
             wrap?.Dispose();
@@ -380,13 +356,5 @@ public sealed class ReferenceImageSession : IDisposable
         instance.Handle = (nint)wrap.Handle.Handle;
         instance.Pixels = new Vector2(wrap.Width, wrap.Height);
         instance.Failure = null;
-    }
-
-    private ReferenceImageInstance? Find(int id)
-    {
-        for (int i = 0; i < _instances.Count; i++)
-            if (_instances[i].Id == id)
-                return _instances[i];
-        return null;
     }
 }

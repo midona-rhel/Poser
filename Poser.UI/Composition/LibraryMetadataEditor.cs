@@ -18,23 +18,17 @@ namespace Poser.UI;
 
 /// <summary>Metadata draft and image-picker lifetime, independent of library navigation.</summary>
 internal sealed class LibraryMetadataEditor(
-    ILibraryFileOperations _operations, PoseThumbnailCache _thumbs, UserNotices _notices)
+    LibraryFileOperations _operations, UserNotices _notices)
 {
     private bool _metaOpen;
 
-    private string _metaPath = string.Empty;
+    private LibraryMetadata _draft = null!;
 
     private string _metaAuthor = string.Empty;
 
     private string _metaTags = string.Empty;
 
     private string _metaDescription = string.Empty;
-
-    /// <summary>Whether the file carried a preview image when the modal
-    /// opened, and what the modal has decided to do about it. Both halves are
-    /// needed: the caption states what is stored, and the edit states what
-    /// Save will write, which are different things until Save runs.</summary>
-    private bool _metaHadImage;
 
     private PosePreviewImageEdit _metaImage = PosePreviewImageEdit.Keep;
 
@@ -51,21 +45,17 @@ internal sealed class LibraryMetadataEditor(
 
     public void Open(PoseLibraryTileRow tile)
     {
-        _metaPath = tile.ThumbKey;
-        _metaAuthor = tile.Author ?? string.Empty;
-        _metaTags = string.Join(", ", tile.Tags);
-        // Description and the preview image are not on the tile — the grid has
-        // no use for either — so the document is read once, here, rather than
-        // widening every tile in the library to carry them.
-        _metaDescription = string.Empty;
-        _metaHadImage = false;
-        _metaImage = PosePreviewImageEdit.Keep;
-        var read = AtomicPoseFileStore.Default.Read(_metaPath);
-        if (read.Succeeded && read.Pose is { } pose)
+        var result = _operations.OpenMetadata(tile.Id, out var draft);
+        if (draft is null)
         {
-            _metaDescription = pose.Description ?? string.Empty;
-            _metaHadImage = !string.IsNullOrEmpty(pose.Base64Image);
+            _notices.Report(result, "Edit metadata");
+            return;
         }
+        _draft = draft;
+        _metaAuthor = draft.Author;
+        _metaTags = draft.Tags;
+        _metaDescription = draft.Description;
+        _metaImage = PosePreviewImageEdit.Keep;
         _metaOpen = true;
     }
 
@@ -76,10 +66,6 @@ internal sealed class LibraryMetadataEditor(
         _metaImageBrowser.Draw();
     }
 
-    /// <summary>The metadata modal: author and comma-separated tags, written
-    /// back into the pose file through the atomic store (Brio's
-    /// SaveMetadata flow). The core normalizes the tags; the typed outcome
-    /// lands in the note.</summary>
     private void DrawMetadataModal()
     {
         if (!_metaOpen)
@@ -121,8 +107,6 @@ internal sealed class LibraryMetadataEditor(
                 placeholder: "tag, tag");
             ImGui.Dummy(new Vector2(0f, rowGap));
 
-            // Description and the preview image have serialized on both sides
-            // since the format existed; only the editor was missing.
             TextAt(
                 ImGui.GetCursorScreenPos(), "Description", captionStyle);
             ImGui.Dummy(new Vector2(1f, captionAdvance));
@@ -134,7 +118,7 @@ internal sealed class LibraryMetadataEditor(
 
             bool willHaveImage = _metaImage.Remove
                 ? false
-                : _metaImage.Base64 is { Length: > 0 } || _metaHadImage;
+                : _metaImage.Base64 is { Length: > 0 } || _draft.HasImage;
             TextAt(
                 ImGui.GetCursorScreenPos(),
                 willHaveImage ? "Preview image: stored" : "Preview image: none",
@@ -181,22 +165,8 @@ internal sealed class LibraryMetadataEditor(
                     id: "library-metadata-confirm"))
             {
                 var result = _operations.EditMetadata(
-                    _metaPath,
-                    _metaAuthor,
-                    _metaTags.Split(','),
-                    _metaDescription,
-                    _metaImage);
-                if (result.Succeeded)
-                {
-                    // The thumbnail cache keys on the path, and the path did
-                    // not change: an edited preview would keep drawing the
-                    // image the file no longer carries. Only the visible page
-                    // decodes again, and only when the image was actually
-                    // touched — an author or tag edit leaves the grid alone.
-                    if (_metaImage.Remove || _metaImage.Base64 is { Length: > 0 })
-                        _thumbs.Clear();
-                }
-                else
+                    _draft, _metaAuthor, _metaTags, _metaDescription, _metaImage);
+                if (!result.Succeeded)
                     _notices.Report(new Outcome(false, result.Detail), "Edit metadata ▸ Save");
                 _metaOpen = false;
             }

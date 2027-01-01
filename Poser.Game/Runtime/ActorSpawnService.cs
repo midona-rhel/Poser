@@ -120,7 +120,7 @@ public unsafe class ActorSpawnService : IActorSpawnService
             actorManager, native, _ownership, _cleanup, wrapperIdentity, addressAt, log);
         _companions = new ActorCompanionControl(actorManager, native, _resolver, _poller, log);
         _model = new ActorModelControl(
-            actorManager, eventBus, native, _ownership, _resolver, _poller, log);
+            actorManager, eventBus, native, _resolver, _poller, log);
 
         _eventBus.Subscribe<GPoseStateChangedEvent>(OnGPoseStateChanged);
     }
@@ -193,31 +193,7 @@ public unsafe class ActorSpawnService : IActorSpawnService
     {
         if (!OnOwnerThread || !SpawnAuthorityAvailable())
             return null;
-        if (source.Address == nint.Zero)
-        {
-            _log?.Warning("ActorSpawnService: Cannot clone - source has no address");
-            return null;
-        }
-        // Resolve the source address before the synchronous native copy.
-        // This does not compare the wrapper against a previously saved lifetime.
-        SpawnNativeDescriptor? resolvedSource;
-        try
-        {
-            resolvedSource = _native.ResolveActor(source.Address);
-        }
-        catch
-        {
-            resolvedSource = null;
-        }
-        if (resolvedSource is null)
-        {
-            _log?.Warning(
-                "ActorSpawnService: Cannot clone - source identity did not resolve (stale wrapper)");
-            return null;
-        }
-        // A clone keeps the slot so companion attachment stays possible,
-        // matching the pre-split behavior of every Poser spawn.
-        return _transaction.SpawnCloneFrom(resolvedSource.Value.Address, reserveCompanionSlot: true, out _);
+        return _transaction.SpawnCloneFrom(source.Address, reserveCompanionSlot: true, out _);
     }
 
     /// <summary>Registers the existing world character with GPose and records
@@ -292,14 +268,17 @@ public unsafe class ActorSpawnService : IActorSpawnService
     public bool IsVisible(IActor actor) =>
         OnOwnerThread && _model.IsVisible(actor);
 
+    public float? GetOpacity(IActor actor) =>
+        OnOwnerThread ? _model.GetOpacity(actor) : null;
+
+    public bool SetOpacity(IActor actor, float alpha) =>
+        OnOwnerThread && _model.SetOpacity(actor, alpha);
+
     public int GetModelCharaId(IActor actor) =>
         OnOwnerThread ? _model.GetModelCharaId(actor) : 0;
 
-    public void SetModelCharaId(IActor actor, int modelCharaId)
-    {
-        if (OnOwnerThread)
-            _model.SetModelCharaId(actor, modelCharaId);
-    }
+    public bool SetModelCharaId(IActor actor, int modelCharaId) =>
+        OnOwnerThread && _model.SetModelCharaId(actor, modelCharaId);
 
     public bool SetCompanion(IActor owner, CompanionAttachment? container) =>
         OnOwnerThread && _companions.SetCompanion(owner, container);
@@ -328,8 +307,8 @@ public unsafe class ActorSpawnService : IActorSpawnService
 
         var deleted = _cleanup.DeleteAll();
 
-        // Both callers (GPose exit, dispose) end the session the legacy
-        // visibility overrides belong to.
+        // Both callers (GPose exit, dispose) end the session in which Poser
+        // hid or showed actors.
         _model.ClearSessionVisibility();
 
         if (deleted)

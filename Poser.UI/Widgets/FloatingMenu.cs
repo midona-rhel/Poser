@@ -275,7 +275,7 @@ public static class FloatingMenu
         float top = triggerRowMin.Y - menuPadding * scale;
         top = MathF.Min(top, displaySize.Y - childSize.Y - menuPadding * scale);
         top = MathF.Max(top, menuPadding * scale);
-        return new Vector2(rightX, top);
+        return new Vector2(Math.Clamp(rightX, 0f, MathF.Max(0f, displaySize.X - childSize.X)), top);
     }
 
     private static float HeightFor(ContextMenuItem[] items, float s)
@@ -718,28 +718,28 @@ public static class FloatingMenu
                 right,
                 y + ActiveTheme.Controls.ListRowHeight * s);
             bool hovered = false;
-            if (interactive && !item.Disabled)
+            if (interactive)
             {
                 ImGui.SetCursorScreenPos(rowMin);
                 var hit = Interactive.Reserve(
                     $"{rowIdPrefix}{i}",
                     rowMax - rowMin,
-                    disabled: false);
-                if (hit.Clicked && item.SubmenuItems is not { Length: > 0 })
+                    disabled: item.Disabled);
+                if (!string.IsNullOrEmpty(item.Help) && HoverHelp.Gate(hit, item.Disabled, rowMin, rowMax))
+                    HoverHelp.Explain($"{rowIdPrefix}{i}", rowMin, rowMax, item.Help);
+                if (hit.Activated && item.SubmenuItems is not { Length: > 0 })
                     clicked = i;
                 hovered = hit.Hovered;
             }
 
-            // Menu rows show hover highlighting but no separate help cards.
             if (hovered)
-                dl.AddRectFilled(rowMin, rowMax,
-                    ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(
-                        item.Danger
-                            ? ActiveTheme.Chrome.DangerHover
-                            : item.Disruptive
-                                ? ActiveTheme.Chrome.DisruptiveHover
-                                : ActiveTheme.Chrome.WeakOverlay)),
-                    ActiveTheme.Radii.Control * s);
+            {
+                var fill = item.Danger ? ActiveTheme.Chrome.DangerHover
+                    : item.Disruptive ? ActiveTheme.Chrome.DisruptiveHover
+                    : ActiveTheme.Chrome.SegmentSelected;
+                TreeRowWidgets.DrawNavigationHighlight(rowMin, rowMax, fill,
+                    selected: !item.Danger && !item.Disruptive);
+            }
 
             float rowAlpha = item.Disabled ? ActiveTheme.Chrome.DisabledOpacity : 1f;
             var text = (item.Danger
@@ -749,7 +749,8 @@ public static class FloatingMenu
                     : ActiveTheme.Chrome.Text).Fade(rowAlpha);
             // Raw tint: the canonical icon path applies the global
             // ImGui alpha exactly once inside the SVG renderer.
-            var iconTint = text.Fade(hovered ? 1f : 0.8f);
+            var iconTint = hovered && !item.Danger && !item.Disruptive
+                ? ActiveTheme.Accent : text.Fade(hovered ? 1f : 0.8f);
 
             ImGui.SetCursorScreenPos(new Vector2(
                 rowMin.X + ActiveTheme.Floating.MenuRowPadding * s,

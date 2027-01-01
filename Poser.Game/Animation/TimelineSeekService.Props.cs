@@ -1,13 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using Dalamud.Hooking;
-using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game.Character;
-using Poser.Domain.Animation;
-using Poser.Domain.Identity;
 using Poser.Game.Natives;
-using CSGameObject = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject;
 
 namespace Poser.Game.Animation;
 
@@ -40,33 +34,44 @@ public sealed unsafe partial class TimelineSeekService
     // the cell unconditionally, so the most recent request won. The highest
     // layer's prop wins instead (Upper Body over Full body).
 
-    /// <summary>The model the highest layer with a started, active C198 asks for,
-    /// per actor control and group.</summary>
-    private void UpdateLayerProps()
+    private readonly List<(int Slot, nint Clip, int WeaponSlot)> _summons = new();
+    private readonly List<(int Slot, nint Clip, int Group)> _requests = new();
+    private readonly List<(int Slot, nint Clip)> _fades = new();
+    private readonly HashSet<nint> _liveFades = new();
+    private HashSet<nint> _nextSuppressed = new();
+
+    // On unload only the current clips and weapons can receive their masks and weights back.
+    private void UpdateLayerProps(bool releasing = false)
     {
         if (_applyRequestsHook == null)
             return;
-        var next = new Dictionary<nint, (ulong, ulong)>();
-        var suppressed = new HashSet<nint>();
-        var liveFades = new HashSet<nint>();
-        var fadeOwners = new Dictionary<nint, (nint[] Roots, int Owner0)>();
+        _lowerRoots.Clear();
+        _liveFades.Clear();
+        _nextSuppressed.Clear();
+        if (releasing)
+            _maskWanted.Clear();
+        Dictionary<nint, (ulong, ulong)>? next = null;
+        Span<nint> roots = stackalloc nint[14];
         foreach (nint character in _managed)
         {
             var sequencer = &((Character*)character)->Timeline.TimelineSequencer;
-            var roots = new nint[14];
-            for (int slot = 0; slot < 14; slot++)
-                roots[slot] = AnimationNativeState.SlotTimeline(sequencer, slot);
             nint control = 0;
             ulong group0 = 0, group1 = 0;
             int owner0 = -1, owner1 = -1;
-            var summons = new List<(int Slot, nint Clip, int WeaponSlot)>();
-            var requests = new List<(int Slot, nint Clip, int Group)>();
-            var fades = new List<(int Slot, nint Clip)>();
-            for (int slot = 0; slot < 14; slot++)
+            _summons.Clear();
+            _requests.Clear();
+            _fades.Clear();
+            for (int slot = 0; slot < roots.Length; slot++)
             {
-                nint root = AnimationNativeState.SlotTimeline(sequencer, slot);
+                nint root = roots[slot] = AnimationNativeState.SlotTimeline(sequencer, slot);
                 if (root == 0)
                     continue;
+                if (releasing)
+                {
+                    if (_maskedFades.Count > 0 && !TimelineState.Of(root).TornDown)
+                        _liveFades.UnionWith(_engine.Collect(root).Invisibilities);
+                    continue;
+                }
                 if (control == 0)
                     control = _engine.PropControl(root);
                 var tree = _engine.Collect(root);
@@ -81,7 +86,7 @@ public sealed unsafe partial class TimelineSeekService
                     // Slots ascend, so a later (higher) layer overrides.
                     if (group == 0) { group0 = model; owner0 = slot; }
                     else if (group == 1) { group1 = model; owner1 = slot; }
-                    requests.Add((slot, clip, group));
+                    _requests.Add((slot, clip, group));
                 }
                 // A C043 Summon Weapon of type 8 asks for a group-0 prop the same way.
                 foreach (var clip in tree.SummonWeapons)
@@ -95,33 +100,37 @@ public sealed unsafe partial class TimelineSeekService
                     owner0 = slot;
                 }
                 foreach (var clip in tree.Invisibilities)
-                    fades.Add((slot, clip));
+                    _fades.Add((slot, clip));
                 foreach (var (clip, _) in tree.Summons)
                     if ((*(byte*)(clip + NativeFields.SchedulerClip_State) & 0x10) != 0)
-                        summons.Add((slot, clip, TimelineSeekEngine.PropWeaponSlot(clip)));
+                        _summons.Add((slot, clip, TimelineSeekEngine.PropWeaponSlot(clip)));
             }
+            if (releasing)
+                continue;
             if (control != 0 && (group0 != 0 || group1 != 0))
-                next[control] = (group0, group1);
-            ArbitratePropAnimations(character, summons, owner0, owner1, suppressed);
+                (next ??= new())[control] = (group0, group1);
+            if (_summons.Count != 0)
+                ArbitratePropAnimations(character, owner0, owner1);
             // A lower layer's C198 whose prop a higher layer replaced would see its
             // model leave the actor and stop itself for good (self-stop, §7.7): the
             // prop was gone once the higher layer ended. Re-armed each tick.
-            foreach (var (slot, clip, group) in requests)
+            foreach (var (slot, clip, group) in _requests)
                 if (slot < (group == 0 ? owner0 : owner1))
                     *(byte*)(clip + NativeFields.C198_ModelSeen) = 0;
-            MaskLowerFades(character, fades, owner0, liveFades);
-            fadeOwners[character] = (roots, owner0);
+            MaskLowerFades(character, owner0);
+            for (int i = 0; i < owner0; ++i)
+                if (roots[i] != 0)
+                    _lowerRoots.Add(roots[i]);
         }
-        _fadeOwners = fadeOwners;
         _layerProps = next;
         // A lower layer's C094 gets its prop-slot bit back once no higher layer owns
         // the prop (only clips still in a live tree are touched).
-        foreach (var clip in new List<nint>(_maskedFades.Keys))
+        foreach (var (clip, bits) in _maskedFades)
         {
             if (_maskWanted.Contains(clip))
                 continue;
-            if (liveFades.Contains(clip))
-                *(byte*)(clip + NativeFields.C094_SlotMask) |= _maskedFades[clip];
+            if (_liveFades.Contains(clip))
+                *(byte*)(clip + NativeFields.C094_SlotMask) |= bits;
             _maskedFades.Remove(clip);
         }
         _maskWanted.Clear();
@@ -129,28 +138,16 @@ public sealed unsafe partial class TimelineSeekService
         // any, is re-applied on top every tick). Last tick's prop may be gone: only
         // one still current in a managed actor's prop group is touched.
         if (_suppressedProps.Count > 0)
-        {
-            var live = LivePropTimelines();
-            foreach (nint prop in _suppressedProps)
-                if (!suppressed.Contains(prop) && live.Contains(prop))
-                    _engine.SetPropTimelineWeight(prop, 1f);
-        }
-        _suppressedProps = suppressed;
-    }
-
-    /// <summary>Every managed actor's current, live prop timelines this tick.</summary>
-    private HashSet<nint> LivePropTimelines()
-    {
-        var live = new HashSet<nint>();
-        foreach (nint character in _managed)
-            for (int w = 0; w < 4; w++)
-            {
-                nint prop = TimelineSeekEngine.CurrentPropTimelineAny(
-                    _engine.PropGroup(TimelineSeekEngine.WeaponAt(character, w)));
-                if (prop != 0 && !TimelineState.Of(prop).TornDown)
-                    live.Add(prop);
-            }
-        return live;
+            foreach (nint character in _managed)
+                for (int w = 0; w < 4; w++)
+                {
+                    nint prop = TimelineSeekEngine.CurrentPropTimelineAny(
+                        _engine.PropGroup(TimelineSeekEngine.WeaponAt(character, w)));
+                    if (prop != 0 && _suppressedProps.Contains(prop) && !_nextSuppressed.Contains(prop)
+                        && !TimelineState.Of(prop).TornDown)
+                        _engine.SetPropTimelineWeight(prop, 1f);
+                }
+        (_suppressedProps, _nextSuppressed) = (_nextSuppressed, _suppressedProps);
     }
 
     // C094s whose DrawData prop-slot bit (bit 3: slot 2, the group-0 prop) Poser
@@ -165,12 +162,12 @@ public sealed unsafe partial class TimelineSeekService
     /// lose their slot-2 bit (clip+0xD3 bit 3) and the slot's alpha goes back to 1
     /// once (DrawData slot 2 +0x68, §7.8).
     /// </summary>
-    private void MaskLowerFades(nint character, List<(int Slot, nint Clip)> fades, int owner0, HashSet<nint> live)
+    private void MaskLowerFades(nint character, int owner0)
     {
         const byte PropSlotBit = 1 << 3;
-        foreach (var (slot, clip) in fades)
+        foreach (var (slot, clip) in _fades)
         {
-            live.Add(clip);
+            _liveFades.Add(clip);
             if (owner0 < 0 || slot >= owner0)
                 continue;
             _maskWanted.Add(clip);
@@ -197,26 +194,13 @@ public sealed unsafe partial class TimelineSeekService
     {
         try
         {
-            if (!_fadeThreadLogged)
-            {
-                _fadeThreadLogged = true;
-                _log.Information($"[TimelineSeek] C094 mask runs on the framework thread: {_framework.IsInFrameworkUpdateThread}");
-            }
             nint root = clip != 0 ? *(nint*)(clip + NativeFields.SchedulerClip_RootTimeline) : 0;
-            if (root != 0 && (*(byte*)(clip + NativeFields.C094_SlotMask) & (1 << 3)) != 0)
-                foreach (var (roots, owner0) in _fadeOwners.Values)
-                {
-                    int slot = Array.IndexOf(roots, root);
-                    if (slot < 0)
-                        continue;
-                    if (owner0 > slot)
-                    {
-                        *(byte*)(clip + NativeFields.C094_SlotMask) &= unchecked((byte)~(1 << 3));
-                        _maskedFades[clip] = 1 << 3;
-                        _maskWanted.Add(clip);
-                    }
-                    break;
-                }
+            if (_lowerRoots.Contains(root) && (*(byte*)(clip + NativeFields.C094_SlotMask) & (1 << 3)) != 0)
+            {
+                *(byte*)(clip + NativeFields.C094_SlotMask) &= unchecked((byte)~(1 << 3));
+                _maskedFades[clip] = 1 << 3;
+                _maskWanted.Add(clip);
+            }
         }
         catch
         {
@@ -233,14 +217,13 @@ public sealed unsafe partial class TimelineSeekService
     /// whose model a higher layer requested without animating it (Eat Apple's
     /// apple under Toast's tankard animation) is held at weight 0.
     /// </summary>
-    private void ArbitratePropAnimations(
-        nint character, List<(int Slot, nint Clip, int WeaponSlot)> summons, int owner0, int owner1, HashSet<nint> suppressed)
+    private void ArbitratePropAnimations(nint character, int owner0, int owner1)
     {
-        foreach (int weaponSlot in new[] { 2, 3 })
+        for (int weaponSlot = 2; weaponSlot <= 3; ++weaponSlot)
         {
             int modelOwner = weaponSlot == 2 ? owner0 : owner1;
             (int Slot, nint Clip, int WeaponSlot)? highest = null;
-            foreach (var summon in summons)
+            foreach (var summon in _summons)
                 if (summon.WeaponSlot == weaponSlot && (highest == null || summon.Slot > highest.Value.Slot))
                     highest = summon;
             if (highest is not { } top)
@@ -253,7 +236,7 @@ public sealed unsafe partial class TimelineSeekService
             // The model belongs to a higher layer that doesn't animate it.
             if (modelOwner > top.Slot)
             {
-                suppressed.Add(current);
+                _nextSuppressed.Add(current);
                 _engine.SetPropTimelineWeight(current, 0f);
                 continue;
             }
@@ -284,13 +267,8 @@ public sealed unsafe partial class TimelineSeekService
     {
         try
         {
-            if (!_applierThreadLogged)
-            {
-                _applierThreadLogged = true;
-                _log.Information($"[TimelineSeek] prop request applier runs on the framework thread: {_framework.IsInFrameworkUpdateThread}");
-            }
             var map = _layerProps;
-            if (control != 0 && map.TryGetValue(control, out var wanted))
+            if (control != 0 && map != null && map.TryGetValue(control, out var wanted))
             {
                 HoldProp(control, 0, wanted.Group0);
                 HoldProp(control, 1, wanted.Group1);

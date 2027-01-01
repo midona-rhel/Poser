@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.IO.Compression;
+using Poser.Documents.Scene;
+using System.Security.Cryptography;
+using System.Threading;
 using System.Text;
 using System.Text.Json;
 
@@ -100,7 +103,7 @@ public enum SceneEntryStatus
 /// <summary>What the library shows about one scene file. The file gets the
 /// same full check as a load, so the library never offers a scene that would
 /// fail to load.</summary>
-public sealed class SceneMetadataReadOutcome
+public sealed record SceneMetadataReadOutcome
 {
     public SceneEntryStatus Status { get; }
     public bool Succeeded => Status == SceneEntryStatus.Valid;
@@ -218,6 +221,7 @@ public sealed class SceneMetadataReadOutcome
 public sealed class SceneWriteOutcome
 {
     public bool Succeeded { get; }
+    public string? CleanupWarning { get; private init; }
     public SceneStoreFailure? Failure { get; }
 
     /// <summary>Temporary and backup files left behind when a save failed or
@@ -235,8 +239,11 @@ public sealed class SceneWriteOutcome
         RecoveryEvidencePaths = recoveryEvidencePaths;
     }
 
-    internal static SceneWriteOutcome Success() =>
-        new(true, null, Array.Empty<string>());
+    internal static SceneWriteOutcome FromWrite(AtomicWriteResult written) =>
+        written.Committed
+            ? new SceneWriteOutcome(true, null, written.RecoveryEvidencePaths) { CleanupWarning = written.Detail }
+            : Failed(SceneStoreFailure.Create(SceneFileStore.FailureKind(written.Phase!.Value),
+                written.Detail!, written.Path), written.RecoveryEvidencePaths);
 
     internal static SceneWriteOutcome Failed(
         SceneStoreFailure failure,
@@ -252,32 +259,13 @@ public sealed class SceneWriteOutcome
 }
 
 /// <summary>
-/// Reads and writes scene files. A scene file is a zip archive that holds
-/// the scene's JSON and any saved appearances. Every read checks the whole
-/// file.
-///
-/// A save writes a temporary file in the same folder, reads it back to check
-/// it, then swaps it into place. A file it replaces is kept as a backup until
-/// the new one is confirmed. If something goes wrong, the leftover temporary
-/// and backup files are reported. Do not change a scene while
-/// <see cref="Write"/> runs; when two saves write the same file, the last one
-/// to finish wins.
+/// Reads the scene document and checks embedded packages when they are extracted.
+/// Saves verify a temporary archive before replacing the destination. Create-only
+/// saves refuse a name that another writer has taken.
 /// </summary>
-public sealed class SceneFileStore
+public static class SceneFileStore
 {
-    public static SceneFileStore Default { get; } = new();
-
-    private readonly IAtomicFileSystem _fileSystem;
-
-    public SceneFileStore()
-        : this(new SystemAtomicFileSystem())
-    {
-    }
-
-    internal SceneFileStore(IAtomicFileSystem fileSystem)
-    {
-        _fileSystem = fileSystem;
-    }
+    private static readonly SystemAtomicFileSystem Files = new();
 
     /// <summary>The entry in the zip that holds the scene's JSON.
     /// </summary>
@@ -299,12 +287,12 @@ public sealed class SceneFileStore
     /// be opened, the reason says whether the entry is missing or the scene
     /// file could not be read.
     /// </summary>
-    public SceneAppearanceOpen OpenAppearance(string scenePath, string entryName)
+    public static SceneAppearanceOpen OpenAppearance(string scenePath, string entryName)
     {
         Stream? container = null;
         try
         {
-            container = _fileSystem.OpenRead(scenePath);
+            container = Files.OpenRead(scenePath);
             var archive = new ZipArchive(container, ZipArchiveMode.Read, leaveOpen: false);
             var entry = archive.GetEntry(entryName);
             if (entry is null)
@@ -363,11 +351,11 @@ public sealed class SceneFileStore
         }
     }
 
-    public SceneReadOutcome Read(string path)
+    public static SceneReadOutcome Read(string path)
     {
         try
         {
-            using var stream = _fileSystem.OpenRead(path);
+            using var stream = Files.OpenRead(path);
             if (stream.Length <= 0)
             {
                 return ValidationReadFailure(
@@ -435,7 +423,7 @@ public sealed class SceneFileStore
     /// <summary>Reads and fully checks the file, and returns only what the
     /// library shows about it, including whether it is valid, damaged, too
     /// new or too large.</summary>
-    public SceneMetadataReadOutcome ReadMetadata(string path)
+    public static SceneMetadataReadOutcome ReadMetadata(string path)
     {
         var read = Read(path);
         return read.Succeeded
@@ -443,7 +431,7 @@ public sealed class SceneFileStore
             : SceneMetadataReadOutcome.Failed(read.Failure!);
     }
 
-    public SceneWriteOutcome Write(SceneFile scene, string destination)
+    public static SceneWriteOutcome Write(SceneFile scene, string destination, bool createOnly = false)
     {
         // The file is written in this version's format, whatever version it
         // was read from, so it gets this version's number.
@@ -474,16 +462,7 @@ public sealed class SceneFileStore
                 destination);
         }
 
-        var encoded = Decode(bytes, destination);
-        if (!encoded.Succeeded)
-        {
-            return WriteFailure(
-                SceneStoreFailureKind.Serialization,
-                $"The serialized scene did not validate: {encoded.Failure!.Detail}",
-                destination);
-        }
-
-        var written = AtomicFile.Write(_fileSystem, destination, stream =>
+        var written = AtomicFile.Write(Files, destination, stream =>
         {
             using var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true);
             var document = archive.CreateEntry(DocumentEntry, CompressionLevel.Optimal);
@@ -495,16 +474,16 @@ public sealed class SceneFileStore
         }, new AtomicWriteOptions
         {
             Subject = "scene",
+            Overwrite = !createOnly,
             KeepTemporaryOnFailure = true,
-            VerifyTemporary = temporary => Read(temporary) is { Succeeded: false } reopened
-                ? $"Reopening the atomic scene temp failed: {reopened.Failure!.Detail}"
-                : null,
+            VerifyTemporary = temporary => Read(temporary) switch
+            {
+                { Failure: { } failure } => failure.Detail,
+                { Refusals.Count: > 0 } read => read.Refusals[0].Detail,
+                _ => null,
+            },
         });
-        if (written.Succeeded)
-            return SceneWriteOutcome.Success();
-        return SceneWriteOutcome.Failed(
-            SceneStoreFailure.Create(FailureKind(written.Phase!.Value), written.Detail!, written.Path),
-            written.RecoveryEvidencePaths);
+        return SceneWriteOutcome.FromWrite(written);
     }
 
     internal static SceneStoreFailureKind FailureKind(AtomicWritePhase phase) => phase switch
@@ -518,6 +497,30 @@ public sealed class SceneFileStore
         _ => SceneStoreFailureKind.Cleanup,
     };
 
+    /// <summary>Checks the bytes as they enter the archive or the temporary import file.</summary>
+    internal static void CopyAppearance(SceneActorMcdf saved, Stream source, Stream target,
+        CancellationToken cancellation = default)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[81920];
+        long remaining = saved.PackageBytes;
+        while (remaining > 0)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            int read = source.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
+            if (read == 0)
+                throw new EndOfStreamException("The appearance package is shorter than recorded.");
+            hash.AppendData(buffer, 0, read);
+            target.Write(buffer, 0, read);
+            remaining -= read;
+        }
+        if (source.ReadByte() != -1)
+            throw new InvalidDataException("The appearance package is longer than recorded.");
+        if (!string.Equals(Convert.ToHexString(hash.GetHashAndReset()), saved.ContentHash,
+                StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The appearance package does not match the recorded digest.");
+    }
+
     /// <summary>
     /// Copies every saved appearance into the zip, piece by piece, one entry
     /// per different MCDF: two actors with the same file share one entry.
@@ -526,7 +529,7 @@ public sealed class SceneFileStore
     /// compressed, so compressing it again takes minutes and saves nothing.
     /// Returns null on success, or what went wrong.</para>
     /// </summary>
-    private string? WriteAppearancePayloads(
+    private static string? WriteAppearancePayloads(
         SceneFile scene, ZipArchive archive)
     {
         var written = new HashSet<string>(StringComparer.Ordinal);
@@ -546,8 +549,8 @@ public sealed class SceneFileStore
                 var entry = archive.CreateEntry(
                     payload.PackageEntry!, CompressionLevel.NoCompression);
                 using var target = entry.Open();
-                using var reading = _fileSystem.OpenRead(source);
-                reading.CopyTo(target);
+                using var reading = Files.OpenRead(source);
+                CopyAppearance(payload, reading, target);
             }
             catch (Exception ex)
             {
@@ -659,7 +662,7 @@ public sealed class SceneFileStore
             path,
             validation));
 
-    private static SceneWriteOutcome ValidationWriteFailure(
+    internal static SceneWriteOutcome ValidationWriteFailure(
         SceneFileValidationFailure validation,
         string? path) =>
         SceneWriteOutcome.Failed(SceneStoreFailure.Create(

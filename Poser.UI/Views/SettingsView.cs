@@ -1,9 +1,9 @@
+using Poser.Application.Settings;
 using Poser.Domain.Scene;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using Poser.Application.Presentation;
-using System.Globalization;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
@@ -14,6 +14,7 @@ using Poser.Domain.Preferences;
 using Poser.Documents.Config;
 using Poser.Documents.Library;
 using Poser.Application.Library;
+using Poser.UI.Widgets;
 using static Poser.UI.Widgets.FilterPillWidgets;
 using static Poser.UI.Widgets.PageForm;
 using static Poser.UI.Widgets.ScrollRegionWidgets;
@@ -32,114 +33,13 @@ public sealed class SettingsViewModel
     /// <summary>The rail's search: while it holds text the body shows
     /// every matching row from every page.</summary>
     public string Search = "";
-    public float BoneDotRadius = 5f;
-    public float MapDotRadius = 6f;
-    public Vector4 OverlaySelected =
-        ActiveTheme.Palette.Primary;
-    public Vector4 OverlayHovered = Vector4.Lerp(
-        ActiveTheme.Palette.Primary, Vector4.One, 0.35f);
-    public Vector4 OverlayInactive =
-        new(148f / 255f, 163f / 255f, 184f / 255f, 1f);
-    public Vector4 OverlayIkChain =
-        new(217f / 255f, 165f / 255f, 68f / 255f, 1f);
-    public Vector4 OverlayMirrored =
-        new(194f / 255f, 123f / 255f, 160f / 255f, 1f);
-    public bool NsfwBones;
-    public bool AnonymousMode = true;
-    public UITheme Theme = UITheme.Dark;
-    public int AccentIndex;
-    // Drafted settings are previewed immediately and saved only on Save.
-    public float FillOpacity = 1f;
-    public bool BackdropBlur = true;
-
-    public bool OpenOnGPose = true;
-    public bool CloseWithGPose;
-    public bool RelativeSecondaryBones;
-    public bool LinkSiblingBones;
-    public bool FollowGameTarget = true;
-    public bool TargetFollowsSelection;
-    public bool BlockGPoseMouseTargeting = true;
-    public int UndoDepth = 500;
-
-    /// <summary>Whether the frame profiler records and shows its panel.
-    /// </summary>
-    public bool ShowFrameProfiler;
-
-    /// <summary>Whether the game function check window shows.</summary>
-    public bool ShowNativeCheck;
-
-    public bool AutoSaveEnabled = true;
-    public float AutoSaveIntervalSeconds = 180f;
-    public string AutoSaveMaxKept = "10";
-    public bool AutoSaveCleanOnExit;
-    public bool SceneSnapshotsEnabled = true;
-    public string SceneSnapshotsMaxKept = "5";
-    public string AutoSaveFolder = "";
-    public int SkeletonShape;
-
-    public bool SelectedBonesOnly;
-    public bool PerBoneSymmetry;
-    public bool AutoLinkPairedBones;
-    public int BonePickBehavior;
-
-    public bool ShowSkeletonLines = true;
-    public float BoneLineThickness = 1.0f;
-    public float BoneLineOpacity = 0.23f;
-    public float BoneLineOpacityWhileUsing = 0.15f;
-    public bool SkeletonLineToCircle;
-    public bool HideSkeletonWhileDragging;
-    public bool HideSkeletonOnActorSelection = true;
-    public bool OnlyActiveActorBones;
-    public Dictionary<string, bool> DefaultBonePresets = new(StringComparer.OrdinalIgnoreCase);
-    public List<BoneMapDefaultRule> BoneMapDefaults = new();
-    public List<BoneMapPreset> BoneMapPresets = new();
+    public PoserConfiguration Draft = new();
+    public ObjectPlacementMode InitialPlacement;
+    public float AutoSaveIntervalSeconds;
+    public float SceneSnapshotsMaxKept;
     public int BoneMapRace;
     public int BoneMapGender;
-
-    public bool DimInactiveActors;
-    public float InactiveActorOpacity = 0.5f;
-    public int ActiveActorSource;
-
-    public bool ShowFriendlyBoneNames = true;
-    public bool ShowAllVieraEars;
-    public bool DriversFollowPose = true;
-
-    public float GizmoScale = 1.0f;
-    public bool AllowHoldSnap;
-    public int GroupScale;
-    public float SnapRotationDegrees = 5.0f;
-    public float SnapLinearStep = 0.1f;
-    public bool AllowRaySnap;
-    public bool KeepGizmoWhenBonesHidden = true;
-    public bool UniversalCenterTranslates;
-    public bool HideGizmoWithoutArmature;
-    public float TransformEntitySpeed = 0.005f;
-    public float TransformBoneSpeed = 0.005f;
-    public float CameraDefaultSpeed = FreeCameraSpeed.Default;
-    public float CameraDefaultSensitivity = 0.1f;
-    public float CameraFastMultiplier = 3f;
-    public float CameraSlowMultiplier = 0.3f;
-    public bool CameraConsumeModifiers = true;
-    public bool KeepBoundKeysFromGame = true;
-    public bool CameraFlipPastNinety;
-    public bool CameraLookThroughSelected;
-    public bool CameraUpdateOrbitWithActorPosition = true;
-    public bool StartGPoseWithoutDepthOfField = true;
-    public int DefaultSpawnPlacement;
-
-    public bool DetachedShell;
-    public bool HideHandlesByDefault;
-    public bool TreeGuides = true;
-    public bool SwapRotationXY;
-    public bool ShowInGPose = true;
-    public bool ShowInCutscene = true;
-    public bool HideWhileManipulating;
-    public bool HideWhileMovingCamera;
-    public bool HideGizmoWhileManipulating;
-    public bool KeepIkGizmoVisibleWhileManipulating;
-    public bool ShowWhenGameUiHidden;
     public LibrarySettingsDraft Library = new(new LibraryConfiguration());
-    public LibraryConfiguration SavedLibrary = new();
     public PoseLibrarySnapshot? SourceSnapshot;
     public bool SourceScanBusy;
     public bool ShowSourceIssues;
@@ -149,11 +49,10 @@ public sealed class SettingsViewModel
     public Action? OnRetrySources;
     public Action<LibrarySourceIssue>? OnRepairSource;
 
-    public bool UseLibraryWhenImporting;
-    public bool LibraryShowExtensions;
     public string LibraryNewName = "";
     public Dictionary<string, KeybindSlots> Bindings =
         KeybindRegistry.Bindings(KeybindPreset.Poser);
+    public Poser.Application.Input.RadialMenu Wheel = new(new UIConfiguration());
     public string? RebindingAction;
     public int RebindingSlot;
 
@@ -216,43 +115,8 @@ public sealed class SettingsViewModel
     /// hands the chosen path to the second.</summary>
     public Action<string, Action<string>>? OnBrowseFolder;
 
-    /// <summary>A hash over every value the pages edit: the window
-    /// applies the view model whenever it changes.</summary>
-    public int Signature()
-    {
-        var hash = new HashCode();
-        foreach (var field in typeof(SettingsViewModel).GetFields())
-        {
-            if (field.FieldType.IsPrimitive || field.FieldType == typeof(string)
-                || field.FieldType == typeof(Vector4) || field.FieldType.IsEnum)
-                hash.Add(field.GetValue(this));
-        }
-        hash.Add(Library.Root);
-        foreach (var preset in DefaultBonePresets)
-        {
-            hash.Add(preset.Key, StringComparer.OrdinalIgnoreCase);
-            hash.Add(preset.Value);
-        }
-        foreach (var rule in BoneMapDefaults) hash.Add(rule);
-        foreach (var source in Library.Sources)
-        {
-            hash.Add(source.Name);
-            hash.Add(source.Path);
-            hash.Add(source.Enabled);
-        }
-        return hash.ToHashCode();
-    }
-    public Action<UITheme, int>? OnThemePreview;
-    public Action<float, bool>? OnSurfaceEffectsPreview;
     public Action<ConfigResetScope>? OnResetConfig;
     public Action? OnRefreshIntegrations;
-}
-public enum ConfigResetScope
-{
-    All,
-    Display,
-    Skeleton,
-    UI,
 }
 public static partial class SettingsView
 {
@@ -263,7 +127,6 @@ public static partial class SettingsView
 
     public static float DesignHeight =>
         ActiveTheme.Settings.Height;
-    private const float NavigationPillRadius = 5f;
 
     private static readonly (TablerIcon Icon, string Label)[] Nav =
     {
@@ -295,6 +158,7 @@ public static partial class SettingsView
 
     public static void Draw(SettingsViewModel vm, SearchSettle search, Vector2 origin)
     {
+        using var style = UseInspectorLayout();
         var theme = ActiveTheme;
         float scale = ImGuiHelpers.GlobalScale;
         var size = new Vector2(
@@ -316,11 +180,11 @@ public static partial class SettingsView
                     right.Button(
                         "Cancel",
                         () => vm.OnCancel?.Invoke(),
-                        style: ControlStyle.Comfortable);
+                        style: ControlStyle.Workspace);
                     right.Button(
                         "Save",
                         () => vm.OnSave?.Invoke(),
-                        style: ControlStyle.Comfortable,
+                        style: ControlStyle.Workspace,
                         variant: ButtonVariant.Primary);
                 },
             });
@@ -395,19 +259,9 @@ public static partial class SettingsView
             id, new Vector2(width, height), disabled: false);
         ImGui.PopStyleVar();
 
-        // Selected is the strong fill; a hover is a hint at half that,
-        // so the two never read as two selections.
-        var fill = selected
-            ? theme.Chrome.SidebarSelected
-            : hit.Hovered
-                ? theme.Chrome.SidebarHover with { W = theme.Chrome.SidebarHover.W * 0.5f }
-                : Vector4.Zero;
-        if (fill.W > 0f)
-            ImGui.GetWindowDrawList().AddRectFilled(
-                hit.ScreenMin,
-                hit.ScreenMax,
-                ImGui.ColorConvertFloat4ToU32(fill),
-                NavigationPillRadius * scale);
+        if (selected || hit.Hovered)
+            TreeRowWidgets.DrawNavigationHighlight(hit.ScreenMin, hit.ScreenMax,
+                selected ? theme.Chrome.SegmentSelected : theme.Chrome.SidebarHover, selected);
 
         float glyph = theme.Controls.SmallIconSize * scale;
         var slotMin = new Vector2(hit.ScreenMin.X + inset, hit.ScreenMin.Y);
@@ -444,13 +298,15 @@ public static partial class SettingsView
                     ImGui.SetScrollY(0f);
                     vm.ResetPageScroll = false;
                 }
+                float inset = ActiveTheme.Page.Inset;
+                float width = region.ContentWidth - inset - ActiveTheme.Spacing.Three;
                 vm.LibraryContentWidth = MathF.Min(
-                    region.ContentWidth - ActiveTheme.Page.Inset,
+                    width,
                     ActiveTheme.Page.MaximumContentWidth);
                 Page(
                     "settings-page",
-                    ImGui.GetCursorScreenPos(),
-                    new Vector2(region.ContentWidth * scale, height),
+                    ImGui.GetCursorScreenPos() + new Vector2(inset * scale, 0f),
+                    new Vector2(width * scale, height),
                     page =>
                     {
                         if (vm.Search.Trim().Length == 0)
@@ -460,7 +316,7 @@ public static partial class SettingsView
                     },
                     labelColumnWidth:
                         ActiveTheme.Settings.LabelColumnWidth);
-            });
+            }, edgePadding: ActiveTheme.Spacing.Two);
     }
 
     /// <summary>Every page is probed for what it would draw; a section
@@ -576,40 +432,40 @@ public static partial class SettingsView
         {
             form.Switch(
                 "Open with GPose",
-                vm.OpenOnGPose,
-                next => vm.OpenOnGPose = next,
+                vm.Draft.OpenOnGPoseEnter,
+                next => vm.Draft.OpenOnGPoseEnter = next,
                 "Poser's windows open by themselves when you enter GPose");
             form.Switch(
                 "Close with GPose",
-                vm.CloseWithGPose,
-                next => vm.CloseWithGPose = next,
+                vm.Draft.CloseWithGPose,
+                next => vm.Draft.CloseWithGPose = next,
                 "Poser's windows close by themselves when you leave GPose");
             form.Switch(
                 "Start GPose without depth of field",
-                vm.StartGPoseWithoutDepthOfField,
-                next => vm.StartGPoseWithoutDepthOfField = next,
+                vm.Draft.StartGPoseWithoutDepthOfField,
+                next => vm.Draft.StartGPoseWithoutDepthOfField = next,
                 "Entering GPose no longer switches depth of field on; GPose's own toggle still works");
             form.Switch(
                 "Block game mouse targeting",
-                vm.BlockGPoseMouseTargeting,
-                next => vm.BlockGPoseMouseTargeting = next,
+                vm.Draft.BlockGPoseMouseTargeting,
+                next => vm.Draft.BlockGPoseMouseTargeting = next,
                 "Prevent mouse clicks from changing the game's target in GPose; Poser selection is unaffected");
             form.Switch(
                 "Selection follows the game target",
-                vm.FollowGameTarget,
-                next => vm.FollowGameTarget = next,
+                vm.Draft.GPoseTargetChangesSelection,
+                next => vm.Draft.GPoseTargetChangesSelection = next,
                 "Targeting a character in GPose selects it in Poser's sidebar");
             form.Switch(
                 "Game target follows selection",
-                vm.TargetFollowsSelection,
-                next => vm.TargetFollowsSelection = next,
+                vm.Draft.SelectionChangesGPoseTarget,
+                next => vm.Draft.SelectionChangesGPoseTarget = next,
                 "Selecting an actor in the sidebar makes it GPose's target");
             form.Slider(
                 "Undo steps",
-                vm.UndoDepth,
+                vm.Draft.UndoDepth,
                 0f,
                 500f,
-                next => vm.UndoDepth = (int)MathF.Round(next),
+                next => vm.Draft.UndoDepth = (int)MathF.Round(next),
                 format: "0",
                 marks: UndoDepthMarks,
                 help: "How many edits you can undo; 0 turns undo off");
@@ -618,16 +474,16 @@ public static partial class SettingsView
             form.Dropdown(
                 "Placement",
                 PlacementLabels.All,
-                vm.DefaultSpawnPlacement,
-                next => vm.DefaultSpawnPlacement = next,
-                help: "Where new entities, duplicates and loaded files appear. Scenes saved on this map default to As saved."));
+                (int)vm.Draft.DefaultSpawnPlacement,
+                next => vm.Draft.DefaultSpawnPlacement = (ObjectPlacementMode)next,
+                help: "Where new entities and loaded files appear. New cameras start at your view. Scenes saved on this map default to As saved."));
         page.Section("Auto-save", form =>
         {
-            bool saving = vm.AutoSaveEnabled;
+            bool saving = vm.Draft.AutoSave.Enabled;
             form.Switch(
                 "Auto-save scenes",
-                vm.AutoSaveEnabled,
-                next => vm.AutoSaveEnabled = next,
+                vm.Draft.AutoSave.Enabled,
+                next => vm.Draft.AutoSave.Enabled = next,
                 "While you are in GPose, saves actors, lights, cameras and the rest of the scene together");
             form.Slider(
                 "Every",
@@ -638,18 +494,19 @@ public static partial class SettingsView
                 format: "0 s",
                 help: "Seconds between backups",
                 disabled: !saving);
-            form.Number(
+            form.Slider(
                 "Backups kept",
-                ParseCount(vm.SceneSnapshotsMaxKept, 5),
-                next => vm.SceneSnapshotsMaxKept = CountText(next),
-                perPixel: 0.1f,
+                vm.SceneSnapshotsMaxKept,
+                1f,
+                80f,
+                next => vm.SceneSnapshotsMaxKept = next,
                 format: "0",
                 help: "Older backups are deleted once there are more than this",
                 disabled: !saving);
             form.Switch(
                 "Delete backups on exit",
-                vm.AutoSaveCleanOnExit,
-                next => vm.AutoSaveCleanOnExit = next,
+                vm.Draft.AutoSave.CleanOnExit,
+                next => vm.Draft.AutoSave.CleanOnExit = next,
                 "Leaving GPose normally clears scene backups; after a crash they stay so you can recover",
                 disabled: !saving);
         });
@@ -659,13 +516,13 @@ public static partial class SettingsView
         {
             form.Switch(
                 "Show frame profiler",
-                vm.ShowFrameProfiler,
-                next => vm.ShowFrameProfiler = next,
+                vm.Draft.UI.ShowFrameProfiler,
+                next => vm.Draft.UI.ShowFrameProfiler = next,
                 "A window listing what each part of Poser costs per frame, slowest first");
             form.Switch(
                 "Show game function check",
-                vm.ShowNativeCheck,
-                next => vm.ShowNativeCheck = next,
+                vm.Draft.UI.ShowNativeCheck,
+                next => vm.Draft.UI.ShowNativeCheck = next,
                 "A window listing every game function, hook and memory offset Poser relies on, and whether this game version still has each one");
         });
         page.Section("Reset", form =>
@@ -680,15 +537,6 @@ public static partial class SettingsView
                 "Put every Poser setting back to its shipped default");
         });
     }
-
-    private static float ParseCount(string text, int fallback) =>
-        int.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int value)
-        && value >= 1
-            ? value
-            : fallback;
-
-    private static string CountText(float value) =>
-        Math.Max(1, (int)MathF.Round(value)).ToString(CultureInfo.InvariantCulture);
 
     private static void ResetRow(
         SettingsViewModel vm,
@@ -705,9 +553,11 @@ public static partial class SettingsView
                 if (!armed)
                 {
                     vm.ResetArmed = scope;
-                    vm.ResetStatus =
-                        $"{label} goes back to defaults, discarding anything "
-                        + "unsaved on this page. Press Confirm reset to apply.";
+                    vm.ResetStatus = scope == ConfigResetScope.All
+                        ? "Every setting goes back to its default, discarding every "
+                            + "unsaved change. Press Confirm reset to apply."
+                        : $"{label} go back to defaults, discarding unsaved changes "
+                            + "to them; other unsaved changes stay. Press Confirm reset to apply.";
                     return;
                 }
                 vm.ResetArmed = null;
@@ -728,57 +578,39 @@ public static partial class SettingsView
             form.ThemeSwatches(
                 "Theme",
                 ThemeSelection.VisibleChoices,
-                ThemeSelection.VisibleIndex(vm.Theme),
-                next =>
-                {
-                    vm.Theme = next;
-                    vm.OnThemePreview?.Invoke(vm.Theme, vm.AccentIndex);
-                });
+                ThemeSelection.VisibleIndex(vm.Draft.UI.Theme),
+                next => vm.Draft.UI.Theme = next);
             form.Swatches(
                 "Accent",
                 Theme.AccentOptions,
-                vm.AccentIndex,
-                next =>
-                {
-                    vm.AccentIndex = next;
-                    vm.OnThemePreview?.Invoke(vm.Theme, vm.AccentIndex);
-                });
+                vm.Draft.UI.AccentIndex,
+                next => vm.Draft.UI.AccentIndex = next);
             form.Slider(
                 "Window opacity",
-                vm.FillOpacity,
+                vm.Draft.UI.FillOpacity,
                 UIConfiguration.MinimumFillOpacity,
                 1f,
-                next =>
-                {
-                    vm.FillOpacity = UIConfiguration.ClampFillOpacity(next);
-                    vm.OnSurfaceEffectsPreview?.Invoke(
-                        vm.FillOpacity, vm.BackdropBlur);
-                },
+                next => vm.Draft.UI.FillOpacity = next,
                 format: "0 %",
                 help: "How see-through Poser's windows are");
             form.Switch(
                 "Blur behind windows",
-                vm.BackdropBlur,
-                next =>
-                {
-                    vm.BackdropBlur = next;
-                    vm.OnSurfaceEffectsPreview?.Invoke(
-                        vm.FillOpacity, vm.BackdropBlur);
-                },
+                vm.Draft.UI.BackdropBlur,
+                next => vm.Draft.UI.BackdropBlur = next,
                 "The game behind a window is blurred instead of showing through sharp");
         }, divider: false);
         page.Section("Privacy", form =>
             form.Switch(
                 "Anonymous mode",
-                vm.AnonymousMode,
-                next => vm.AnonymousMode = next,
+                vm.Draft.Display.AnonymousMode,
+                next => vm.Draft.Display.AnonymousMode = next,
                 "Character names are replaced everywhere in Poser, for streaming and screenshots"));
         page.Section("Reset", form => ResetRow(
             vm,
             form,
             ConfigResetScope.Display,
             "Display settings",
-            "Put the theme, opacity and privacy settings back to their defaults"));
+            "Turns Anonymous mode off and NSFW bones (Skeleton page) on. The theme and window settings are reset on the UI page"));
     }
 
     private static void DrawSkeleton(
@@ -790,58 +622,58 @@ public static partial class SettingsView
             form.Dropdown(
                 "Draw bones as",
                 SkeletonShapeLabels,
-                vm.SkeletonShape,
-                next => vm.SkeletonShape = next,
+                (int)vm.Draft.Skeleton.SkeletonViewMode,
+                next => vm.Draft.Skeleton.SkeletonViewMode = (SkeletonViewMode)next,
                 "Dots, solids that point at the child bone, or joints");
             form.PairRows();
             form.Slider(
                 "Dot size",
-                vm.BoneDotRadius,
+                vm.Draft.Skeleton.BoneDotRadius,
                 2f,
                 12f,
-                next => vm.BoneDotRadius = next,
+                next => vm.Draft.Skeleton.BoneDotRadius = next,
                 format: "0 px",
                 help: "The size of a bone dot on screen");
             form.Slider(
                 "Map dot size",
-                vm.MapDotRadius,
+                vm.Draft.Skeleton.MapDotRadius,
                 3f,
                 12f,
-                next => vm.MapDotRadius = next,
+                next => vm.Draft.Skeleton.MapDotRadius = next,
                 format: "0 px",
                 help: "The size of a dot on the body and face maps");
             form.EndPair();
             form.Switch(
                 "Only selected bones",
-                vm.SelectedBonesOnly,
-                next => vm.SelectedBonesOnly = next,
+                vm.Draft.Skeleton.ShowSelectedBonesOnly,
+                next => vm.Draft.Skeleton.ShowSelectedBonesOnly = next,
                 "Only the bones you have selected are drawn; everything else waits for a hover");
             form.Switch(
                 "Only the active actor's bones",
-                vm.OnlyActiveActorBones,
-                next => vm.OnlyActiveActorBones = next,
+                vm.Draft.Skeleton.OnlyActiveActorBones,
+                next => vm.Draft.Skeleton.OnlyActiveActorBones = next,
                 "Bones draw for the actor you are working on and no other; with several actors selected none draw");
             form.Switch(
                 "NSFW bones",
-                vm.NsfwBones,
-                next => vm.NsfwBones = next,
+                vm.Draft.Display.ShowNsfwBones,
+                next => vm.Draft.Display.ShowNsfwBones = next,
                 "IVCS and other adult bone sets appear in the tree and the overlay");
             form.Switch(
                 "All Viera ear sets",
-                vm.ShowAllVieraEars,
-                next => vm.ShowAllVieraEars = next,
+                vm.Draft.Skeleton.ShowAllVieraEars,
+                next => vm.Draft.Skeleton.ShowAllVieraEars = next,
                 "Every Viera ear set is listed, not only the one the character wears");
             form.Switch(
                 "Driven bones follow the pose",
-                vm.DriversFollowPose,
-                next => vm.DriversFollowPose = next,
+                vm.Draft.Skeleton.DriversFollowPose,
+                next => vm.Draft.Skeleton.DriversFollowPose = next,
                 "Bones a mod or the game drives from other bones (hip and gear helpers) follow your pose instead of the animation");
         }, divider: false);
         page.Section("Default bone presets", form =>
         {
-            foreach (var name in new List<string>(vm.DefaultBonePresets.Keys))
-                form.Checkboxes(name,
-                    new CheckItem("Default", vm.DefaultBonePresets[name], next => vm.DefaultBonePresets[name] = next));
+            foreach (var preset in vm.Draft.Skeleton.BoneVisibilityPresets)
+                form.Checkboxes(preset.Name,
+                    new CheckItem("Default", preset.ShowByDefault, next => preset.ShowByDefault = next));
         });
         page.Section("Bone map defaults", form =>
         {
@@ -856,8 +688,8 @@ public static partial class SettingsView
                 byte race = (byte)(vm.BoneMapRace + 1), gender = (byte)vm.BoneMapGender;
                 var choices = BoneMapTemplates.All.Where(item => item.Kind == kind)
                     .Select(item => (item.Id, item.Name))
-                    .Concat(vm.BoneMapPresets.Where(item => item.Kind == kind).Select(item => (item.Id, item.Name))).ToArray();
-                var rule = vm.BoneMapDefaults.LastOrDefault(item => item.Race == race && item.Gender == gender && item.Kind == kind);
+                    .Concat(vm.Draft.Skeleton.BoneMapPresets.Where(item => item.Kind == kind).Select(item => (item.Id, item.Name))).ToArray();
+                var rule = vm.Draft.Skeleton.BoneMapDefaults.LastOrDefault(item => item.Race == race && item.Gender == gender && item.Kind == kind);
                 int selected = Array.FindIndex(choices, item => item.Id == rule?.PresetId);
                 if (selected < 0)
                 {
@@ -867,8 +699,8 @@ public static partial class SettingsView
                 form.Dropdown(kind + " preset", choices.Select(item => item.Name).ToArray(),
                     selected, value =>
                     {
-                        vm.BoneMapDefaults.RemoveAll(item => item.Race == race && item.Gender == gender && item.Kind == kind);
-                        vm.BoneMapDefaults.Add(new(race, gender, kind, choices[value].Id));
+                        vm.Draft.Skeleton.BoneMapDefaults.RemoveAll(item => item.Race == race && item.Gender == gender && item.Kind == kind);
+                        vm.Draft.Skeleton.BoneMapDefaults.Add(new(race, gender, kind, choices[value].Id));
                     }, "Default for this race and gender. Manual map selections remain local to their Properties window.");
             }
         });
@@ -877,55 +709,55 @@ public static partial class SettingsView
             {
                 wells.Well(
                     "Selected",
-                    vm.OverlaySelected,
-                    next => vm.OverlaySelected = next);
+                    ImGui.ColorConvertU32ToFloat4(vm.Draft.Skeleton.SelectedBoneColor),
+                    next => vm.Draft.Skeleton.SelectedBoneColor = ImGui.ColorConvertFloat4ToU32(next));
                 wells.Well(
                     "Hovered",
-                    vm.OverlayHovered,
-                    next => vm.OverlayHovered = next);
+                    ImGui.ColorConvertU32ToFloat4(vm.Draft.Skeleton.HoveredBoneColor),
+                    next => vm.Draft.Skeleton.HoveredBoneColor = ImGui.ColorConvertFloat4ToU32(next));
                 wells.Well(
                     "Inactive",
-                    vm.OverlayInactive,
-                    next => vm.OverlayInactive = next);
+                    ImGui.ColorConvertU32ToFloat4(vm.Draft.Skeleton.BoneColor),
+                    next => vm.Draft.Skeleton.BoneColor = ImGui.ColorConvertFloat4ToU32(next));
                 wells.Well(
                     "IK chain",
-                    vm.OverlayIkChain,
-                    next => vm.OverlayIkChain = next);
+                    ImGui.ColorConvertU32ToFloat4(vm.Draft.Skeleton.IkChainColor),
+                    next => vm.Draft.Skeleton.IkChainColor = ImGui.ColorConvertFloat4ToU32(next));
                 wells.Well(
                     "Mirrored",
-                    vm.OverlayMirrored,
-                    next => vm.OverlayMirrored = next);
+                    ImGui.ColorConvertU32ToFloat4(vm.Draft.Skeleton.MirroredBoneColor),
+                    next => vm.Draft.Skeleton.MirroredBoneColor = ImGui.ColorConvertFloat4ToU32(next));
             }));
         page.Section("Lines", form =>
         {
-            bool lines = vm.ShowSkeletonLines;
+            bool lines = vm.Draft.Skeleton.ShowSkeletonLines;
             form.Switch(
                 "Show lines",
-                vm.ShowSkeletonLines,
-                next => vm.ShowSkeletonLines = next,
+                vm.Draft.Skeleton.ShowSkeletonLines,
+                next => vm.Draft.Skeleton.ShowSkeletonLines = next,
                 "A line joins each bone to its parent");
             form.PairRows();
             form.Slider(
                 "Thickness",
-                vm.BoneLineThickness,
+                vm.Draft.Skeleton.BoneLineThickness,
                 0.5f,
                 4f,
-                next => vm.BoneLineThickness = next,
+                next => vm.Draft.Skeleton.BoneLineThickness = next,
                 format: "0.0 px",
                 disabled: !lines);
             form.Slider(
                 "Opacity",
-                vm.BoneLineOpacity,
+                vm.Draft.Skeleton.BoneLineOpacity,
                 0f,
                 1f,
-                next => vm.BoneLineOpacity = next,
+                next => vm.Draft.Skeleton.BoneLineOpacity = next,
                 format: "0%",
                 disabled: !lines);
             form.EndPair();
             form.Switch(
                 "Stop at the dot",
-                vm.SkeletonLineToCircle,
-                next => vm.SkeletonLineToCircle = next,
+                vm.Draft.Skeleton.SkeletonLineToCircle,
+                next => vm.Draft.Skeleton.SkeletonLineToCircle = next,
                 "Lines end at the edge of a dot instead of running through it",
                 disabled: !lines);
         });
@@ -933,72 +765,72 @@ public static partial class SettingsView
         {
             form.Switch(
                 "Selecting an actor keeps bones hidden",
-                vm.HideSkeletonOnActorSelection,
-                next => vm.HideSkeletonOnActorSelection = next,
+                vm.Draft.Skeleton.HideSkeletonOnActorSelection,
+                next => vm.Draft.Skeleton.HideSkeletonOnActorSelection = next,
                 "Clicking an actor does not draw its whole skeleton; bones appear once you select one");
             form.Dropdown(
                 "Wheel over stacked bones",
                 BonePickBehaviorLabels,
-                vm.BonePickBehavior,
-                next => vm.BonePickBehavior = next,
+                (int)vm.Draft.Skeleton.BonePickBehavior,
+                next => vm.Draft.Skeleton.BonePickBehavior = (BonePickBehavior)next,
                 "Ktisis: the wheel moves the highlight and a click picks it. Brio: the wheel selects each bone as it reaches it");
             form.Switch(
                 "Remember Link and Mirror per bone",
-                vm.PerBoneSymmetry,
-                next => vm.PerBoneSymmetry = next,
+                vm.Draft.PerBoneSymmetry,
+                next => vm.Draft.PerBoneSymmetry = next,
                 "The toolbar's Link and Mirror modes are kept for each bone separately");
             form.Switch(
                 "Eyes and ears move together",
-                vm.AutoLinkPairedBones,
-                next => vm.AutoLinkPairedBones = next,
+                vm.Draft.AutoLinkPairedBones,
+                next => vm.Draft.AutoLinkPairedBones = next,
                 "Moving one eye or ear bone moves its pair");
             form.Switch(
                 "Select left and right together",
-                vm.LinkSiblingBones,
-                next => vm.LinkSiblingBones = next,
+                vm.Draft.LinkSiblingBones,
+                next => vm.Draft.LinkSiblingBones = next,
                 "Selecting a bone also selects its opposite side");
             form.Switch(
                 "Keep relative angles",
-                vm.RelativeSecondaryBones,
-                next => vm.RelativeSecondaryBones = next,
+                vm.Draft.RelativeSecondaryBones,
+                next => vm.Draft.RelativeSecondaryBones = next,
                 "With several bones selected, the others turn around the first one instead of each around itself");
         });
         page.Section("Inactive actors", form =>
         {
-            bool dim = vm.DimInactiveActors;
+            bool dim = vm.Draft.Skeleton.DimInactiveActors;
             form.Switch(
                 "Fade inactive actors",
-                vm.DimInactiveActors,
-                next => vm.DimInactiveActors = next,
+                vm.Draft.Skeleton.DimInactiveActors,
+                next => vm.Draft.Skeleton.DimInactiveActors = next,
                 "Bones of every actor but the active one are drawn faded");
             form.Slider(
                 "Faded opacity",
-                vm.InactiveActorOpacity,
+                vm.Draft.Skeleton.InactiveActorOpacity,
                 0f,
                 1f,
-                next => vm.InactiveActorOpacity = next,
+                next => vm.Draft.Skeleton.InactiveActorOpacity = next,
                 format: "0%",
                 disabled: !dim);
             form.Dropdown(
                 "The active actor is",
                 ActiveActorLabels,
-                vm.ActiveActorSource,
-                next => vm.ActiveActorSource = next,
+                (int)vm.Draft.Skeleton.ActiveActorSource,
+                next => vm.Draft.Skeleton.ActiveActorSource = (ActiveActorSource)next,
                 "The one GPose targets, the one selected in Poser, or either",
                 disabled: !dim);
         });
         page.Section("Names", form =>
             form.Switch(
                 "Friendly bone names",
-                vm.ShowFriendlyBoneNames,
-                next => vm.ShowFriendlyBoneNames = next,
+                vm.Draft.Skeleton.ShowFriendlyBoneNames,
+                next => vm.Draft.Skeleton.ShowFriendlyBoneNames = next,
                 "\"Jaw\" instead of the game's \"j_f_ago\""));
         page.Section("Reset", form => ResetRow(
             vm,
             form,
             ConfigResetScope.Skeleton,
             "Skeleton settings",
-            "Put the bone, line and color settings back to their defaults"));
+            "Puts the bone, line and colour settings back, and deletes your bone visibility and bone map presets"));
     }
 
     private static readonly string[] GroupScaleLabels =
@@ -1017,10 +849,10 @@ public static partial class SettingsView
         page.Section("Size", form =>
             form.Slider(
                 "Gizmo size",
-                vm.GizmoScale,
-                0.5f,
-                2f,
-                next => vm.GizmoScale = next,
+                vm.Draft.Gizmo.GizmoScale,
+                GizmoConfiguration.MinimumScale,
+                GizmoConfiguration.MaximumScale,
+                next => vm.Draft.Gizmo.GizmoScale = next,
                 format: "0.00×",
                 help: "How large the handles are on screen; they stay this size at any distance"),
             divider: false);
@@ -1029,119 +861,119 @@ public static partial class SettingsView
             form.PairRows();
             form.Slider(
                 "Actors and objects",
-                vm.TransformEntitySpeed,
+                vm.Draft.Transform.EntitySpeed,
                 0.0005f,
                 0.05f,
-                next => vm.TransformEntitySpeed = next,
+                next => vm.Draft.Transform.EntitySpeed = next,
                 format: "0.0000",
                 help: "How far one pixel of drag moves an actor, object, light or camera");
             form.Slider(
                 "Bones",
-                vm.TransformBoneSpeed,
+                vm.Draft.Transform.BoneSpeed,
                 0.0005f,
                 0.05f,
-                next => vm.TransformBoneSpeed = next,
+                next => vm.Draft.Transform.BoneSpeed = next,
                 format: "0.0000",
                 help: "How far one pixel of drag moves a bone");
             form.EndPair();
         });
         page.Section("Snapping", form =>
         {
-            bool snap = vm.AllowHoldSnap;
+            bool snap = vm.Draft.Gizmo.AllowHoldSnap;
             form.Switch(
                 "Hold Z to snap",
-                vm.AllowHoldSnap,
-                next => vm.AllowHoldSnap = next,
+                vm.Draft.Gizmo.AllowHoldSnap,
+                next => vm.Draft.Gizmo.AllowHoldSnap = next,
                 "While Z is held a drag moves in steps; add Shift for a tenth of the step");
             form.PairRows();
             form.Slider(
                 "Rotation step",
-                vm.SnapRotationDegrees,
+                vm.Draft.Gizmo.SnapRotationDegrees,
                 0.5f,
                 45f,
-                next => vm.SnapRotationDegrees = next,
+                next => vm.Draft.Gizmo.SnapRotationDegrees = next,
                 format: "0.0°",
                 disabled: !snap);
             form.Slider(
                 "Move and scale step",
-                vm.SnapLinearStep,
+                vm.Draft.Gizmo.SnapLinearStep,
                 0.01f,
                 1f,
-                next => vm.SnapLinearStep = next,
+                next => vm.Draft.Gizmo.SnapLinearStep = next,
                 format: "0.00",
                 disabled: !snap);
             form.EndPair();
             form.Switch(
                 "Hold X to snap to surfaces",
-                vm.AllowRaySnap,
-                next => vm.AllowRaySnap = next,
+                vm.Draft.Gizmo.AllowRaySnap,
+                next => vm.Draft.Gizmo.AllowRaySnap = next,
                 "While X is held, what you move lands wherever the pointer touches the scene");
         });
         page.Section("Groups", form =>
             form.Dropdown(
                 "Scaling a group",
                 GroupScaleLabels,
-                vm.GroupScale,
-                next => vm.GroupScale = next,
+                (int)vm.Draft.Gizmo.GroupScale,
+                next => vm.Draft.Gizmo.GroupScale = (global::Poser.Domain.Transforms.GroupScaleMode)next,
                 help: "Grow the members and the space between them, or only the space between them"));
         // Everything that happens for the length of a drag, world gizmo or
         // inspector ball alike, lives here and nowhere else.
         page.Section("While dragging", form =>
         {
-            bool hideWindows = vm.HideWhileManipulating;
+            bool hideWindows = vm.Draft.UI.HideWhileManipulating;
             form.Switch(
                 "Hide the windows",
-                vm.HideWhileManipulating,
-                next => vm.HideWhileManipulating = next,
+                vm.Draft.UI.HideWhileManipulating,
+                next => vm.Draft.UI.HideWhileManipulating = next,
                 "Every Poser window fades out while you drag a handle, so you see the pose");
             form.Switch(
                 "Hide while the camera moves",
-                vm.HideWhileMovingCamera,
-                next => vm.HideWhileMovingCamera = next,
+                vm.Draft.UI.HideWhileMovingCamera,
+                next => vm.Draft.UI.HideWhileMovingCamera = next,
                 "The windows fade out while you fly or drag the camera");
             form.Switch(
                 "Hide the gizmo too",
-                vm.HideGizmoWhileManipulating,
-                next => vm.HideGizmoWhileManipulating = next,
+                vm.Draft.UI.HideGizmoWhileManipulating,
+                next => vm.Draft.UI.HideGizmoWhileManipulating = next,
                 "The gizmo fades with the windows; the drag and its readout stay",
                 disabled: !hideWindows);
             form.Switch(
                 "Keep IK gizmo visible",
-                vm.KeepIkGizmoVisibleWhileManipulating,
-                next => vm.KeepIkGizmoVisibleWhileManipulating = next,
+                vm.Draft.UI.KeepIkGizmoVisibleWhileManipulating,
+                next => vm.Draft.UI.KeepIkGizmoVisibleWhileManipulating = next,
                 "Keep the gizmo visible while modifying a bone with IK enabled");
             form.Switch(
                 "Hide the bones",
-                vm.HideSkeletonWhileDragging,
-                next => vm.HideSkeletonWhileDragging = next,
+                vm.Draft.Skeleton.HideSkeletonWhileDragging,
+                next => vm.Draft.Skeleton.HideSkeletonWhileDragging = next,
                 "Dots and lines disappear while you drag");
             form.Switch(
                 "Universal centre moves",
-                vm.UniversalCenterTranslates,
-                next => vm.UniversalCenterTranslates = next,
+                vm.Draft.Gizmo.UniversalCenterTranslates,
+                next => vm.Draft.Gizmo.UniversalCenterTranslates = next,
                 "The centre handle moves; off, it scales");
             form.Slider(
                 "Line opacity",
-                vm.BoneLineOpacityWhileUsing,
+                vm.Draft.Skeleton.BoneLineOpacityWhileUsing,
                 0f,
                 1f,
-                next => vm.BoneLineOpacityWhileUsing = next,
+                next => vm.Draft.Skeleton.BoneLineOpacityWhileUsing = next,
                 format: "0%",
                 help: "How visible the bone lines stay while you drag, when they are not hidden",
-                disabled: !vm.ShowSkeletonLines || vm.HideSkeletonWhileDragging);
+                disabled: !vm.Draft.Skeleton.ShowSkeletonLines || vm.Draft.Skeleton.HideSkeletonWhileDragging);
         });
         page.Section("Visibility", form =>
         {
-            bool keep = vm.KeepGizmoWhenBonesHidden;
+            bool keep = vm.Draft.Gizmo.KeepGizmoWhenBonesHidden;
             form.Switch(
                 "Keep the gizmo without bones",
-                vm.KeepGizmoWhenBonesHidden,
-                next => vm.KeepGizmoWhenBonesHidden = next,
+                vm.Draft.Gizmo.KeepGizmoWhenBonesHidden,
+                next => vm.Draft.Gizmo.KeepGizmoWhenBonesHidden = next,
                 "A selected bone keeps its gizmo even when its bones are hidden from the overlay");
             form.Switch(
                 "Hide the gizmo with the skeleton",
-                vm.HideGizmoWithoutArmature,
-                next => vm.HideGizmoWithoutArmature = next,
+                vm.Draft.Gizmo.HideGizmoWithoutArmature,
+                next => vm.Draft.Gizmo.HideGizmoWithoutArmature = next,
                 "Turning the bone overlay off takes the gizmo with it",
                 disabled: keep);
         });
@@ -1156,18 +988,18 @@ public static partial class SettingsView
             form.PairRows();
             form.Slider(
                 "Fly speed",
-                vm.CameraDefaultSpeed,
+                vm.Draft.Camera.DefaultMovementSpeed,
                 FreeCameraSpeed.Minimum,
                 FreeCameraSpeed.Maximum,
-                next => vm.CameraDefaultSpeed = next,
+                next => vm.Draft.Camera.DefaultMovementSpeed = next,
                 format: "0.000",
                 help: "The speed a new free camera flies at");
             form.Slider(
                 "Mouse sensitivity",
-                vm.CameraDefaultSensitivity,
-                0.001f,
-                0.2f,
-                next => vm.CameraDefaultSensitivity = next,
+                vm.Draft.Camera.DefaultMouseSensitivity,
+                FreeCameraSensitivity.Minimum,
+                FreeCameraSensitivity.Maximum,
+                next => vm.Draft.Camera.DefaultMouseSensitivity = next,
                 format: "0.000",
                 help: "How far a right-drag turns a new free camera");
             form.EndPair();
@@ -1176,13 +1008,13 @@ public static partial class SettingsView
         {
             form.Switch(
                 "Look through a selected camera",
-                vm.CameraLookThroughSelected,
-                next => vm.CameraLookThroughSelected = next,
+                vm.Draft.Camera.LookThroughSelectedCamera,
+                next => vm.Draft.Camera.LookThroughSelectedCamera = next,
                 "Selecting a camera in the sidebar switches the view to it");
             form.Switch(
                 "Update camera orbit with actor position",
-                vm.CameraUpdateOrbitWithActorPosition,
-                next => vm.CameraUpdateOrbitWithActorPosition = next,
+                vm.Draft.Camera.UpdateOrbitWithActorPosition,
+                next => vm.Draft.Camera.UpdateOrbitWithActorPosition = next,
                 "The native GPose pivot follows a moved actor after release; locked cameras are unchanged");
         });
         page.Section("Speed keys", form =>
@@ -1190,18 +1022,18 @@ public static partial class SettingsView
             form.PairRows();
             form.Slider(
                 "Shift",
-                vm.CameraFastMultiplier,
+                vm.Draft.Camera.FastMultiplier,
                 1f,
                 10f,
-                next => vm.CameraFastMultiplier = next,
+                next => vm.Draft.Camera.FastMultiplier = next,
                 format: "0.0×",
                 help: "Holding Shift multiplies the fly speed by this");
             form.Slider(
                 "Ctrl",
-                vm.CameraSlowMultiplier,
+                vm.Draft.Camera.SlowMultiplier,
                 0.05f,
                 1f,
-                next => vm.CameraSlowMultiplier = next,
+                next => vm.Draft.Camera.SlowMultiplier = next,
                 format: "0.00×",
                 help: "Holding Ctrl multiplies the fly speed by this");
             form.EndPair();
@@ -1210,18 +1042,18 @@ public static partial class SettingsView
         {
             form.Switch(
                 "Keep flight keys from the game",
-                vm.CameraConsumeModifiers,
-                next => vm.CameraConsumeModifiers = next,
-                "While a free camera flies, the game does not see Space, C, Shift or Ctrl");
+                vm.Draft.Camera.ConsumeModifiersWhileFlying,
+                next => vm.Draft.Camera.ConsumeModifiersWhileFlying = next,
+                "Keep vertical movement keys, Shift and Ctrl from reaching the game while flying");
             form.Switch(
                 "Keep bound keys from the game",
-                vm.KeepBoundKeysFromGame,
-                next => vm.KeepBoundKeysFromGame = next,
+                vm.Draft.Camera.KeepBoundKeysFromGame,
+                next => vm.Draft.Camera.KeepBoundKeysFromGame = next,
                 "A key Poser binds never reaches the game's own keybind");
             form.Switch(
                 "Flip fly keys past 90°",
-                vm.CameraFlipPastNinety,
-                next => vm.CameraFlipPastNinety = next,
+                vm.Draft.Camera.FlipBindsPastNinety,
+                next => vm.Draft.Camera.FlipBindsPastNinety = next,
                 "Once the camera is rolled more than a quarter turn, sideways and up keys swap so they still move you the way the screen shows");
         });
     }
@@ -1233,42 +1065,37 @@ public static partial class SettingsView
         page.Section("Layout", form =>
         {
             form.Switch(
-                "Detached windows",
-                vm.DetachedShell,
-                next => vm.DetachedShell = next,
-                "The toolbar and the sidebar float as separate windows you can place anywhere");
-            form.Switch(
                 "Tree guide lines",
-                vm.TreeGuides,
-                next => vm.TreeGuides = next,
+                vm.Draft.UI.ShowTreeGuides,
+                next => vm.Draft.UI.ShowTreeGuides = next,
                 "Lines in the sidebar show what belongs under what");
             form.Switch(
                 "Swap rotation X and Y",
-                vm.SwapRotationXY,
-                next => vm.SwapRotationXY = next,
+                vm.Draft.UI.SwapRotationXY,
+                next => vm.Draft.UI.SwapRotationXY = next,
                 "The rotation row shows its first two columns the other way round; the pose itself is unchanged");
         }, divider: false);
         page.Section("Visibility", form =>
         {
             form.Switch(
                 "Hide handles by default",
-                vm.HideHandlesByDefault,
-                next => vm.HideHandlesByDefault = next,
+                vm.Draft.UI.HideHandlesByDefault,
+                next => vm.Draft.UI.HideHandlesByDefault = next,
                 "Hide world handles and their gizmos unless you explicitly show them. Inspector controls and bone visibility are unchanged.");
             form.Switch(
                 "Show while the game UI is hidden",
-                vm.ShowInGPose,
-                next => vm.ShowInGPose = next,
+                vm.Draft.UI.ShowInGPose,
+                next => vm.Draft.UI.ShowInGPose = next,
                 "Poser stays on screen when GPose hides the game's own interface");
             form.Switch(
                 "Show in cutscenes",
-                vm.ShowInCutscene,
-                next => vm.ShowInCutscene = next,
+                vm.Draft.UI.ShowInCutscene,
+                next => vm.Draft.UI.ShowInCutscene = next,
                 "Poser stays on screen during cutscenes");
             form.Switch(
                 "Show after you hide the HUD",
-                vm.ShowWhenGameUiHidden,
-                next => vm.ShowWhenGameUiHidden = next,
+                vm.Draft.UI.ShowWhenGameUiHidden,
+                next => vm.Draft.UI.ShowWhenGameUiHidden = next,
                 "Poser stays on screen after Scroll Lock hides the HUD, or the game hides it for you");
         });
         page.Section("Reset", form => ResetRow(
@@ -1276,13 +1103,18 @@ public static partial class SettingsView
             form,
             ConfigResetScope.UI,
             "UI settings",
-            "Put the layout, visibility and keybind settings back to their defaults"));
+            "Puts the layout, visibility, key bindings, theme, accent, window opacity and blur, the gizmo hiding and diagnostics switches, and remembered window positions back"));
     }
 
     private static readonly string[] PresetLabels =
         ["Poser", "Brio", "Ktisis"];
     private const float KeybindSlotWidth = 132f;
     private const string UnboundCaption = "Unbound";
+
+    private static readonly string[] Directions =
+        ["Up", "Up right", "Right", "Down right", "Down", "Down left", "Left", "Up left"];
+    private static readonly string[] WheelChoices =
+        ["Unassigned", .. KeybindRegistry.Commands.Select(action => action.Id)];
 
     private static void DrawKeybinds(
         SettingsViewModel vm,
@@ -1318,6 +1150,25 @@ public static partial class SettingsView
                             + "Backspace clears it.",
                 warning: vm.PresetArmed);
         }, divider: false);
+
+        page.Section("Radial menu", form =>
+        {
+            var menu = vm.Wheel;
+            if (menu.Path.Length > 0)
+                form.Actions(menu.Title, actions => actions.Button("Back", menu.Back));
+            for (int i = 0; i < Directions.Length; i++)
+            {
+                int slot = i;
+                string item = menu.Items[i];
+                form.Dropdown(Directions[i], WheelChoices, Math.Max(0, Array.IndexOf(WheelChoices, item)),
+                    index => menu.Assign(slot, index == 0 ? "" : WheelChoices[index]),
+                    actions: actions => actions.Button(menu.HasChildren(slot) ? "Edit submenu" : "Add submenu",
+                        () => menu.EditChildren(slot), disabled: item.Length == 0,
+                        help: "Adding actions turns this direction into a submenu. Clear its eight directions to restore the single action."));
+            }
+            form.Actions(string.Empty, actions => actions.Button("Reset menu",
+                () => vm.Wheel = new(new UIConfiguration())));
+        });
 
         foreach (var (group, start, count) in KeybindGroups)
             page.Section(group, form =>
@@ -1578,28 +1429,15 @@ public static partial class SettingsView
             }
             if (vm.RebindHeld.Contains(key))
                 continue;
-            string chord = new KeyChord(
+            var chord = new KeyChord(
                 io.KeyCtrl || vm.KeyDown(
                     Dalamud.Game.ClientState.Keys.VirtualKey.CONTROL),
                 io.KeyShift || vm.KeyDown(
                     Dalamud.Game.ClientState.Keys.VirtualKey.SHIFT),
                 io.KeyAlt || vm.KeyDown(
                     Dalamud.Game.ClientState.Keys.VirtualKey.MENU),
-                (KeyCode)(int)key).ToString();
-            // Refuse a chord already bound to another action and keep capture
-            // active so the user can choose another.
-            string? holder = null;
-            foreach (var (otherAction, otherSlots) in vm.Bindings)
-                for (int otherSlot = 0; otherSlot < 2; otherSlot++)
-                {
-                    if (otherAction == action
-                        && otherSlot == vm.RebindingSlot)
-                        continue;
-                    if (string.Equals(
-                            otherSlots[otherSlot], chord,
-                            StringComparison.Ordinal))
-                        holder = otherAction;
-                }
+                (KeyCode)(int)key);
+            var holder = KeybindRegistry.Holder(vm.Bindings, new(action, vm.RebindingSlot), chord);
             if (holder != null)
             {
                 vm.RebindRefusal = $"Already bound to {holder}";
@@ -1608,7 +1446,7 @@ public static partial class SettingsView
                 vm.RebindHeld.Add(key);
                 return;
             }
-            slots[vm.RebindingSlot] = chord;
+            slots[vm.RebindingSlot] = chord.ToString();
             vm.BindingRevision++;
             vm.RebindingAction = null;
             vm.RebindHeld.Clear();

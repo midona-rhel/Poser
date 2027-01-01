@@ -22,7 +22,7 @@ namespace Poser.UI;
 /// </summary>
 public sealed class ReferenceImageWindow : Window
 {
-    /// <summary>Logical width of the opacity track in the bar.</summary>
+    /// <summary>Maximum logical width of the opacity track in the title bar.</summary>
     private const float OpacityTrackWidth = 96f;
 
     /// <summary>Logical width of the percent readout beside the track.
@@ -241,18 +241,12 @@ public sealed class ReferenceImageWindow : Window
             ConformToAspect,
             null);
 
-        ResizeAccent.Push();
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
-        ImGui.PushStyleVar(
-            ImGuiStyleVar.WindowRounding,
-            ActiveTheme.Radii.Window * ImGuiHelpers.GlobalScale);
+        FloatingSurface.PushPanelStyle();
     }
 
     public override void PostDraw()
     {
-        ImGui.PopStyleVar(3);
-        ResizeAccent.Pop();
+        FloatingSurface.PopPanelStyle();
         base.PostDraw();
     }
 
@@ -287,7 +281,7 @@ public sealed class ReferenceImageWindow : Window
                 DrawEmptyState(min, size);
             }
 
-            DrawTitleBar(min, size, scale, draw);
+            DrawTitleBar(min, size.X);
         }
         finally
         {
@@ -353,8 +347,7 @@ public sealed class ReferenceImageWindow : Window
     /// the opacity slider past the window's edge does not dismiss the bar
     /// under the pointer.
     /// </summary>
-    private void DrawTitleBar(
-        Vector2 min, Vector2 size, float scale, ImDrawListPtr draw)
+    private void DrawTitleBar(Vector2 min, float width)
     {
         _hovered = ImGui.IsWindowHovered(
                 ImGuiHoveredFlags.AllowWhenBlockedByActiveItem
@@ -374,37 +367,16 @@ public sealed class ReferenceImageWindow : Window
         if (fade <= 0.001f)
             return;
 
-        var theme = ActiveTheme;
-        float barHeight = theme.Floating.ModalBarHeight * scale;
         ImGui.PushStyleVar(ImGuiStyleVar.Alpha, fade);
         try
         {
-            // The bar's own ground. Every other Poser title bar stands on the
-            // window's glass fill; this window has none under it, so the band
-            // lays that same fill for itself, rounded into the top corners.
-            draw.AddRectFilled(
-                min,
-                new Vector2(min.X + size.X, min.Y + barHeight),
-                ImGui.ColorConvertFloat4ToU32(
-                    ColorEx.ApplyAlpha(
-                        FloatingSurface.FillColor)),
-                theme.Radii.Window * scale,
-                ImDrawFlags.RoundCornersTop);
-
-            WindowFrame(
-                _frameId,
-                min,
-                size,
-                new WindowFrameProps
-                {
-                    Title = _image.Name,
-                    TitleContent = _titleContent,
-                    OnClose = _close,
-                    CloseHelp = "Close this reference image",
-                    // The window drew its own frame above, so this frame must
-                    // not lay a second one over the picture.
-                    HostPaintsChrome = true,
-                });
+            ImageHeader(_frameId, min, width, new WindowFrameProps
+            {
+                Title = _image.Name,
+                TitleContent = _titleContent,
+                OnClose = _close,
+                CloseHelp = "Close this reference image",
+            });
         }
         finally
         {
@@ -412,40 +384,17 @@ public sealed class ReferenceImageWindow : Window
         }
     }
 
-    /// <summary>
-    /// The bar's content: the picture's name on the left, then the opacity
-    /// track and its readout, sized to leave the frame's own close cluster its
-    /// room (the same rule <c>SpawnBrowserView.DrawSearchInTitle</c> follows).
-    /// </summary>
     private void DrawTitleContent(WindowFrameRect bar)
     {
         var theme = ActiveTheme;
         float scale = ImGuiHelpers.GlobalScale;
-        float inset = theme.Floating.HeaderInset * scale;
         float gap = theme.Page.ActionGap * scale;
-        float cluster = theme.Floating.CloseActionSize * scale + gap;
-        float track = OpacityTrackWidth * scale;
+        float track = MathF.Min(OpacityTrackWidth * scale, bar.Size.X);
         float readout = OpacityReadoutWidth * scale;
-
-        float trackRight = bar.Max.X - inset - cluster;
-        float trackLeft = trackRight - readout - gap - track;
-        float labelWidth = trackLeft - gap - (bar.Min.X + inset);
-
-        var labelStyle = new TextStyle
-        {
-            Size = theme.Typography.BodySize,
-            Weight = FontWeight.SemiBold,
-            Color = theme.Chrome.Text,
-        };
-        if (labelWidth > 0f)
-            TextInBand(
-                new Vector2(bar.Min.X + inset, bar.Min.Y),
-                new Vector2(labelWidth, bar.Size.Y),
-                _image.Name,
-                labelStyle,
-                MeasureText(_image.Name, labelStyle).X > labelWidth
-                    ? TextConstraint.Truncate(labelWidth)
-                    : TextConstraint.Intrinsic);
+        float trackRight = bar.Max.X;
+        bool showReadout = bar.Size.X >= track + gap + readout;
+        float trackLeft = trackRight - track - (showReadout ? gap + readout : 0f);
+        SurfaceTitle(bar.Min, new Vector2(trackLeft - gap - bar.Min.X, bar.Size.Y), _image.Name);
 
         float trackHeight = theme.Controls.SliderHeight * scale;
         ImGui.SetCursorScreenPos(new Vector2(
@@ -457,11 +406,12 @@ public sealed class ReferenceImageWindow : Window
             ReferenceImageConfiguration.MinimumOpacity,
             1f,
             next => _session.SetOpacity(image, next),
-            new ControlStyle { Width = UiWidth.Fixed(OpacityTrackWidth) },
+            new ControlStyle { Width = UiWidth.Fixed(track / scale) },
             help: "How much of the picture shows. It never goes fully "
                 + "transparent — a window you cannot see is one you cannot "
                 + "close.");
 
+        if (!showReadout) return;
         TextInBand(
             new Vector2(trackRight - readout, bar.Min.Y),
             new Vector2(readout, bar.Size.Y),

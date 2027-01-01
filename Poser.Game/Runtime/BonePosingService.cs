@@ -25,15 +25,16 @@ using GameSkeleton = FFXIVClientStructs.FFXIV.Client.Graphics.Render.Skeleton;
 namespace Poser.Game;
 
 /// <summary>
-/// Service for manipulating bone transforms using game hooks.
-/// Simple delta-based system like Brio - bones rotate around themselves.
+/// Where every bone edit and IK setting goes in. An edit is kept as a change on
+/// top of the animation, and the game's bone update applies it every frame.
 ///
-/// <para>The facade over the posing engine's owners: <see cref="PoseStackStore"/>
-/// (authored stacks and apply space), <see cref="IkChainRegistry"/> (session
-/// IK), <see cref="TransitiveActionScheduler"/> (in-pass batches), and the two
-/// native passes, <see cref="BoneApplyPass"/> and <see cref="BoneSnapshotPass"/>.
-/// It keeps the authored-edit entry point, linked bones, and the actor and
-/// GPose lifecycle that purges them all together.</para>
+/// <para>The parts it hands work to: <see cref="PoseStackStore"/> keeps the
+/// edits, <see cref="IkChainRegistry"/> the IK chains,
+/// <see cref="TransitiveActionScheduler"/> the batches of changes that run inside
+/// the next bone update, <see cref="BoneApplyPass"/> applies everything during
+/// that update and <see cref="BoneSnapshotPass"/> reads the finished bones
+/// afterwards. This class also moves linked bones together, and forgets an
+/// actor's pose when the actor leaves or GPose ends.</para>
 /// </summary>
 public unsafe class BonePosingService : IBonePosingService
 {
@@ -47,6 +48,8 @@ public unsafe class BonePosingService : IBonePosingService
     private readonly IkChainRegistry _ik;
     private readonly BoneApplyPass _apply;
     private readonly BoneSnapshotPass _snapshot;
+    private readonly CustomizePlusPose _customizePlus;
+    private readonly IGPoseService _gpose;
 
     public BonePosingService(
         IPluginLog log,
@@ -61,19 +64,29 @@ public unsafe class BonePosingService : IBonePosingService
         Poser.Application.Settings.ConfigurationService configuration,
         IGameInteropProvider hooking,
         ISigScanner scanner,
-        Poser.Game.Posing.GazePoseFrames gazeFrames)
+        Poser.Game.Posing.GazePoseFrames gazeFrames,
+        Poser.Application.Integration.IntegrationOwnership bodyProfiles)
     {
         _log = log;
         _framework = framework;
+        _gpose = gPoseService;
         _eventBus = eventBus;
         _configuration = configuration;
         _transitive = new TransitiveActionScheduler(log);
+        // A profile Poser applied is remembered after Customize+ is unloaded, but
+        // nothing changes the body then, so there is nothing to predict.
+        _customizePlus = new CustomizePlusPose(_stacks, actor =>
+            bodyProfiles.CustomizePlusRunning
+            && bindings.GetActorId(actor) is { } id && bodyProfiles.CaptureBodyProfile(id) is { Success: true } read
+                ? read.Value : null);
+        var unposed = new UnposedSkeletons();
         _ik = new IkChainRegistry(
-            _stacks, ikService, bindings, skeletonService, new IkHeldTargets(_stacks, bindings));
+            _stacks, ikService, bindings, skeletonService,
+            new IkHeldTargets(_stacks, bindings, _customizePlus, skeletonService, unposed));
 
         _apply = new BoneApplyPass(
             log, gPoseService, skeletonService, actorManager, ikService, gazeFrames,
-            _stacks, _ik, _transitive, PurgeSkeletonState,
+            _stacks, _ik, unposed, _transitive, PurgeSkeletonState,
             new KineDriverRerun(log, scanner),
             () => _configuration.Config.Skeleton.DriversFollowPose);
         _snapshot = new BoneSnapshotPass(
@@ -97,36 +110,20 @@ public unsafe class BonePosingService : IBonePosingService
 
     private void OnFrameworkUpdate(IFramework framework)
     {
+        if (!_gpose.IsGPosing) return;
+        _transitive.Advance();
         _apply.Rebuild();
         _snapshot.ClearCacheRequests();
+        _customizePlus.Refresh();
     }
 
-    /// <summary>
-    /// Brio's <c>SkeletonPosingCapability.RegisterTransitiveAction</c>
-    /// (SkeletonPosingCapability.cs:52-55). The action runs once for every
-    /// bone of this slot skeleton, inside the physics-detour apply pass, at
-    /// the point where the bone's existing stacks have been applied and its
-    /// transform caches refreshed.
-    /// </summary>
-    public void RegisterTransitiveAction(
-        ISkeleton skeleton,
-        Action<IBone, BonePoseInfo> action)
+    public void RegisterTransitiveAction(ISkeleton skeleton, Action<IBone, BonePoseInfo>? action,
+        Action<bool>? completed = null, bool byName = false)
     {
-        _transitive.Register(skeleton, action);
-
-        // Materialize the pose store so the per-frame rebuild can see the
-        // skeleton at all, and register directly for the pass that is still
-        // ahead of us this frame (registration from a framework update
-        // precedes this frame's detour; registration from UI draw follows it
-        // and is picked up by the next rebuild).
+        _transitive.Register(skeleton, action, completed, byName);
+        // Schedule this frame and let the next update find a slot with no edits.
         _stacks.GetPoseInfo(skeleton);
         _apply.Schedule(SkeletonKey.Of(skeleton));
-    }
-
-    public event Action<TransitiveActionOutcome>? TransitiveActionsEnded
-    {
-        add => _transitive.TransitiveActionsEnded += value;
-        remove => _transitive.TransitiveActionsEnded -= value;
     }
 
     public void RegisterSkeletonForCacheUpdate(ISkeleton skeleton) =>
@@ -150,8 +147,7 @@ public unsafe class BonePosingService : IBonePosingService
     /// current transform IS its baseline.</summary>
     public Transform GetAnimatedBaseline(IBone bone) => _stacks.GetAnimatedBaseline(bone);
 
-    /// <summary>Actor teardown: purge every runtime pose store belonging to
-    /// an address that no longer hosts a live actor.</summary>
+    /// <summary>Forgets the pose and IK chains of every actor that has left the scene.</summary>
     private void OnActorListChanged(ActorListChangedEvent e)
     {
         var live = new HashSet<string>(StringComparer.Ordinal);
@@ -161,19 +157,16 @@ public unsafe class BonePosingService : IBonePosingService
             PurgeSkeletonState(key);
     }
 
-    /// <summary>Removes one exact skeleton instance's pose state, update
-    /// registrations, observations, and IK chain state (a replacement never
-    /// inherits configuration or fixed targets).</summary>
+    /// <summary>Forgets everything kept for one actor and slot: the pose, the IK chains
+    /// and the slot's place in the bone update.</summary>
     private void PurgeSkeletonState(SkeletonKey key)
     {
-        _stacks.RemovePartialFrames(key);
-        _stacks.RemovePoseInfo(key);
+        _stacks.Remove(key);
         _apply.Unschedule(key);
         _snapshot.Unregister(key);
         // A batch registered against a skeleton that is going away can never
         // execute; report it so its owner can roll back instead of waiting.
         _transitive.Orphan(key);
-        _stacks.RemoveAnimatedBaselines(key);
         _ik.Purge(key);
     }
 
@@ -184,6 +177,8 @@ public unsafe class BonePosingService : IBonePosingService
             _log.Information($"[GPoseLifetime] ik-cleanup-before chains={_ik.Count} poseSlots={_stacks.Count}");
             _transitive.EndTransitiveActions();
             _stacks.Clear();
+            _customizePlus.Clear();
+            _snapshot.ClearCacheRequests();
             _apply.ClearUpdateSet();
             _ik.ClearAll();
             _log.Information("[GPoseLifetime] ik-cleanup-complete chains=0");
@@ -192,9 +187,6 @@ public unsafe class BonePosingService : IBonePosingService
 
     public SkeletonPoseInfo GetPoseInfo(ISkeleton skeleton) => _stacks.GetPoseInfo(skeleton);
 
-    // Default OFF: the eye pair (BoneLinkCatalog j_f_eye_l/r) made a left-eye
-    // drag mirror into the right by default (user 2026-08-11: disable it).
-    // The Link symmetry mode remains the explicit way to couple edits.
     public bool LinkedBonesSuppressed { get; set; }
     public bool LinkedBonesEnabled => !LinkedBonesSuppressed && (_configuration?.Config.LinkSiblingBones ?? false);
 
@@ -204,8 +196,6 @@ public unsafe class BonePosingService : IBonePosingService
 
     public void ApplyTransform(IBone bone, Transform newTransform, Transform originalTransform)
     {
-        if (bone is VirtualBone)
-            return;
 
         newTransform = newTransform with { Position = originalTransform.Position
             + ClampIkTranslation(bone, newTransform.Position - originalTransform.Position,
@@ -216,20 +206,15 @@ public unsafe class BonePosingService : IBonePosingService
 
         var applied = ToApplySpace(bone, newTransform);
         var original = ToApplySpace(bone, originalTransform);
+        // An Actor target keeps its edits in the frame the bone above the chain had when the
+        // target was taken, so they turn with that bone. The target is where the bone is
+        // shown, so the drag on screen is already a move of the target.
         if (!_ik.IsImportSuppressed(SkeletonKey.Of(bone.Skeleton).Actor)
-            && GetIkConfiguration(bone) is { Enabled: true, Solver: IkSolver.TwoJoint or IkSolver.Ccd } held
-            && _ik.TryGetChain((SkeletonKey.Of(bone.Skeleton), bone.PartialId, bone.BoneIndex), out var chain))
-        {
-            // The drag was measured on screen; the solver's target moves in the solver's pose.
-            var step = Vector3.TransformNormal(
-                applied.Position - original.Position, _ik.Held.DisplayedFrame(chain, bone).ToSolve);
-            if (held.TargetMode != IkTargetMode.Actor)
-                applied.Position = original.Position + step;
-            else if (held.ActorAnchor is { } anchor)
-                // An Actor target keeps its edits in the frame the bone above the chain had when
-                // the target was taken, so they turn with that bone.
-                applied.Position = original.Position + anchor.ToReferenceDelta(step, chain.SolveParentFrame);
-        }
+            && GetIkConfiguration(bone) is { Enabled: true, Solver: IkSolver.TwoJoint or IkSolver.Ccd,
+                TargetMode: IkTargetMode.Actor, ActorAnchor: { } anchor }
+            && _ik.TryGetChain(bone, out var chain))
+            applied.Position = original.Position
+                + anchor.ToReferenceDelta(applied.Position - original.Position, chain.Build.SolveParentFrame);
         bonePoseInfo.Apply(applied, original);
 
         // Linked bones (Anamnesis parity): transfer the SAME delta to the rest
@@ -270,7 +255,7 @@ public unsafe class BonePosingService : IBonePosingService
 
     }
 
-    // ── IK ───────────────────────────────────────────────────────────────
+    // â”€â”€ IK â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     public Poser.Domain.Posing.IkChainConfig? GetIkConfiguration(IBone bone) =>
         _ik.GetIkConfiguration(bone);
@@ -319,10 +304,6 @@ public unsafe class BonePosingService : IBonePosingService
 
     // ── stacks ───────────────────────────────────────────────────────────
 
-    public void ResetBone(IBone bone) => _stacks.ResetBone(bone);
-
-    public void ResetSkeleton(ISkeleton skeleton) => _stacks.ResetSkeleton(skeleton);
-
     public bool HasModifications(IBone bone) => _stacks.HasModifications(bone);
 
     public Transform? GetModification(IBone bone) => _stacks.GetModification(bone);
@@ -333,10 +314,6 @@ public unsafe class BonePosingService : IBonePosingService
     public void RestorePoseStacks(IBone bone, IReadOnlyList<BonePoseTransformInfo> stacks) =>
         _stacks.RestorePoseStacks(bone, stacks);
 
-    public void FlipBone(IBone bone) => _stacks.FlipBone(bone);
-
-    public string? GetMirrorBoneName(string boneName) => PoseMath.GetMirrorBoneName(boneName);
-
     public void Dispose()
     {
         _ik.DisposeChains();
@@ -346,7 +323,7 @@ public unsafe class BonePosingService : IBonePosingService
         _eventBus.Unsubscribe<GPoseStateChangedEvent>(OnGPoseStateChanged);
         _eventBus.Unsubscribe<ActorListChangedEvent>(OnActorListChanged);
         _transitive.EndTransitiveActions();
-        _stacks.ClearStoresAndBaselines();
+        _stacks.Clear();
         GC.SuppressFinalize(this);
     }
 }

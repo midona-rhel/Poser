@@ -9,16 +9,16 @@ using Poser.Application.Lifecycle;
 using Poser.Game.Transforms;
 using Poser.Application.Scene;
 using Poser.Domain.Identity;
-
 using Poser.Application.Viewport;
 using Poser.Game.Entities;
+using Poser.Game.Posing;
 using Poser.Game.Services;
 
 namespace Poser.Game.Scene;
 
 /// <summary>Adds new things to the scene, and duplicates, the same way whether they come
 /// from the sidebar, the spawn search or the library.</summary>
-public sealed class SceneCreation : ISceneCreation
+internal sealed class SceneCreation : ISceneCreation
 {
     private readonly IFramework _framework;
     private readonly ISessionGenerationSource _sessions;
@@ -30,19 +30,18 @@ public sealed class SceneCreation : ISceneCreation
     private readonly SceneRuntimeHandles _handles;
     private readonly IPlacementAnchorSource _anchors;
     private readonly Application.Settings.ConfigurationService _configuration;
-    private readonly ParentingRuntime _transforms;
     private readonly IVirtualCameraService _cameras;
     private readonly ILightingService _lighting;
     private readonly IOverlayNodeService _overlays;
     private readonly Application.Integration.IntegrationSelectors _integration;
     private readonly IPluginLog _log;
-    private readonly Application.Transforms.TransformParenting _parenting;
+    private readonly TransformParenting _parenting;
 
     public SceneCreation(IFramework framework, ISessionGenerationSource sessions,
         IActorManager actors, IActorSpawnService spawn, ISceneLifecycleHistory lifecycle,
-        IEntityBindings bindings, ISkeletonService skeletons, IPlacementAnchorSource anchors, Application.Settings.ConfigurationService configuration, ParentingRuntime transforms, IVirtualCameraService cameras, ILightingService lighting, IOverlayNodeService overlays,
+        IEntityBindings bindings, ISkeletonService skeletons, IPlacementAnchorSource anchors, Application.Settings.ConfigurationService configuration, IVirtualCameraService cameras, ILightingService lighting, IOverlayNodeService overlays,
         Application.Integration.IntegrationSelectors integration, IPluginLog log,
-        Application.Transforms.TransformParenting parenting)
+        TransformParenting parenting, SceneRuntimeHandles handles)
     {
         _framework = framework;
         _sessions = sessions;
@@ -53,14 +52,13 @@ public sealed class SceneCreation : ISceneCreation
         _skeletons = skeletons;
         _anchors = anchors;
         _configuration = configuration;
-        _transforms = transforms;
         _cameras = cameras;
         _lighting = lighting;
         _overlays = overlays;
         _integration = integration;
         _log = log;
         _parenting = parenting;
-        _handles = new(() => sessions.ActiveSessionGeneration);
+        _handles = handles;
     }
 
     private bool CanCreate => _framework.IsInFrameworkUpdateThread && _sessions.ActiveSessionGeneration.HasValue;
@@ -87,8 +85,10 @@ public sealed class SceneCreation : ISceneCreation
     public SceneCreationResult CreateLight(LightKind kind) =>
         Create(SceneEntityKind.Light, () => _lifecycle.SpawnLight(kind));
 
+    // A new camera starts at the current view, so the placement setting
+    // does not move it.
     public SceneCreationResult CreateCamera(CameraKind kind) =>
-        Create(SceneEntityKind.Camera, () => _lifecycle.CreateCamera(kind));
+        Create(SceneEntityKind.Camera, () => _lifecycle.CreateCamera(kind), spatial: false);
 
     public SceneCreationResult CreateProp(PropModel? model = null) =>
         Create(SceneEntityKind.Prop, () => model is { } value
@@ -148,24 +148,15 @@ public sealed class SceneCreation : ISceneCreation
         var result = Track(kind, entity);
         if (result.Handle is not { } handle) return result;
         // Read now: by the time an actor can be placed, its source may have moved.
-        var sourcePlace = source is { Camera: null } original ? _transforms.Read(original) : null;
+        var sourcePlace = source is { Camera: null } original ? _parenting.ReadWorld(original) : null;
         void Apply()
         {
-            if (sourcePlace is { } place && !_transforms.WriteEntity(entity, place))
+            if (sourcePlace is { } place && !_parenting.WriteEntityWorld(entity, place))
                 _log.Warning("The duplicate could not be put where its source is.");
-            if (position is { } point)
-            {
-                if (entity is Cameras.VirtualCamera camera)
-                {
-                    if (camera.Kind == CameraKind.Free) camera.Position = point;
-                    else if (camera.FixedPosition != null)
-                        camera.FixedPosition = point - camera.PositionOffset - camera.TargetOffset;
-                    else camera.PendingOrbitPosition = point;
-                }
-                else if (_transforms.ReadEntity(entity) is not { } transform
-                    || !_transforms.WriteEntity(entity, transform with { Position = point }))
-                    _log.Warning("The new entity could not be placed.");
-            }
+            if (position is { } point
+                && (_parenting.ReadEntityWorld(entity) is not { } transform
+                    || !_parenting.WriteEntityWorld(entity, transform with { Position = point })))
+                _log.Warning("The new entity could not be placed.");
             if (source is { } copied && Resolve(handle) is { } target && !_parenting.Copy(copied, target))
                 _log.Warning("The duplicated entity could not inherit its source's parent.");
         }
@@ -177,21 +168,7 @@ public sealed class SceneCreation : ISceneCreation
     }
 
     public SceneCreationResult Duplicate(SelectionId source, bool withPose = false) =>
-        DuplicateMany([source], withPose)[source];
-
-    public IReadOnlyDictionary<SelectionId, SceneCreationResult> DuplicateMany(
-        IReadOnlyList<SelectionId> sources, bool withPose = false)
-    {
-        var results = new Dictionary<SelectionId, SceneCreationResult>();
-        if (!CanCreate)
-        {
-            foreach (var source in sources) results[source] = new(null, "Duplication requires an active GPose session.");
-            return results;
-        }
-        foreach (var source in sources)
-            results[source] = DuplicateInPlace(source, withPose);
-        return results;
-    }
+        CanCreate ? DuplicateInPlace(source, withPose) : new(null, "Duplication requires an active GPose session.");
 
     private SceneCreationResult DuplicateInPlace(SelectionId source, bool withPose)
     {
@@ -250,9 +227,9 @@ public sealed class SceneCreation : ISceneCreation
             return clone;
         }
         string name = Application.Settings.ConfigurationService.StripObjectIndex(source.Name);
-        if (!withPose || _skeletons.GetSkeleton(source) is null)
-            return _lifecycle.SpawnActor($"Duplicate actor '{name}'", Clone, source: source);
-        return _lifecycle.SpawnActorWithPose($"Duplicate actor '{name}' with pose", Clone, source);
+        bool posed = withPose && _skeletons.GetSkeleton(source) != null;
+        return _lifecycle.SpawnActor($"Duplicate actor '{name}'" + (posed ? " with pose" : ""),
+            Clone, source, withPose: posed);
     }
 
     private SceneCreationResult Track(SceneEntityKind kind, object? entity) => entity is null
@@ -263,7 +240,9 @@ public sealed class SceneCreation : ISceneCreation
         if (!_framework.IsInFrameworkUpdateThread) return null;
         return _handles.Resolve(handle) switch
         {
-            IActor actor when _actors.IsAvailable(actor) && (!requirePose || _skeletons.GetSkeleton(actor) is not null)
+            // The skeleton can appear before its root bones have IDs for pose capture.
+            IActor actor when _actors.IsAvailable(actor)
+                && (!requirePose || ActorPoseReadiness.IsReady(_skeletons.GetSkeletons(actor), _bindings))
                 && _bindings.GetActorId(actor) is { } id => SelectionId.ForActor(id),
             ILight light when light.IsValid && _bindings.GetLightId(light) is { } id => SelectionId.ForLight(id),
             IVirtualCamera camera when camera.IsValid && _bindings.GetCameraId(camera) is { } id => SelectionId.ForCamera(id),

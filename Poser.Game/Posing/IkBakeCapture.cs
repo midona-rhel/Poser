@@ -1,4 +1,5 @@
 using Poser.Application.Posing;
+using Poser.Application.Scene;
 using Poser.Domain.Transforms;
 using System;
 using System.Collections.Generic;
@@ -27,31 +28,26 @@ public sealed class IkBakeCapture : IDisposable, IIkBake
     private readonly IBonePosingService _posing;
     private readonly IPoseFileService _poseFiles;
     private readonly ITransformRuntimePort _runtime;
+    private readonly SceneSession _scene;
     private readonly EditHistory _history;
+    private readonly IActorReplacements _replacements;
     private readonly IPluginLog _log;
-
-    /// <summary>The saved pose and bone IDs for the selected chain.</summary>
-    private sealed class SlotBake
-    {
-        public required ISkeleton Skeleton;
-        public required Dictionary<string, PoseFile.BoneData> Collection;
-        public required Dictionary<(int Partial, int Index), TransformTargetId> Covered;
-        public bool Executed;
-    }
 
     private sealed class Bake
     {
         public required long Generation;
         public required TransformTargetId Target;
+        /// <summary>The actor the chain is on now, also after undo removed it and brought it back.</summary>
+        public required Func<ActorId?> Actor;
+        /// <summary>Puts the bone a FABRIK or Rope handle follows, as it is now, into the settings.</summary>
+        public required Func<IkChainConfig, IkChainConfig> Handles;
         public required IkChainConfig Config;
-        public required SlotBake Slot;
         /// <summary>The chain's bones, in the order their edits are applied.</summary>
         public required List<TransformTargetId> Order;
         public required Dictionary<TransformTargetId, TransformTargetState> Before;
         /// <summary>The bones the bake actually wrote an edit to.</summary>
         public readonly HashSet<TransformTargetId> Written = new();
         public string? Failure;
-        public bool Completing;
     }
 
     private Bake? _pending;
@@ -65,7 +61,9 @@ public sealed class IkBakeCapture : IDisposable, IIkBake
         IBonePosingService posing,
         IPoseFileService poseFiles,
         ITransformRuntimePort runtime,
+        SceneSession scene,
         EditHistory history,
+        IActorReplacements replacements,
         IPluginLog log)
     {
         _framework = framework;
@@ -73,9 +71,10 @@ public sealed class IkBakeCapture : IDisposable, IIkBake
         _posing = posing;
         _poseFiles = poseFiles;
         _runtime = runtime;
+        _scene = scene;
         _history = history;
+        _replacements = replacements;
         _log = log;
-        _posing.TransitiveActionsEnded += OnTransitiveActionsEnded;
     }
 
     /// <summary>Progress or failure text for the selected bone. Cleared when baking succeeds.</summary>
@@ -144,17 +143,14 @@ public sealed class IkBakeCapture : IDisposable, IIkBake
         {
             Generation = ++_generation,
             Target = target,
+            Actor = _replacements.Track(target.Bone!.Value.Skeleton.Actor),
+            Handles = TrackedBone.Handles(_replacements, _scene, config),
             Config = config,
-            Slot = new SlotBake
-            {
-                Skeleton = slot,
-                Collection = collection,
-                Covered = new(),
-            },
             Order = new(),
             Before = new(),
         };
 
+        var covered = new Dictionary<(int Partial, int Index), TransformTargetId>();
         // Capture every included bone before changing the chain, so Undo can restore it.
         foreach (var bone in affected)
         {
@@ -168,7 +164,7 @@ public sealed class IkBakeCapture : IDisposable, IIkBake
                 return GestureResult.Fail(captured.Detail ?? $"Could not capture {bone.BoneName}.");
             bake.Before.Add(boneTarget, state);
             bake.Order.Add(boneTarget);
-            bake.Slot.Covered.Add((bone.PartialId, bone.BoneIndex), boneTarget);
+            covered.Add((bone.PartialId, bone.BoneIndex), boneTarget);
         }
         if (bake.Order.Count == 0)
             return GestureResult.Fail("The chain has no bones available to bake.");
@@ -178,13 +174,22 @@ public sealed class IkBakeCapture : IDisposable, IIkBake
         // Remove only the edits made by hand on this chain's bones. Changes other Poser features keep on them stay.
         var poseInfo = _posing.GetPoseInfo(slot);
         foreach (var bone in affected)
-            if (bake.Slot.Covered.ContainsKey((bone.PartialId, bone.BoneIndex)))
+            if (covered.ContainsKey((bone.PartialId, bone.BoneIndex)))
                 poseInfo.GetPoseInfo(bone.BoneName, bone.PartialId)
                     .RestoreInteractiveStacks(Array.Empty<BonePoseTransformInfo>());
 
         _pending = bake;
-        _posing.RegisterTransitiveAction(slot,
-            (bone, info) => ApplyBone(bake, bake.Slot, bone, info));
+        var build = new SkeletonBuild(slot);
+        _posing.RegisterTransitiveAction(slot, (bone, info) =>
+        {
+            if (_pending == bake && covered.TryGetValue((bone.PartialId, bone.BoneIndex), out var targetId))
+                ApplyBone(bake, targetId, collection, bone, info);
+        }, executed => _framework.RunOnTick(() =>
+        {
+            if (!executed || !build.Current)
+                bake.Failure ??= "The apply pass did not finish on the original skeleton.";
+            Complete(bake.Generation);
+        }));
 
         Note = (target, "Baking the solved limb into the pose…");
         _framework.RunOnTick(
@@ -196,16 +201,14 @@ public sealed class IkBakeCapture : IDisposable, IIkBake
     /// <summary>Puts a bone back where it was saved, measured from the game's animated pose in this update.</summary>
     private void ApplyBone(
         Bake bake,
-        SlotBake slot,
+        TransformTargetId boneTarget,
+        Dictionary<string, PoseFile.BoneData> collection,
         IBone bone,
         BonePoseInfo poseInfo)
     {
         try
         {
-            if (!slot.Covered.TryGetValue(
-                    (bone.PartialId, bone.BoneIndex), out var boneTarget))
-                return;
-            var fileBone = slot.Collection[bone.BoneName];
+            var fileBone = collection[bone.BoneName];
             var desired = _posing.ToApplySpace(bone, fileBone);
             var basis = bone.LastRawTransform;
             if (TransformMath.IsApproximatelyIdentityDelta(BonePoseInfo.Diff(desired, basis)))
@@ -224,18 +227,6 @@ public sealed class IkBakeCapture : IDisposable, IIkBake
             // Report the error once the game's pose update has returned, then put the old pose back.
             bake.Failure ??= $"{bone.BoneName}: {ex.Message}";
         }
-    }
-
-    /// <summary>Finishes the bake in the plugin's next frame update, once the game's pose update has returned.</summary>
-    private void OnTransitiveActionsEnded(TransitiveActionOutcome outcome)
-    {
-        if (_pending is not { } bake)
-            return;
-        if (!ReferenceEquals(bake.Slot.Skeleton, outcome.Skeleton) || bake.Completing)
-            return;
-        bake.Slot.Executed = outcome.Executed;
-        bake.Completing = true;
-        _framework.RunOnTick(() => Complete(bake.Generation));
     }
 
     private void OnTimeout(long generation)
@@ -262,9 +253,6 @@ public sealed class IkBakeCapture : IDisposable, IIkBake
     private void Finish(Bake bake)
     {
         var failure = bake.Failure;
-        if (failure == null && !bake.Slot.Executed)
-            failure = "The apply pass never ran the bake.";
-
         if (failure == null)
         {
             failure = AppendHistory(bake);
@@ -298,28 +286,48 @@ public sealed class IkBakeCapture : IDisposable, IIkBake
             after.Add(current);
         }
 
-        // Undo restores both the bone edits and the enabled chain.
+        // Undo restores both the bone edits and the enabled chain. Pressed while the
+        // actor is being redrawn, the step fails and stays for the next press.
+        bool Waiting() => Pending(bake, bake.Target)
+            || before.Any(state => Pending(bake, state.Target));
         _history.Append(new JournalStep(
             "Disable IK",
-            () => RestoreStates(before) && SetChainEnabled(bake, true),
-            () => RestoreStates(after) && SetChainEnabled(bake, false))
+            () => RestoreStates(bake, before) && SetChainEnabled(bake, true),
+            () => RestoreStates(bake, after) && SetChainEnabled(bake, false))
         {
             AffectedEntities = before.Concat(after)
                 .Select(state => EditHistory.EntityOf(state.Target.ToSelectionId()))
                 .Append(EditHistory.EntityOf(bake.Target.ToSelectionId())).Distinct().ToArray(),
+            OnRefusal = () => Waiting() ? RefusalAction.Keep : RefusalAction.DropOnRepeat,
+            FailureDetail = () => Waiting() ? UndoJournal.TargetsPending : null,
         });
         return null;
     }
 
-    private bool RestoreStates(IReadOnlyList<TransformTargetState> states)
+    /// <summary>A bone of the bake, found again when undo or redo runs. The bake saved the
+    /// bone ids of the skeleton at the time; all its bones are on one actor.</summary>
+    private TrackedBone Bone(Bake bake, TransformTargetId target) => new(target.Bone!.Value, bake.Actor, _scene);
+
+    private TransformTargetId? Current(Bake bake, TransformTargetId target) => Bone(bake, target).Current;
+
+    private bool Pending(Bake bake, TransformTargetId target) => Bone(bake, target).Pending;
+
+    /// <summary>Puts the bones' saved edits back on the bones as they are now.</summary>
+    private bool RestoreStates(Bake bake, IEnumerable<TransformTargetState> states)
     {
         bool landed = true;
         foreach (var state in states)
         {
-            var restored = _runtime.Restore(state);
+            if (Current(bake, state.Target) is not { } current)
+            {
+                _log.Warning($"IK bake: {state.Target} was not found.");
+                landed = false;
+                continue;
+            }
+            var restored = _runtime.Restore(state with { Target = current });
             if (!restored.Success)
             {
-                _log.Warning($"IK bake step: {restored.Detail ?? state.Target.ToString()}");
+                _log.Warning($"IK bake: {restored.Detail ?? current.ToString()}");
                 landed = false;
             }
         }
@@ -329,30 +337,21 @@ public sealed class IkBakeCapture : IDisposable, IIkBake
     /// <summary>Restores the captured bone edits and enables the selected chain again.</summary>
     private void Rollback(Bake bake)
     {
-        foreach (var boneTarget in bake.Order)
-        {
-            try
-            {
-                var restored = _runtime.Restore(bake.Before[boneTarget]);
-                if (!restored.Success)
-                    _log.Warning(
-                        $"IK bake rollback: {restored.Detail ?? boneTarget.ToString()}");
-            }
-            catch (Exception ex)
-            {
-                _log.Warning($"IK bake rollback threw for {boneTarget}: {ex.Message}");
-            }
-        }
-
+        RestoreStates(bake, bake.Order.Select(boneTarget => bake.Before[boneTarget]));
         SetChainEnabled(bake, true);
     }
 
-    /// <summary>Restores the selected chain's settings with the requested Enabled value.</summary>
+    /// <summary>Stores the selected chain's settings with the requested Enabled value, on
+    /// the actor's current skeleton.</summary>
     private bool SetChainEnabled(Bake bake, bool enabled)
     {
-        if (bake.Target.Bone is not { } id || _bindings.Resolve(id) is not { Success: true, Value: { } bone })
+        if (Current(bake, bake.Target) is not { Bone: { } id }
+            || _bindings.Resolve(id) is not { Success: true, Value: { } bone })
+        {
+            _log.Warning($"IK bake: the chain's end bone {bake.Target} was not found.");
             return false;
-        var failure = _posing.SetIkConfiguration(bone, bake.Config with { Enabled = enabled });
+        }
+        var failure = _posing.SetIkConfiguration(bone, bake.Handles(bake.Config) with { Enabled = enabled });
         if (failure != null) _log.Warning($"IK bake: {failure}");
         return failure == null;
     }
@@ -407,10 +406,9 @@ public sealed class IkBakeCapture : IDisposable, IIkBake
         return result;
     }
 
-    /// <summary>Removes the completion listener when the plugin unloads.</summary>
+    /// <summary>Drop queued bakes when the plugin unloads.</summary>
     public void Dispose()
     {
-        _posing.TransitiveActionsEnded -= OnTransitiveActionsEnded;
         _pending = null;
         _waiting.Clear();
         Note = null;

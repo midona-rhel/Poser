@@ -25,10 +25,9 @@ namespace Poser.UI;
 /// <summary>Entity menu targets, composition and disclosure; invokes shared application controls.</summary>
 internal sealed partial class EntityContextMenus
 {
-    private readonly Application.Posing.IActorColliderCapture _actorColliderCapture;
+    private readonly Application.Posing.ActorColliderCommand _colliders;
     private readonly IActorSceneControl _actorControl;
     private readonly IAnimationPlayback _animation;
-    private readonly BoneVisibilityPresetService _bonePresets;
     private readonly Application.Presentation.ICameraControl _cameraControl;
     private readonly CameraPane _cameraPane;
     private readonly Application.Posing.IPoseCommands _cleanPose;
@@ -38,7 +37,6 @@ internal sealed partial class EntityContextMenus
     private readonly global::Poser.Application.Scene.SceneGroups _groups;
     private readonly Application.Presentation.ILightControl _lightControl;
     private readonly LightPane _lightPane;
-    private readonly Dalamud.Plugin.Services.IPluginLog _log;
     private readonly UserNotices _notices;
     private readonly Application.Presentation.ISceneObjectControl _objectControl;
     private readonly Application.Presentation.IOverlayControl _overlayControl;
@@ -46,18 +44,18 @@ internal sealed partial class EntityContextMenus
     private readonly ReferenceImageSession _referenceImages;
     private readonly SceneSession _scene;
     private readonly ScenePane _scenePane;
-    private readonly SelectionSession _selection;
+    private readonly CurrentSelection _selection;
     private readonly SidebarComposer _sidebar;
     private readonly PoseFileInspectorSection _poseFileSection;
-    private readonly ISceneDuplication _duplication;
-    private readonly Application.Selection.SelectionEntityCommands _entityCommands;
+    private readonly IPendingSceneCreation _duplication;
+    private readonly Application.Selection.ISelectedEntityActions _selectedEntities;
     private readonly EntityActions _entityActions;
     private readonly IScenePlaybackControl _playback;
     private readonly Application.Presentation.ICameraTargetControl _cameraTargets;
     private readonly Action _openSkeletonSettings;
     private readonly EntityRemovalDialog _removalDialog;
     private readonly Application.Transforms.ISelectionPlacement _placement;
-    private readonly ITransformFacade _transforms;
+    private readonly ITransformEditing _transforms;
     private readonly GraphicalBonePane _boneMap;
     private ActorId? _ctxActorId;
     private bool _ctxOpenRequested;
@@ -78,22 +76,16 @@ internal sealed partial class EntityContextMenus
     // owns the shared store. Both hold an id, never a descriptor.
     private ActorId? _presetActorId;
 
-    private readonly List<ContextMenuItem> _bonePresetItems = [];
-
-    private readonly List<Action?> _bonePresetActions = [];
-
     private bool _presetManagerOpen;
 
     private string _presetNameValue = "";
 
-    private string? _presetSaveNote;
 
 
     public EntityContextMenus(
-        Application.Posing.IActorColliderCapture actorColliderCapture,
+        Application.Posing.ActorColliderCommand colliders,
         IActorSceneControl actorControl,
         IAnimationPlayback animation,
-        BoneVisibilityPresetService bonePresets,
         Application.Presentation.ICameraControl cameraControl,
         CameraPane cameraPane,
         Application.Posing.IPoseCommands cleanPose,
@@ -103,7 +95,6 @@ internal sealed partial class EntityContextMenus
         global::Poser.Application.Scene.SceneGroups groups,
         Application.Presentation.ILightControl lightControl,
         LightPane lightPane,
-        Dalamud.Plugin.Services.IPluginLog log,
         UserNotices notices,
         Application.Presentation.ISceneObjectControl objectControl,
         Application.Presentation.IOverlayControl overlayControl,
@@ -111,23 +102,21 @@ internal sealed partial class EntityContextMenus
         ReferenceImageSession referenceImages,
         SceneSession scene,
         ScenePane scenePane,
-        SelectionSession selection,
+        CurrentSelection selection,
         SidebarComposer sidebar,
         PoseFileInspectorSection poseFileSection,
-        ISceneDuplication duplication,
-        Application.Selection.SelectionEntityCommands entityCommands,
+        IPendingSceneCreation duplication,
+        Application.Selection.ISelectedEntityActions selectedEntities,
         EntityActions entityActions,
         IScenePlaybackControl playback,
         Application.Presentation.ICameraTargetControl cameraTargets,
         Controls.EntityNameModal names,
-        Controls.IssueReportModal issueReport,
         Action openSkeletonSettings, EntityRemovalDialog removalDialog,
-        Application.Transforms.ISelectionPlacement placement, ITransformFacade transforms, GraphicalBonePane boneMap)
+        Application.Transforms.ISelectionPlacement placement, ITransformEditing transforms, GraphicalBonePane boneMap)
     {
-        _actorColliderCapture = actorColliderCapture;
+        _colliders = colliders;
         _actorControl = actorControl;
         _animation = animation;
-        _bonePresets = bonePresets;
         _cameraControl = cameraControl;
         _cameraPane = cameraPane;
         _cleanPose = cleanPose;
@@ -137,7 +126,6 @@ internal sealed partial class EntityContextMenus
         _groups = groups;
         _lightControl = lightControl;
         _lightPane = lightPane;
-        _log = log;
         _notices = notices;
         _objectControl = objectControl;
         _overlayControl = overlayControl;
@@ -149,12 +137,11 @@ internal sealed partial class EntityContextMenus
         _sidebar = sidebar;
         _poseFileSection = poseFileSection;
         _duplication = duplication;
-        _entityCommands = entityCommands;
+        _selectedEntities = selectedEntities;
         _entityActions = entityActions;
         _playback = playback;
         _cameraTargets = cameraTargets;
         _names = names;
-        _issueReport = issueReport;
         _openSkeletonSettings = openSkeletonSettings;
         _removalDialog = removalDialog;
         _placement = placement;
@@ -249,7 +236,7 @@ internal sealed partial class EntityContextMenus
 
     private ActorDescriptor? ResolveActorDescriptor(ActorId id) =>
         _actorControl.Read(id) != null ? _scene.Snapshot.FindActor(id) : null;
-    private bool? IsEntityVisible(SelectionId id) => _entityCommands.ReadVisibility(id);
+    private bool? IsEntityVisible(SelectionId id) => _selectedEntities.ReadVisibility(id);
     private int SetEntityVisible(SelectionId id, bool visible) => _entityActions.SetVisibility([id], visible);
     private void SetSelectionVisible(bool visible) => _entityActions.SetVisibility(_selection.Selected.ToArray(), visible);
     private bool? PlayingOf(SelectionId id) => _playback.ReadPlaying(id);
@@ -271,9 +258,6 @@ internal sealed partial class EntityContextMenus
     }
     private void OpenEntityRename(string title, string current, Action<string> apply) =>
         _names.Open(title, current, apply);
-
-    private bool SaveOwnedActorEntry(ActorId actorId, string name) =>
-        _scenePane.SaveEntry(SelectionId.ForActor(actorId), name);
 
     private void MoveToCamera(IReadOnlyList<SelectionId> targets) =>
         _notices.Report(_placement.MoveToCamera(targets).Outcome, "Move to camera");

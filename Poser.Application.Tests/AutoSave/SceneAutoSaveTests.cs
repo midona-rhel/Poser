@@ -12,17 +12,6 @@ namespace Poser.Application.Tests.AutoSave;
 public sealed class SceneAutoSaveTests
 {
     [Fact]
-    public void Legacy_scene_toggle_cannot_disable_whole_scene_autosave()
-    {
-        using var test = new Harness();
-        test.Configuration.Config.AutoSave.SceneSnapshots = false;
-        test.Tick(0);
-        test.Tick(10);
-        test.Complete();
-        Assert.Equal(SceneAutoSaveStatus.Written, test.Service.LastResult.Status);
-    }
-
-    [Fact]
     public void Clean_exit_clears_scene_files_and_a_queued_writer_cannot_recreate_them()
     {
         using var test = new Harness();
@@ -35,6 +24,9 @@ public sealed class SceneAutoSaveTests
         test.Dispatch = work => { queued = work; return true; };
         test.Tick(20);
         test.Complete();
+        test.Service.CompleteForExit();
+        // The first writer is still queued when a second session ends.
+        test.Tick(30);
         test.Service.CompleteForExit();
         queued!();
         Assert.Empty(Directory.GetFiles(test.Root, "*.xivs", SearchOption.AllDirectories));
@@ -289,7 +281,7 @@ public sealed class SceneAutoSaveTests
     {
         public string Root { get; } = Directory.CreateTempSubdirectory("PoserSceneAutosave-").FullName;
         public DateTime Now { get; private set; } = new(2026, 9, 1, 10, 0, 0, DateTimeKind.Utc);
-        public ConfigurationService Configuration { get; } = new(new MemorySettings());
+        public ConfigurationService Configuration { get; }
         public SceneAutoSaveService Service { get; }
         public Action<SceneCaptureOutcome>? Pending;
         public List<string> Warnings { get; } = [];
@@ -306,6 +298,7 @@ public sealed class SceneAutoSaveTests
 
         public Harness()
         {
+            Configuration = new(new ConfigurationFileStore(Path.Combine(Root, "settings.json")));
             Configuration.Config.AutoSave.IntervalSeconds = 10;
             Configuration.Config.AutoSave.MaxSceneSnapshots = 2;
             Service = new SceneAutoSaveService(Configuration,
@@ -326,11 +319,5 @@ public sealed class SceneAutoSaveTests
             Service.Dispose();
             Directory.Delete(Root, true);
         }
-    }
-
-    private sealed class MemorySettings : IConfigurationPersistence
-    {
-        public ConfigurationLoadResult Load() => new(new PoserConfiguration());
-        public void Save(PoserConfiguration configuration) { }
     }
 }

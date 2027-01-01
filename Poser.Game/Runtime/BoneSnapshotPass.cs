@@ -45,23 +45,9 @@ internal sealed unsafe class BoneSnapshotPass : IDisposable
     // Track which slot skeletons need cache updates (visible overlays, active gizmo, etc.)
     private readonly HashSet<SkeletonKey> _skeletonsToUpdateCache = new();
 
-    /// <summary>Reused snapshot buffers for the finalize pass — same hazard,
-    /// same idiom as the apply pass's: the pass may purge or re-add entries
-    /// in BOTH live sets, which would throw mid-enumeration inside the
-    /// FinalizeSkeletons native frame. (Skeleton changes found here are
-    /// published on the next framework update, never in this frame.)
-    /// These reused buffers require serialized, non-reentrant calls.</summary>
-    private readonly List<SkeletonKey> _finalizePassBuffer = new();
-    private readonly List<SkeletonKey> _finalizeCachePassBuffer = new();
-
-    // One-shot fault flag: the detour runs every frame, so a repeating
-    // fault must not turn the log into a firehose.
+    // Reading a skeleton can change both live sets. Copy their union before the walk.
+    private readonly HashSet<SkeletonKey> _requested = [];
     private bool _finalizeDetourFaultLogged;
-
-    /// <summary>Which skeleton build each slot last seeded a FULL snapshot
-    /// for. One full pass per build fills every bone once; after that the
-    /// finalize walk copies only bones a reader touched recently.</summary>
-    private readonly Dictionary<SkeletonKey, long> _snapshotSeededRevision = new();
 
     public BoneSnapshotPass(
         IPluginLog log,
@@ -128,53 +114,30 @@ internal sealed unsafe class BoneSnapshotPass : IDisposable
 
     private void FinalizeSkeletons()
     {
-        if (!_gPoseService.IsGPosing)
+        var success = false;
+        try
         {
-            // Brio's interval does not end outside gpose either, but a batch
-            // registered on the way out would then wait forever; end it as
-            // not executed.
-            _transitive.EndTransitiveActions();
-            return;
+            if (!_gPoseService.IsGPosing)
+                return;
+            if (BoneSnapshotDemand.Wanted())
+                CopyDisplayCaches();
+            success = true;
         }
+        finally
+        {
+            _transitive.EndTransitiveActions(success);
+        }
+    }
 
-        // The snapshot exists FOR its readers: the overlay, the inspector,
-        // the matrix. No fresh reader, no walk — a hidden UI stops paying a
-        // transform copies when there are no recent readers.
-        if (!BoneSnapshotDemand.Wanted())
-            return;
-
-        // STEP 5: Final update for ALL modified skeletons (like Brio line 263)
-        // This takes a final snapshot now the engine is done touching skeletons.
-        // Both sets are snapshotted FIRST: the pass can mutate both live
-        // sets — the same mutation-during-enumeration hazard
-        // ApplyAllBoneTransforms already snapshots against.
-        _finalizePassBuffer.Clear();
+    private void CopyDisplayCaches()
+    {
+        _requested.Clear();
         foreach (var key in _apply.UpdateSet)
-            _finalizePassBuffer.Add(key);
-        _finalizeCachePassBuffer.Clear();
+            _requested.Add(key);
         foreach (var key in _skeletonsToUpdateCache)
-            _finalizeCachePassBuffer.Add(key);
-
-        for (var i = 0; i < _finalizePassBuffer.Count; i++)
-        {
-            UpdateSkeletonCache(_finalizePassBuffer[i]);
-        }
-
-        // Also update overlay-only skeletons that don't have modifications.
-        // Dedupe against the SNAPSHOT, not the live set: an entry the event
-        // handler re-adds during the first loop was not updated by it.
-        for (var i = 0; i < _finalizeCachePassBuffer.Count; i++)
-        {
-            var slotKey = _finalizeCachePassBuffer[i];
-            if (!_finalizePassBuffer.Contains(slotKey))
-            {
-                UpdateSkeletonCache(slotKey);
-            }
-        }
-
-        // Brio SkeletonService.cs:266 — the posing interval ends here, and
-        // with it every registered transitive action.
-        _transitive.EndTransitiveActions();
+            _requested.Add(key);
+        foreach (var key in _requested)
+            UpdateSkeletonCache(key);
     }
 
     private void UpdateSkeletonCache(SkeletonKey slotKey)
@@ -191,13 +154,8 @@ internal sealed unsafe class BoneSnapshotPass : IDisposable
         if (gameSkeleton == null)
             return;
 
-        // The walk is pull-driven: only bones whose transform something READ
-        // in the last couple of frames are copied — an overlay mask shows
-        // dozens of a skeleton's hundreds. A new build seeds one full pass.
-        bool seedAll = !_snapshotSeededRevision.TryGetValue(slotKey, out var seededRev)
-            || seededRev != skeleton.BuildRevision;
-        if (seedAll)
-            _snapshotSeededRevision[slotKey] = skeleton.BuildRevision;
+        // Seed all bones once per build, then copy only those read recently.
+        bool seedAll = skeleton.SnapshotRevision != skeleton.BuildRevision;
 
         for (int partialIdx = 0; partialIdx < gameSkeleton->PartialSkeletonCount; partialIdx++)
         {
@@ -239,6 +197,7 @@ internal sealed unsafe class BoneSnapshotPass : IDisposable
                 }
             }
         }
+        skeleton.SnapshotRevision = skeleton.BuildRevision;
     }
 
     public void Dispose() => _finalizeSkeletonsHook?.Dispose();

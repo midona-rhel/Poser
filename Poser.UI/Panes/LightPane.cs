@@ -27,8 +27,8 @@ public sealed class LightPane
 {
     public Action? RequestDestroyAll { get; set; }
     private readonly SceneSession _scene;
-    private readonly SelectionScope _selection;
-    private readonly ISceneCreation _creation;
+    private readonly CurrentSelection _selection;
+    private readonly IPendingSceneCreation _pendingCreation;
 
     private readonly EntityActions _entityActions;
     private readonly Poser.Application.Settings.ConfigurationService _configuration;
@@ -76,7 +76,6 @@ public sealed class LightPane
     private static readonly string[] FalloffOptions =
         ["Linear", "Quadratic", "Cubic"];
 
-    private readonly global::Poser.UI.Controls.EntityNameModal _names;
 
     private readonly ScenePane _scenePane;
     private readonly ILightControl _values;
@@ -90,23 +89,21 @@ public sealed class LightPane
     public LightPane(
         SceneSession scene,
         PropertiesContext properties,
-        ISceneCreation creation,
+        IPendingSceneCreation pendingCreation,
         EntityActions entityActions,
         Poser.Application.Settings.ConfigurationService configuration,
         ISelectionPlacement placement,
         ITextureProvider textures,
         UserNotices notices,
-        global::Poser.UI.Controls.EntityNameModal names,
         ScenePane scenePane,
         ILightControl values, ParentingSection parenting)
     {
         _parenting = parenting;
         _values = values;
-        _names = names;
         _notices = notices;
         _scene = scene;
         _selection = properties.Selection;
-        _creation = creation;
+        _pendingCreation = pendingCreation;
         _scenePane = scenePane;
         _entityActions = entityActions;
         _configuration = configuration;
@@ -180,9 +177,12 @@ public sealed class LightPane
                 form => ShadowRows(form, light));
             page.Section("Attach", _openAttach, next => _openAttach = next,
                 form => AttachRows(form, light));
-            page.Section("File", form => FileRows(form, light), allowDisclosure: false);
             page.Section("Actions", _openActions, next => _openActions = next,
-                form => ActionRows(form, lightId, light));
+                form =>
+                {
+                    FileRows(form, light);
+                    ActionRows(form, lightId, light);
+                });
         });
 
     /// <summary>The two tabs' shared frame: the target lookup and the empty
@@ -223,6 +223,11 @@ public sealed class LightPane
     {
         if (!light.Available)
             form.Status("Lighting is unavailable: game signatures not found.");
+        form.TextInput("Name", light.Name, value => _values.Set(light.Id, LightProperties.Name, value),
+            help: "The name this light carries in the sidebar");
+        form.Dropdown("Type", KindOptions, (int)light.Kind,
+            selected => _values.SetKind(light.Id, (LightKind)selected),
+            help: "Sun, bulb, cone, or panel");
         form.Cells(cells =>
         {
             cells.Cell(
@@ -235,20 +240,6 @@ public sealed class LightPane
                 cell => cell.Switch("##light-reflections", light.HasReflection,
                     value => _values.Set(light.Id, LightProperties.HasReflection, value)),
                 help: "Let this light appear in reflective surfaces");
-        });
-        form.Cells(cells =>
-        {
-            cells.Cell(
-                "Name",
-                cell => cell.TextInput("##light-name", light.Name,
-                    value => _values.Set(light.Id, LightProperties.Name, value)),
-                help: "The name this light carries in the sidebar");
-            cells.Cell(
-                "Type",
-                cell => cell.Dropdown("##light-type", KindOptions,
-                    (int)light.Kind,
-                    selected => _values.Set(light.Id, LightProperties.Kind, (LightKind)selected)),
-                help: "Sun, bulb, cone, or panel");
         });
     }
 
@@ -342,7 +333,7 @@ public sealed class LightPane
         // The gobo is a mask the light projects through, and only the two kinds
         // that project anything can carry one. The service clears it by itself
         // when the kind leaves Spot/Area, so this row only reads that state.
-        bool goboSupported = light.Kind is LightKind.Spot or LightKind.Area;
+        bool goboSupported = LightProperties.SupportsGobo(light.Kind);
         form.Cells(cells =>
         {
             cells.Cell(
@@ -462,8 +453,8 @@ public sealed class LightPane
                     light.CastsObjectShadow,
                     value => _values.Set(light.Id, LightProperties.CastsObjectShadow, value)),
                 help: "Let scenery cast shadows from this light");
-        });
-        form.Slider("Character range", light.CharacterShadowRange,
+        }, fixedColumns: 3);
+        form.Slider("Char. range", light.CharacterShadowRange,
             0f, 1000f, value => _values.Set(light.Id, LightProperties.CharacterShadowRange, value),
             help: "How far character shadows are still drawn",
             scale: SliderScale.Log, onBegin: _values.Seal);
@@ -499,13 +490,8 @@ public sealed class LightPane
             actions.Button("Load", () => OpenLoad("Light ▸ Load"),
                 help: "Add a light from a file to the scene");
             actions.Button("Save to file…", () => OpenSave(light.Id));
-            actions.Button("Save to library", () => _names.Open(
-                "Save light to library", light.Name,
-                name =>
-                {
-                    if (_values.Read(light.Id) is not null)
-                        _scenePane.SaveEntry(SelectionId.ForLight(light.Id), name);
-                }));
+            actions.Button("Save to library",
+                () => _scenePane.AskSaveEntry(SelectionId.ForLight(light.Id), "light", light.Name));
         });
     }
 
@@ -514,7 +500,7 @@ public sealed class LightPane
     public void OpenSave(LightId id)
     {
         _folder.Open(_saveBrowser,
-            path => _scenePane.SaveEntryTo(SelectionId.ForLight(id), path));
+            path => _scenePane.SaveEntryTo(SelectionId.ForLight(id), path, _saveBrowser.CreateOnly));
     }
 
     private void ActionRows(
@@ -526,12 +512,7 @@ public sealed class LightPane
                 () => MoveToCamera(lightId),
                 help: "Move one yalm ahead of the camera");
             actions.Button("Clone",
-                () =>
-                {
-                    var clone = _creation.Duplicate(SelectionId.ForLight(lightId));
-                    if (clone.Handle is null)
-                        _notices.Report(new Outcome(false, clone.Detail), "Light ▸ Clone");
-                },
+                () => _pendingCreation.DuplicateAndSelect(SelectionId.ForLight(lightId)),
                 help: "Duplicate this light");
             // A borrowed native is never destructed: a captured light is given
             // back to the game instead, which is a different promise and reads
@@ -544,7 +525,7 @@ public sealed class LightPane
                     },
                     help: "Remove this light from the scene",
                     variant: ButtonVariant.Danger);
-            else
+            else if (light.Ownership == LightOwnership.World)
                 actions.Button("Release",
                     () =>
                     {

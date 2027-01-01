@@ -1,19 +1,37 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
+using Poser.Application.Presentation;
 using Poser.Documents.Config;
 
 namespace Poser.Application.Settings;
 
+public enum ConfigResetScope { All, Display, Skeleton, UI }
+
 /// <summary>
-/// Loads, migrates, and saves configuration, and notifies readers when it changes.
+/// Loads, upgrades and saves Poser's settings, and tells every reader when
+/// they change. Every setting is saved through <see cref="Save()"/>.
 /// </summary>
-public class ConfigurationService : IDisposable
+public sealed class ConfigurationService : IDisposable
 {
     public PoserConfiguration Config { get; private set; }
 
-    private readonly IConfigurationPersistence _persistence;
+    private readonly ConfigurationFileStore _store;
+    private readonly bool _canSave;
+    public string SaveFailure { get; private set; } = string.Empty;
 
+    // Only drawing code reads the preview. Commands and file writes always read Config.
+    public PoserConfiguration Visual => _preview ?? Config;
+    private PoserConfiguration? _preview;
+    public void Preview(PoserConfiguration? preview)
+    {
+        _preview = preview;
+        OnConfigurationChanged?.Invoke();
+    }
+
+    /// <summary>Raised after a change was saved, and while the Settings
+    /// window shows a change it has not saved yet.</summary>
     public event Action? OnConfigurationChanged;
 
     /// <summary>
@@ -22,31 +40,36 @@ public class ConfigurationService : IDisposable
     /// </summary>
     public string LoadFailure { get; private set; } = string.Empty;
 
-    public ConfigurationService(IConfigurationPersistence persistence)
+    public ConfigurationService(ConfigurationFileStore store)
     {
-        _persistence = persistence;
-        var loaded = persistence.Load();
+        _store = store;
+        var loaded = store.Load();
+        _canSave = loaded.CanSave;
         Config = loaded.Configuration;
         LoadFailure = loaded.Failure;
-        MigrateConfig();
+        // Recovery defaults must not prune a backup folder using a guessed retention limit.
+        if (LoadFailure.Length != 0) Config.AutoSave.Enabled = false;
+        bool upgraded = MigrateConfig();
+        upgraded |= BoneVisibilityDefaults.Upgrade(Config.Skeleton);
 
-        // Filled in memory only. It is written to disk with the next save.
+        // Saved below on an upgrade or a new install, otherwise with the next save.
         Config.Library.EnsureDefaults();
 
         // Saved at once: an id that changed between sessions would make your own
         // scenes look shared.
-        if (Config.Library.InstallId == Guid.Empty)
-        {
+        bool newInstall = Config.Library.InstallId == Guid.Empty;
+        if (newInstall)
             Config.Library.InstallId = Guid.NewGuid();
-            Save(notify: false);
-        }
 
+        if (upgraded || newInstall)
+            Save(notify: false);
     }
 
     /// <summary>
     /// Brings saved settings from an older Poser up to
     /// <see cref="PoserConfiguration.LatestVersion"/>, one version at a time, so
     /// settings that skipped a release still get every step in order.
+    /// Returns true when anything was upgraded and needs saving.
     ///
     /// <para>Version 2: the bone colors reset once to the current defaults,
     /// which also makes selected and hovered bones follow the accent color.
@@ -55,10 +78,10 @@ public class ConfigurationService : IDisposable
     /// <para>Version 3: each action gets a first and a second key binding. The
     /// saved key binding becomes the first.</para>
     /// </summary>
-    private void MigrateConfig()
+    private bool MigrateConfig()
     {
         if (Config.Version >= PoserConfiguration.LatestVersion)
-            return;
+            return false;
 
         if (Config.Version < 2)
         {
@@ -85,56 +108,110 @@ public class ConfigurationService : IDisposable
         if (Config.Version < 5 && Config.UndoDepth == 200)
             Config.UndoDepth = 500;
         Config.Version = PoserConfiguration.LatestVersion;
-        Save();
+        return true;
+    }
+
+    /// <summary>Start from current settings so changes from other windows survive a save.</summary>
+    public PoserConfiguration Draft()
+    {
+        var options = ConfigurationFileStore.JsonOptions;
+        return JsonSerializer.Deserialize<PoserConfiguration>(
+            JsonSerializer.SerializeToUtf8Bytes(Config, options), options)!;
+    }
+
+    public bool SaveSettings(PoserConfiguration next, PoserConfiguration draft, Poser.Domain.Scene.ObjectPlacementMode initialPlacement)
+    {
+        // Preserve changes made in other windows and leave the draft editable if the write fails.
+        if (draft.DefaultSpawnPlacement != initialPlacement) next.DefaultSpawnPlacement = draft.DefaultSpawnPlacement;
+        next.OpenOnGPoseEnter = draft.OpenOnGPoseEnter;
+        next.CloseWithGPose = draft.CloseWithGPose;
+        next.RelativeSecondaryBones = draft.RelativeSecondaryBones;
+        next.LinkSiblingBones = draft.LinkSiblingBones;
+        next.SelectionChangesGPoseTarget = draft.SelectionChangesGPoseTarget;
+        next.GPoseTargetChangesSelection = draft.GPoseTargetChangesSelection;
+        next.BlockGPoseMouseTargeting = draft.BlockGPoseMouseTargeting;
+        next.StartGPoseWithoutDepthOfField = draft.StartGPoseWithoutDepthOfField;
+        next.UndoDepth = draft.UndoDepth;
+        next.PerBoneSymmetry = draft.PerBoneSymmetry;
+        next.AutoLinkPairedBones = draft.AutoLinkPairedBones;
+        next.AutoSave = draft.AutoSave;
+        next.Gizmo = draft.Gizmo;
+        next.Camera = draft.Camera;
+        next.Display = draft.Display;
+        next.Transform = draft.Transform;
+        next.Library.UseLibraryWhenImporting = draft.Library.UseLibraryWhenImporting;
+        next.Library.ShowFileExtensions = draft.Library.ShowFileExtensions;
+        draft.UI.LastTransformTool = next.UI.LastTransformTool;
+        draft.UI.MapMirrorSelection = next.UI.MapMirrorSelection;
+        draft.UI.SectionDisclosure = next.UI.SectionDisclosure;
+        draft.UI.DetachedPlacements = next.UI.DetachedPlacements;
+        next.UI = draft.UI;
+        foreach (var preset in next.Skeleton.BoneVisibilityPresets)
+        {
+            var edited = draft.Skeleton.BoneVisibilityPresets.Find(item => item.Name == preset.Name);
+            if (edited != null) preset.ShowByDefault = edited.ShowByDefault;
+        }
+        draft.Skeleton.BoneMapPresets = next.Skeleton.BoneMapPresets;
+        draft.Skeleton.BoneVisibilityPresets = next.Skeleton.BoneVisibilityPresets;
+        next.Skeleton = draft.Skeleton;
+        if (!TrySave(next, notify: false)) return false;
+        Config.Library.EnsureHomeRootsExist();
+        OnConfigurationChanged?.Invoke();
+        return true;
     }
 
     public void Save() => Save(notify: true);
+    public bool Save(bool notify) => TrySave(Config, notify);
 
-    public void Save(bool notify)
+    public bool TrySave(PoserConfiguration candidate, bool notify = true)
     {
-        _persistence.Save(Config);
+        if (!_canSave)
+        {
+            SaveFailure = LoadFailure;
+            return false;
+        }
+        // Open reference windows keep the entries they are editing.
+        candidate.ReferenceImages = Config.ReferenceImages;
+        try { _store.Save(candidate); }
+        catch (Exception error)
+        {
+            SaveFailure = error.Message;
+            return false;
+        }
+
+        SaveFailure = string.Empty;
+        Config = candidate;
         if (notify) OnConfigurationChanged?.Invoke();
+        return true;
     }
 
-    public void ApplyChange(bool save = true)
+    public static void ResetSection(PoserConfiguration config, ConfigResetScope scope)
     {
-        if (save)
-            Save(notify: false);
-
-        OnConfigurationChanged?.Invoke();
+        switch (scope)
+        {
+            case ConfigResetScope.Display: config.Display = new(); break;
+            case ConfigResetScope.Skeleton:
+                config.Skeleton = new();
+                BoneVisibilityDefaults.Upgrade(config.Skeleton);
+                break;
+            case ConfigResetScope.UI: config.UI = new(); break;
+        }
     }
 
-    public void Reset()
+    public bool Reset(ConfigResetScope scope)
     {
-        // The install id is not a setting: it tells your own scenes from shared ones.
-        var install = Config.Library.InstallId;
-        Config = new PoserConfiguration();
-        Config.Library.InstallId = install;
-        ApplyChange();
+        var next = scope == ConfigResetScope.All ? new PoserConfiguration() : Draft();
+        if (scope == ConfigResetScope.All)
+        {
+            next.Library.InstallId = Config.Library.InstallId;
+            next.Library.EnsureDefaults();
+            BoneVisibilityDefaults.Upgrade(next.Skeleton);
+        }
+        else ResetSection(next, scope);
+        return TrySave(next);
     }
 
-    public void ResetSkeleton()
-    {
-        Config.Skeleton = new SkeletonConfiguration();
-        ApplyChange();
-    }
-
-    public void ResetDisplay()
-    {
-        Config.Display = new DisplayConfiguration();
-        ApplyChange();
-    }
-
-    public void ResetUI()
-    {
-        Config.UI = new UIConfiguration();
-        ApplyChange();
-    }
-
-    public void Dispose()
-    {
-        Save();
-    }
+    public void Dispose() => Save(notify: false);
 
     #region Anonymous Mode
 

@@ -4,6 +4,7 @@ using System.IO;
 using System.Numerics;
 using Dalamud.Plugin.Services;
 using NSubstitute;
+using Poser.Application.Posing;
 using Poser.Domain.Identity;
 using Poser.Domain.Posing;
 using Poser.Domain.Transforms;
@@ -16,6 +17,14 @@ namespace Poser.Game.Tests.Files;
 
 public sealed class PoseFileServicePersistenceTests
 {
+    // A file import reads the file with PoseFile.Read and plans the pose it got.
+    private static PoseImportPlan? ImportPlan(
+        PoseFileService service, IReadOnlyList<ISkeleton> slots, string path,
+        PoseImportOptions? options = null) =>
+        PoseFile.Read(path).Pose is { } pose
+            ? service.BuildImportPlan(slots, pose, options)
+            : null;
+
     [Fact]
     public void Legacy_cmp_import_never_applies_positions_even_when_requested()
     {
@@ -24,13 +33,17 @@ public sealed class PoseFileServicePersistenceTests
             {"Race":"1","Head":"00 00 00 00 00 00 00 00 00 00 00 00 00 00 80 3F",
              "HeadSize":"00 00 80 3F 00 00 80 3F 00 00 80 3F"}
             """);
-        var plan = Service().BuildImportPlan(new[] { Skeleton(Bone("j_kao", Transform.Identity)) },
+        var plan = ImportPlan(Service(), new[] { Skeleton(Bone("j_kao", Transform.Identity)) },
             file.Path, new PoseImportOptions { ApplyPosition = true, ApplyRotation = true, ApplyScale = true, ApplyFace = true });
         Assert.NotNull(plan);
         var write = Assert.Single(plan.Writes);
         Assert.Equal(TransformComponents.Rotation | TransformComponents.Scale, write.Components);
         Assert.Equal(Quaternion.Identity, write.File.Rotation);
         Assert.Equal(Vector3.One, write.File.Scale);
+
+        var unrelated = ImportPlan(Service(), [Skeleton(Bone("j_kosi", Transform.Identity))],
+            file.Path, new PoseImportOptions { ResetBeforeImport = true, ApplyBody = true });
+        Assert.True(unrelated!.IsEmpty);
     }
 
     [Fact]
@@ -41,11 +54,13 @@ public sealed class PoseFileServicePersistenceTests
             {"Race":"1","Head":"00 00 00 00 00 00 00 00 00 00 00 00 00 00 80 3F",
              "HeadSize":"00 00 C0 7F 00 00 80 3F 00 00 80 3F"}
             """);
-        Assert.Null(Service().BuildImportPlan(
+        Assert.Null(ImportPlan(Service(),
             new[] { Skeleton(Bone("j_kao", Transform.Identity)) }, file.Path));
 
         Assert.Null(PoseClipboard.Decode("""{"Bones":null}""", out var nullBones));
         Assert.Contains("invalid", nullBones);
+        var entries = Enumerable.Repeat("\"j_kao\":{}", PoseFileLimits.MaxEntriesPerCollection + 1);
+        Assert.Null(PoseClipboard.Decode("{\"Bones\":{" + string.Join(",", entries) + "}}", out _));
         Assert.Null(PoseClipboard.Decode(
             """{"Bones":{"j_kao":{"Rotation":{"X":0,"Y":0,"Z":0,"W":1},"Scale":{"X":1e39,"Y":1,"Z":1}}}}""",
             out _));
@@ -56,7 +71,7 @@ public sealed class PoseFileServicePersistenceTests
     {
         using var file = new TempFile();
         File.WriteAllText(file.Path, """{"Bones":{"Head":{"Rotation":"1E-45, -1E-45, 0, 0","Scale":"0, 0, 0"}}}""");
-        var plan = Service().BuildImportPlan(new[] { Skeleton(Bone("j_kao", Transform.Identity)) }, file.Path);
+        var plan = ImportPlan(Service(), new[] { Skeleton(Bone("j_kao", Transform.Identity)) }, file.Path);
         Assert.NotNull(plan);
         Assert.Empty(plan.Writes);
     }
@@ -68,7 +83,7 @@ public sealed class PoseFileServicePersistenceTests
         var skeleton = Substitute.For<ISkeleton>();
         skeleton.Slot.Returns(slot);
         var pose = new PoseFile();
-        var collection = slot == PoseSlot.Character ? pose.Bones : pose.MainHand;
+        var collection = pose.MainHand;
         var bones = new List<IBone>();
         // Use 24 connected bones whose imported transforms already match their
         // current transforms. Reset-before-import must still retain positions.
@@ -86,6 +101,8 @@ public sealed class PoseFileServicePersistenceTests
             collection[bone.BoneName] = transform;
         }
         skeleton.Bones.Returns(bones);
+        var decoded = PoseClipboard.Decode(PoseClipboard.Encode(pose), out var error);
+        Assert.True(decoded?.MainHand.Count == bones.Count, error);
         var options = new PoseImportOptions
         {
             ApplyPosition = true, ApplyScale = true, ResetBeforeImport = true,
@@ -113,7 +130,7 @@ public sealed class PoseFileServicePersistenceTests
         using var file = new TempFile();
         File.WriteAllText(file.Path, "{\"Bones\":{\"j_kao\":{\"Rotation\":\"NaN, 0, 0, 1\"}}}");
         var service = Service();
-        Assert.Null(service.BuildImportPlan(
+        Assert.Null(ImportPlan(service,
             new[] { Skeleton(Bone("j_kao", Transform.Identity)) }, file.Path));
 
         File.WriteAllText(file.Path, "old destination");
@@ -146,7 +163,7 @@ public sealed class PoseFileServicePersistenceTests
         posing.GetOriginalTransform(actor).Returns(Transform.Identity);
         var service = new PoseFileService(Substitute.For<IPluginLog>(), posing);
 
-        var plan = service.BuildImportPlan(new[] { skeleton }, file.Path,
+        var plan = ImportPlan(service, new[] { skeleton }, file.Path,
             new PoseImportOptions
             {
                 ApplyBody = true, ApplyFace = true, ApplyRotation = true,
@@ -171,6 +188,9 @@ public sealed class PoseFileServicePersistenceTests
         var first = File.ReadAllBytes(file.Path);
         Assert.NotEmpty(first);
 
+        File.WriteAllText(file.Path, "existing");
+        Assert.False(service.ExportPose(skeletons, file.Path, createOnly: true));
+        Assert.Equal("existing", File.ReadAllText(file.Path));
         Assert.True(service.ExportPose(skeletons, file.Path));
         Assert.Equal(first, File.ReadAllBytes(file.Path));
         Assert.True(AtomicPoseFileStore.Default.Read(file.Path).Succeeded);

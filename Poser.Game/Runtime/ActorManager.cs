@@ -20,7 +20,7 @@ namespace Poser.Game;
 /// <summary>
 /// Manages the lifecycle of actors in GPose.
 ///
-/// NOTE: Selection is handled by the application SelectionSession, not here.
+/// NOTE: Selection is handled by the application CurrentSelection, not here.
 /// This class only tracks actor lifecycle (discovery, refresh).
 /// </summary>
 public class ActorManager : IActorManager
@@ -99,14 +99,16 @@ public class ActorManager : IActorManager
     // draw thread by the auxiliary registration calls, read on the tick.
     private volatile bool _pendingRefresh = false;
 
-    public IReadOnlyList<IActor> Actors => _actors.AsReadOnly();
+    public IReadOnlyList<IActor> Actors { get; }
 
-    public IReadOnlyList<IActor> AuxiliaryActors => _auxiliaryActors.AsReadOnly();
+    public IReadOnlyList<IActor> AuxiliaryActors { get; }
 
     private readonly Dalamud.Plugin.Services.IPluginLog? _log;
 
     public ActorManager(IObjectTable objectTable, IGPoseService gPoseService, IFramework framework, IEventBus eventBus, ITargetManager targetManager, IClientState clientState, Dalamud.Plugin.Services.IPluginLog? log = null)
     {
+        Actors = _actors.AsReadOnly();
+        AuxiliaryActors = _auxiliaryActors.AsReadOnly();
         _log = log;
         _objectTable = objectTable;
         _gPoseService = gPoseService;
@@ -123,7 +125,7 @@ public class ActorManager : IActorManager
     {
         // Logout can destroy bodies after Update but before Draw. Never read
         // the old address to discover its slot: resolve the recorded slot first.
-        // Normal GPose exit stays logged in, so final capture/restoration works.
+        // Normal GPose exit stays logged in, so actors can still be restored.
         if (!_framework.IsInFrameworkUpdateThread || !_clientState.IsLoggedIn ||
             !_nativeBindings.TryGetValue(actor, out var binding))
             return false;
@@ -396,6 +398,31 @@ public class ActorManager : IActorManager
                 _adopted[actor.Address] = adoption with { HiddenAlpha = character->Alpha };
             character->Alpha = 0f;
         }
+        return true;
+    }
+
+    public unsafe float? AdoptedOpacity(IActor actor)
+    {
+        if (!IsAdopted(actor))
+            return null;
+        var adoption = _adopted[actor.Address];
+        if (CurrentAdopted(actor.Address, adoption) is not ICharacter)
+            return null;
+        return adoption.HiddenAlpha
+            ?? ((FFXIVClientStructs.FFXIV.Client.Game.Character.Character*)actor.Address)->Alpha;
+    }
+
+    public unsafe bool SetAdoptedOpacity(IActor actor, float alpha)
+    {
+        if (!IsAdopted(actor))
+            return false;
+        var adoption = _adopted[actor.Address];
+        if (CurrentAdopted(actor.Address, adoption) is not ICharacter)
+            return false;
+        if (adoption.HiddenAlpha != null)
+            _adopted[actor.Address] = adoption with { HiddenAlpha = alpha };
+        else
+            ((FFXIVClientStructs.FFXIV.Client.Game.Character.Character*)actor.Address)->Alpha = alpha;
         return true;
     }
 

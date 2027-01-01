@@ -23,15 +23,13 @@ public sealed class SceneAutoSaveIdentity
 /// <summary>Whole-scene snapshot filenames and disk retention, separate from pose snapshots.</summary>
 public sealed class SceneAutoSaveStore
 {
-    private readonly SceneFileStore _store;
     private readonly Action<string> _error;
     public string RootDirectory { get; }
 
-    public SceneAutoSaveStore(string rootDirectory, Action<string> error, SceneFileStore? store = null)
+    public SceneAutoSaveStore(string rootDirectory, Action<string> error)
     {
         RootDirectory = rootDirectory;
         _error = error;
-        _store = store ?? SceneFileStore.Default;
     }
 
     /// <summary>
@@ -160,11 +158,11 @@ public sealed class SceneAutoSaveStore
         var folder = Path.Combine(RootDirectory, localNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
         Directory.CreateDirectory(folder);
         var path = UniquePath(folder, localNow);
-        return (path, _store.Write(scene, path));
+        return (path, SceneFileStore.Write(scene, path, createOnly: true));
     }
 
-    /// <summary>A second snapshot inside the same second suffixes rather than
-    /// overwriting — same convention the pose auto-save uses.</summary>
+    /// <summary>A second snapshot within the same second gets a number added
+    /// to its name instead of replacing the first.</summary>
     private static string UniquePath(string folder, DateTime localNow)
     {
         string stem = localNow.ToString("HH-mm-ss", CultureInfo.InvariantCulture) + " Scene";
@@ -178,22 +176,31 @@ public sealed class SceneAutoSaveStore
         return candidate;
     }
 
-    /// <summary>
-    /// Retention from DISK, never from an in-memory list: one snapshot file is
-    /// one save event, newest first by write date so the order survives a
-    /// restart, and a day folder whose last snapshot is pruned goes with it.
-    /// Every IO failure is logged with its path and never aborts the sweep.
-    /// </summary>
+    // Only the date folders and file names produced by Write participate in retention.
+    private static bool Snapshot(FileInfo file)
+    {
+        if ((file.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+        string stem = Path.GetFileNameWithoutExtension(file.Name);
+        if (stem.Length < 14 || stem[8..14] != " Scene" ||
+            !TimeOnly.TryParseExact(stem[..8], "HH-mm-ss", CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out _)) return false;
+        return stem.Length == 14 || stem[14..] is [' ', '(', >= '2' and <= '9', ')']
+            or [' ', '(', >= '1' and <= '9', >= '0' and <= '9', ')'];
+    }
+
     public void Prune(int keep)
     {
         List<FileInfo> snapshots;
         try
         {
             var root = new DirectoryInfo(RootDirectory);
-            if (!root.Exists)
-                return;
-            snapshots = root
-                .EnumerateFiles("*" + SceneFile.Extension, SearchOption.AllDirectories)
+            if (!root.Exists || (root.Attributes & FileAttributes.ReparsePoint) != 0) return;
+            snapshots = root.EnumerateDirectories()
+                .Where(day => (day.Attributes & FileAttributes.ReparsePoint) == 0 &&
+                    DateOnly.TryParseExact(day.Name, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                        DateTimeStyles.None, out _))
+                .SelectMany(day => day.EnumerateFiles("*" + SceneFile.Extension))
+                .Where(Snapshot)
                 .OrderByDescending(file => file.LastWriteTimeUtc)
                 .ThenByDescending(file => file.FullName, StringComparer.Ordinal)
                 .ToList();
@@ -209,33 +216,13 @@ public sealed class SceneAutoSaveStore
             try
             {
                 stale.Delete();
+                if (stale.Directory is { } day && !day.EnumerateFileSystemInfos().Any())
+                    day.Delete();
             }
             catch (Exception ex)
             {
-                _error($"Scene auto-save: could not delete '{stale.FullName}': {ex.Message}");
+                _error($"Scene auto-save: could not prune '{stale.Name}': {ex.Message}");
             }
-        }
-
-        try
-        {
-            foreach (var day in new DirectoryInfo(RootDirectory).EnumerateDirectories())
-            {
-                try
-                {
-                    if (!day.EnumerateFileSystemInfos().Any())
-                        day.Delete();
-                }
-                catch (Exception ex)
-                {
-                    _error(
-                        $"Scene auto-save: could not remove '{day.FullName}': {ex.Message}");
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            _error($"Scene auto-save: could not sweep '{RootDirectory}': {ex.Message}");
         }
     }
-
 }

@@ -45,22 +45,24 @@ public sealed class SceneCaptureService
     private readonly Poser.Game.Overlays.OverlayNodeService _overlays;
     private readonly ILightingService _lighting;
     private readonly IVirtualCameraService _cameras;
-    private readonly EnvironmentControl _environment;
+    private readonly Poser.Game.Environment.EnvironmentControl _environment;
     private readonly StableBindingRegistry _bindings;
     private readonly IPoseImportCommands _poses;
     private readonly IPlaceService _place;
     private readonly IObjectTable _objects;
     private readonly IPosingService _posing;
-    private readonly AnimationSession _animation;
+    private readonly Poser.Game.Animation.AnimationSession _animation;
     private readonly IBonePosingService _bonePosing;
     private readonly Poser.Application.Appearance.IInvisibleSkinService _invisibleSkin;
-    private readonly GazeService _gaze;
+    private readonly GazeSession _gaze;
     private readonly PoseExportCapture _exports;
     private readonly Poser.Application.Integration.IntegrationSelectors _integration;
-    private readonly IWorldRenderingRuntimePort _rendering;
-    private readonly WorldObjects.WorldService _worldObjects;
+    private readonly Poser.Game.Environment.WorldRenderingService _rendering;
+    private readonly WorldObjects.WorldObjectService _worldObjects;
     private readonly PlacementAnchorSource _anchors;
     private readonly Poser.Application.Settings.ConfigurationService _configuration;
+    private readonly ISceneStructure _structure;
+    private readonly Poser.Game.Transforms.TransformParenting _parenting;
 
     public SceneCaptureService(
         IFramework framework,
@@ -72,23 +74,27 @@ public sealed class SceneCaptureService
         Poser.Game.Overlays.OverlayNodeService overlays,
         ILightingService lighting,
         IVirtualCameraService cameras,
-        EnvironmentControl environment,
+        Poser.Game.Environment.EnvironmentControl environment,
         StableBindingRegistry bindings,
         IPoseImportCommands poses,
         IPlaceService place,
         IObjectTable objects,
         IPosingService posing,
-        AnimationSession animation,
-        GazeService gaze,
+        Poser.Game.Animation.AnimationSession animation,
+        GazeSession gaze,
         PoseExportCapture exports,
         Poser.Application.Integration.IntegrationSelectors integration,
-        IWorldRenderingRuntimePort rendering,
-        WorldObjects.WorldService worldObjects,
+        Poser.Game.Environment.WorldRenderingService rendering,
+        WorldObjects.WorldObjectService worldObjects,
         PlacementAnchorSource anchors,
         Poser.Application.Settings.ConfigurationService configuration,
         IBonePosingService bonePosing,
-        Poser.Application.Appearance.IInvisibleSkinService invisibleSkin)
+        Poser.Application.Appearance.IInvisibleSkinService invisibleSkin,
+        ISceneStructure structure,
+        Poser.Game.Transforms.TransformParenting parenting)
     {
+        _structure = structure;
+        _parenting = parenting;
         _invisibleSkin = invisibleSkin;
         _bonePosing = bonePosing;
         _configuration = configuration;
@@ -121,9 +127,13 @@ public sealed class SceneCaptureService
     /// It first updates the skeleton of every actor and companion, because
     /// Poser's copy of a bone no one has edited can still hold an old value.
     /// With no skeletons it saves at once. Returns the reason when it cannot start.
+    /// The sidebar groups and the top-level order are saved unless
+    /// <paramref name="includeStructure"/> is false; parent links are always
+    /// saved.
     /// </summary>
     public string? BeginCapture(
-        Guid sceneId, string? description, Action<SceneCaptureOutcome> onCaptured, bool includeAnimation = false)
+        Guid sceneId, string? description, Action<SceneCaptureOutcome> onCaptured, bool includeAnimation = false,
+        bool includeStructure = true)
     {
         if (!_framework.IsInFrameworkUpdateThread)
             return "Scene capture must run on the framework thread.";
@@ -141,7 +151,7 @@ public sealed class SceneCaptureService
 
         if (slots.Count == 0)
         {
-            onCaptured(Capture(sceneId, description, includeAnimation));
+            onCaptured(Capture(sceneId, description, includeAnimation, includeStructure));
             return null;
         }
 
@@ -153,7 +163,7 @@ public sealed class SceneCaptureService
             slots,
             _ =>
             {
-                outcome = Capture(sceneId, description, includeAnimation);
+                outcome = Capture(sceneId, description, includeAnimation, includeStructure);
                 return outcome.Success;
             },
             _ => onCaptured(outcome ?? SceneCaptureOutcome.Fail(
@@ -166,7 +176,8 @@ public sealed class SceneCaptureService
     /// <summary>Builds the scene file once the skeletons have updated, or at once
     /// when there are none. Saving over an existing scene passes its own sceneId,
     /// so it stays the same scene.</summary>
-    private SceneCaptureOutcome Capture(Guid sceneId, string? description, bool includeAnimation)
+    private SceneCaptureOutcome Capture(Guid sceneId, string? description, bool includeAnimation,
+        bool includeStructure)
     {
         if (!_framework.IsInFrameworkUpdateThread)
             return SceneCaptureOutcome.Fail(
@@ -174,8 +185,6 @@ public sealed class SceneCaptureService
         if (_poses.IsImportBusy)
             return SceneCaptureOutcome.Fail(
                 "A pose import is applying; capturing now would snapshot a half-transitioned pose.");
-        if (sceneId == Guid.Empty)
-            return SceneCaptureOutcome.Fail("A scene capture needs a scene identity.");
 
         try
         {
@@ -205,6 +214,13 @@ public sealed class SceneCaptureService
             scene.Environment = CaptureEnvironment();
             var world = CaptureWorld();
             scene.World = world.IsDefault ? null : world;
+            if (includeStructure)
+                SceneStructureCodec.Write(scene, _structure.Capture(), identities);
+            SceneParentingCodec.Write(scene, _parenting.Capture(), identities, _parenting.CompanionOwner);
+            // A link to an actor or object this capture skipped (no skeleton,
+            // no longer there) is dropped with a note, so it never fails the
+            // check below.
+            SceneParenting.Prune(scene, notes);
 
             var validation = SceneFileValidation.Validate(scene);
             if (!validation.Succeeded)
@@ -448,16 +464,19 @@ public sealed class SceneCaptureService
 
         foreach (var (actor, entry) in captured)
         {
-            var state = _gaze.GetGazeState(actor);
-            if (state.Mode == GazeTargetMode.None && !state.PoseAware)
+            // The gaze controls' own reading, the one undo saves.
+            if (_bindings.GetActorId(actor) is not { } id
+                || _gaze.Read(id) is not { } reading
+                || reading.Settings.Mode == GazeTargetMode.None)
                 continue;
+            var state = reading.Settings;
 
             Guid? target = null;
             if (state.Mode == GazeTargetMode.Entity)
             {
                 // Match by Poser's own actor id: a GPose copy has the same game
                 // id as the actor it copies, so only Poser's id tells them apart.
-                if (state.TargetActor is { } followed)
+                if (reading.Target is { } followed)
                     foreach (var (candidate, _) in captured)
                     {
                         if (_bindings.GetActorId(candidate) == followed)
@@ -468,7 +487,7 @@ public sealed class SceneCaptureService
                     }
                 if (target is null)
                     notes.Add(
-                        $"Actor '{actor.Name}' looks at an uncaptured actor; the gaze target was not saved.");
+                        $"Actor '{actor.Name}' looks at an actor that is not in this save or is no longer there; the gaze target was not saved.");
             }
 
             var locked = GazeTargetType.None;
@@ -478,13 +497,12 @@ public sealed class SceneCaptureService
                          GazeTargetType.Eyes,
                      })
             {
-                if (_gaze.IsPartLocked(actor, part))
+                if (state.IsPartLocked(part))
                     locked |= part;
             }
 
             entry.Gaze = new SceneActorGaze
             {
-                PoseAware = state.PoseAware,
                 // When the actor looked at was not saved, the file keeps the
                 // look-at-an-actor mode with no target, rather than a target
                 // that cannot be found after loading.
@@ -726,16 +744,12 @@ public sealed class SceneCaptureService
     }
 
     /// <summary>
-    /// Saves whether water and physics are frozen. Loading a scene also uses
-    /// this to remember what to go back to if the load fails. Physics counts as
-    /// frozen only when the scene itself froze it: something else may have
-    /// frozen it, and a scene that claimed that freeze would later undo a
-    /// freeze it never made.
+    /// Records Poser's water and physics changes for saving and load recovery.
     /// </summary>
     internal SceneWorld CaptureWorld() => new()
     {
         IsWaterFrozen = _rendering.IsWaterFrozen,
-        IsPhysicsFrozen = _animation.SceneOwnsPhysics,
+        IsPhysicsFrozen = _rendering.IsPhysicsFrozen,
     };
 
     /// <summary>Saves the environment. Loading a scene also uses this to

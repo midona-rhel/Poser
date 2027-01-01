@@ -12,14 +12,15 @@ namespace Poser.Game.Cameras;
 public sealed class CameraTargetControl(
     IEntityBindings bindings, IVirtualCameraService cameras,
     IActorManager actors, IActorSpawnService spawns, ValueJournal journal, ICameraControl values,
-    IEntityHistoryResolver<IVirtualCamera>? history = null) : ICameraTargetControl
+    IEntityHistoryResolver<IVirtualCamera> history,
+    IEntityHistoryResolver<IActor> actorHistory) : ICameraTargetControl
 {
     private const string Unavailable = "The camera is no longer available.";
     private static Outcome Refused(string detail) => new(false, detail);
 
     private IVirtualCamera? Current(IVirtualCamera original)
     {
-        var current = history is null ? original : history.Resolve(original);
+        var current = history.Resolve(original);
         return current is { IsValid: true } ? current : null;
     }
     private IVirtualCamera? Resolve(CameraId id) =>
@@ -42,9 +43,8 @@ public sealed class CameraTargetControl(
     }
 
     private bool CanCenter(IVirtualCamera camera, ActorId? actor) =>
-        cameras.IsAvailable && !camera.IsLocked && camera.IsLive &&
-        camera.Kind != CameraKind.Free && camera.FixedPosition is null &&
-        actor is { } id && Resolve(id) is { } current && spawns.IsVisible(current);
+        camera.IsLive && actor is { } id && Resolve(id) is { } current && spawns.IsVisible(current)
+        && cameras.CenterRefusal(current) is null;
 
     public CameraTargetReading? Read(CameraId id)
     {
@@ -61,17 +61,14 @@ public sealed class CameraTargetControl(
     public Outcome Reconcile(CameraId id)
     {
         if (Resolve(id) is not { } camera) return Refused("The camera is no longer available.");
-        bool staleTarget = false;
-        if (camera.TargetActorId is { } target)
-        {
-            if (Resolve(target) is not { } current || !ReferenceEquals(current, camera.TargetActor))
-            {
-                ClearTargetActor(camera);
-                staleTarget = true;
-            }
-        }
-        else if (camera.IsTargetLocked)
-            ClearTargetActor(camera);
+        // When undo brings the followed actor back, the camera follows the
+        // actor undo restored in its place, as undo steps do. While the actor
+        // is gone nothing changes, and no undo step is added: removing the
+        // actor is the step.
+        if (camera.TargetActor is { } followed &&
+            actorHistory.Resolve(followed) is { } back && !ReferenceEquals(back, followed) &&
+            bindings.GetActorId(back) is { } backId)
+            cameras.SetTargetActor(camera, back, backId, camera.TargetActorName);
 
         var owner = TrackingActor(camera);
         // A retained native wrapper is never authority for a replacement generation.
@@ -82,13 +79,13 @@ public sealed class CameraTargetControl(
                 boneId.Skeleton.Actor != owner || !ReferenceEquals(Resolve(boneId), bone))
                 camera.TrackedBones.RemoveAt(i);
         }
-        return staleTarget ? Refused("Follow: the target actor is no longer available.") : new(true);
+        return new(true);
     }
 
     private Outcome Edit(CameraId id, Func<IVirtualCamera, Outcome> action)
     {
-        if (Resolve(id) is not { } camera || !cameras.IsAvailable)
-            return Refused("Camera controls are unavailable.");
+        if (Resolve(id) is not { } camera)
+            return Refused(Unavailable);
         if (camera.IsLocked) return Refused("Unlock the camera first.");
         return action(camera);
     }
@@ -172,13 +169,15 @@ public sealed class CameraTargetControl(
 
     public Outcome CenterTrackedActor(CameraId id)
     {
-        if (Resolve(id) is not { } camera || TrackingActor(camera) is not { } actor ||
-            !CanCenter(camera, actor)) return Refused("Center: the tracked actor cannot be framed.");
+        if (Resolve(id) is not { } camera || TrackingActor(camera) is not { } actor)
+            return Refused("Center: the camera follows no actor.");
+        if (!camera.IsLive) return Refused("Center: look through this camera first.");
         return CenterOnActor(actor);
     }
 
     public Outcome Recenter(CameraId id, SelectionId? selection) => Edit(id, camera =>
     {
+        if (!camera.IsLive) return Refused("Recenter: look through this camera first.");
         var reconciled = Reconcile(id);
         if (!reconciled.Success) return reconciled;
         if (camera.TargetActorId is { } target) return CenterOnActor(target);
@@ -219,8 +218,6 @@ public sealed class CameraTargetControl(
     /// target, or clears it.</summary>
     private bool SetTargetActor(IVirtualCamera camera, IActor actor, ActorId actorId, string displayName)
     {
-        if (camera.IsLocked)
-            return false;
         var before = FollowState.Read(camera);
         if (!cameras.SetTargetActor(camera, actor, actorId, displayName))
             return false;
@@ -242,35 +239,35 @@ public sealed class CameraTargetControl(
 
     /// <summary>What following an actor changes on a camera: the actor and
     /// whether the target is locked.</summary>
-    private readonly record struct FollowState(ActorId? Target, bool Locked)
+    private readonly record struct FollowState(IActor? Target, bool Locked)
     {
         public static FollowState Read(IVirtualCamera camera) =>
-            new(camera.TargetActorId, camera.TargetActorId is not null && camera.IsTargetLocked);
+            new(camera.TargetActor, camera.TargetActor is not null && camera.IsTargetLocked);
     }
 
     private Outcome PutFollow(IVirtualCamera original, FollowState state)
     {
         if (Current(original) is not { } live) return Refused(Unavailable);
-        var put = PutTarget(bindings, cameras, live, state.Target);
+        var put = PutTarget(bindings, cameras, actorHistory, live, state.Target);
         if (!put.Success) return put;
-        // Restore the lock only if the requested target was restored.
-        live.IsTargetLocked = state.Locked && live.TargetActorId == state.Target;
+        live.IsTargetLocked = state.Locked && state.Target is not null;
         return put;
     }
 
+    /// <summary>Puts back the actor an undo step recorded, or the actor undo
+    /// restored in its place.</summary>
     internal static Outcome PutTarget(IEntityBindings bindings, IVirtualCameraService cameras,
-        IVirtualCamera camera, ActorId? target)
+        IEntityHistoryResolver<IActor> actorHistory, IVirtualCamera camera, IActor? target)
     {
-        if (target is not { } id)
+        if (target is null)
         {
             cameras.ClearTargetActor(camera);
             return Outcome.Ok();
         }
-        // Missing targets are treated as a successful no-op; existing target state remains.
-        var resolved = bindings.Resolve(id);
-        if (!resolved.Success || resolved.Value is not { } actor)
-            return Outcome.Ok();
-        return cameras.SetTargetActor(camera, actor, id, actor.Name)
+        if (actorHistory.Resolve(target) is not { } current || bindings.GetActorId(current) is not { } id
+            || !ReferenceEquals(bindings.Resolve(id).Value, current))
+            return Refused("That actor is no longer in the scene.");
+        return cameras.SetTargetActor(camera, current, id, current.Name)
             ? Outcome.Ok() : Refused("The camera could not follow the actor.");
     }
 }

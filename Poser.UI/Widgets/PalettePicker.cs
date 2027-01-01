@@ -130,7 +130,7 @@ public sealed class PalettePicker
                     BackgroundColor = theme.Chrome.WeakOverlay,
                     BorderRadius = theme.Radii.Control * 0.5f,
                 });
-            if (hit.Clicked)
+            if (hit.Activated)
                 _picked = i;
             var color = _colors[i];
             float luminance = color.X * 0.299f + color.Y * 0.587f + color.Z * 0.114f;

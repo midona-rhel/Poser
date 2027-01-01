@@ -1,5 +1,4 @@
 using System.Numerics;
-using Dalamud.Plugin.Services;
 using Poser.Application.Presentation;
 using Poser.Application.Transforms;
 using Poser.Domain;
@@ -14,27 +13,25 @@ namespace Poser.Game.Cameras;
 public sealed class CameraControl : ICameraControl
 {
     private const string Unavailable = "The camera is no longer available.";
-    private const string ControlsUnavailable = "Camera controls are unavailable.";
     private readonly IEntityBindings _bindings;
-    private readonly IFramework _framework;
     private readonly IVirtualCameraService _cameras;
     private readonly ValueJournal _journal;
-    private readonly IEntityHistoryResolver<IVirtualCamera>? _history;
+    private readonly IEntityHistoryResolver<IVirtualCamera> _history;
     private readonly EntityValues<CameraId> _values;
+    private readonly IEntityHistoryResolver<IActor> _actorHistory;
 
-    public CameraControl(IEntityBindings bindings, IFramework framework, IVirtualCameraService cameras,
-        ValueJournal journal, IEntityHistoryResolver<IVirtualCamera>? history = null)
+    public CameraControl(IEntityBindings bindings, IVirtualCameraService cameras,
+        ValueJournal journal, IEntityHistoryResolver<IVirtualCamera> history,
+        IEntityHistoryResolver<IActor> actorHistory)
     {
+        _actorHistory = actorHistory;
         _bindings = bindings;
-        _framework = framework;
         _cameras = cameras;
         _journal = journal;
         _history = history;
-        // Allow changing the lock even when native camera controls are unavailable.
         _values = new(journal, new HandleValuePort<CameraId, IVirtualCamera>(Resolve, SelectionId.ForCamera,
             camera => camera.IsValid, history, CameraAccessors.Create(), Unavailable), Unavailable,
-            (camera, property) => property != CameraProperties.IsLocked && !cameras.IsAvailable
-                ? ControlsUnavailable : CameraProperties.RefuseWhileLocked(camera, property));
+            CameraProperties.RefuseWhileLocked);
     }
 
     private IVirtualCamera? Resolve(CameraId id) =>
@@ -42,14 +39,14 @@ public sealed class CameraControl : ICameraControl
 
     private IVirtualCamera? Current(IVirtualCamera original)
     {
-        var current = _history is null ? original : _history.Resolve(original);
+        var current = _history.Resolve(original);
         return current is { IsValid: true } ? current : null;
     }
 
     public CameraReading? Read(CameraId id) => Resolve(id) is { } c
-        ? new(id, _cameras.IsAvailable,
+        ? new(id,
             c.Name, c.Kind, c.IsLive, c.IsDefault, c.IsLocked,
-            c.Angle, c.Pan, c.Roll, c.Zoom, c.ZoomLimits, c.FoV,
+            c.Angle, c.Pan, c.Roll, c.Zoom, c.ZoomLimits, c.FoV, c.BaseFoV,
             c.PositionOffset, c.WorldPosition, c.FixedPosition,
             c.DisableCollision, c.DelimitCamera, c.IsPortraitMode,
             c.Position, c.Rotation, c.MovementEnabled, c.Move2D,
@@ -57,6 +54,25 @@ public sealed class CameraControl : ICameraControl
             c.Orthographic, c.OrthographicZoom,
             c.DefaultFoV, c.DefaultRoll, c.DefaultRotation)
         : null;
+
+    public DollyFrame? CaptureDolly(CameraId id, Vector2 viewportPoint)
+    {
+        if (Read(id) is not { CanDollyZoom: true } || Resolve(id) is not VirtualCamera camera ||
+            SceneDepth.Read(viewportPoint) is not { } depth) return null;
+        camera.DollyDepth = depth;
+        return camera.Dolly;
+    }
+
+    public Outcome DollyZoom(CameraId id, float offset, DollyFrame? start = null)
+    {
+        if (Read(id) is not { CanDollyZoom: true } view || Resolve(id) is not VirtualCamera camera)
+            return Outcome.Fail("Choose a live, unlocked perspective camera and unpin its position.");
+
+        if ((start ?? CaptureDolly(id, new Vector2(0.5f))) is not { } frame)
+            return Outcome.Fail("Point at a visible surface to set the dolly distance.");
+        return _values.Set(id, CameraProperties.DollyZoom,
+            frame.Zoom(camera.ViewBack, view.BaseFoV, offset, view.ZoomLimits));
+    }
 
     public void Seal() => _values.Seal();
 
@@ -68,8 +84,6 @@ public sealed class CameraControl : ICameraControl
 
     public Outcome Cycle(int delta)
     {
-        if (!_framework.IsInFrameworkUpdateThread || !_cameras.IsAvailable)
-            return new(false, ControlsUnavailable);
         var list = _cameras.Cameras;
         int current = -1;
         for (int i = 0; i < list.Count; i++)
@@ -97,34 +111,31 @@ public sealed class CameraControl : ICameraControl
     public Outcome ResetProperties(CameraId id)
     {
         if (Resolve(id) is not { } camera) return new(false, Unavailable);
-        if (!_cameras.IsAvailable) return new(false, ControlsUnavailable);
         if (camera.IsLocked) return new(false, "Unlock the camera first.");
         _journal.Seal();
         var before = ResetState.Read(camera);
         camera.ResetProperties();
         var after = ResetState.Read(camera);
-        // A service-based journal key keeps this entry in global history.
         _journal.Record((_cameras, camera), "Reset camera properties", before, after, state =>
         {
             if (Current(camera) is not { } live) return new(false, Unavailable);
-            CameraTargetControl.PutTarget(_bindings, _cameras, live, state.Target);
+            CameraTargetControl.PutTarget(_bindings, _cameras, _actorHistory, live, state.Target);
             state.Apply(live);
             return Outcome.Ok();
         }, () => Current(camera) is not null);
         return Outcome.Ok();
     }
 
-    // Only fields changed by the native reset belong to this edit. Do not use
-    // file import here: it changes the owned reset baseline and other settings.
+    // Keep the values reset changes. Importing a camera would also replace its saved defaults.
     private sealed record ResetState(
         Vector3 PositionOffset, Vector3? FixedPosition, Vector3 TargetOffset,
-        ActorId? Target, string TargetName, bool TargetLocked,
+        IActor? Target, string TargetName, bool TargetLocked,
         bool Collision, bool Delimit, bool Portrait, float Roll, float Zoom,
         float FoV, Vector2 Angle, Vector2 Pan, bool Orthographic,
         float OrthoZoom, float Speed, float Sensitivity)
     {
         public static ResetState Read(IVirtualCamera c) => new(
-            c.PositionOffset, c.FixedPosition, c.TargetOffset, c.TargetActorId,
+            c.PositionOffset, c.FixedPosition, c.TargetOffset, c.TargetActor,
             c.TargetActorName, c.IsTargetLocked, c.DisableCollision, c.DelimitCamera,
             c.IsPortraitMode, c.Roll, c.Zoom, c.FoV, c.Angle, c.Pan, c.Orthographic,
             c.OrthographicZoom, c.MovementSpeed, c.MouseSensitivity);
@@ -156,16 +167,12 @@ public sealed class CameraControl : ICameraControl
     public Outcome SetLive(CameraId id, bool value)
     {
         if (Resolve(id) is not { } camera) return new(false, Unavailable);
-        if (!_cameras.IsAvailable) return new(false, ControlsUnavailable);
-        // Lock protects framing, not switching views. Turning off a non-default
-        // camera returns to the existing game camera, never creates another.
-        var next = value ? camera : camera.IsDefault ? camera :
-            _cameras.Cameras.FirstOrDefault(c => c.IsDefault && c.IsValid);
-        if (next is null) return new(false, "The main camera is unavailable.");
+        // Lock protects framing, not switching views. Turning off a camera
+        // goes back to the Main Camera, which GPose always has.
+        var next = value || camera.IsDefault ? camera : _cameras.Cameras.First(c => c.IsDefault);
         var before = _cameras.LiveCamera;
         if (ReferenceEquals(before, next)) return Outcome.Ok();
         _cameras.SetLive(next);
-        // A service-based journal key keeps this entry in global history.
         _journal.Record(_cameras, "Switch camera", before, next, ValueWrites.Unchecked<IVirtualCamera?>(target =>
         {
             if (target is not null && Current(target) is { } live)

@@ -79,6 +79,24 @@ internal sealed unsafe class SpawnTransaction
         string? name = null,
         CompanionKind? kind = null)
     {
+        SpawnNativeDescriptor? source;
+        try
+        {
+            source = _native.ResolveActor(sourceAddress);
+        }
+        catch (Exception ex)
+        {
+            refusal = $"The source actor could not be resolved: {ex.Message}";
+            _log?.Warning(refusal);
+            return null;
+        }
+        if (inheritSource && source is null)
+        {
+            refusal = "The source actor is no longer available.";
+            _log?.Warning(refusal);
+            return null;
+        }
+
         SpawnOwnershipRecord? ownership = null;
         refusal = null;
         try
@@ -114,6 +132,12 @@ internal sealed unsafe class SpawnTransaction
             }
 
             ownership.Resolve(descriptor.Value);
+            void CheckSource()
+            {
+                if (inheritSource && source is { } expected && _native.ResolveByIndex(expected.Index) != expected)
+                    throw new InvalidOperationException("The source actor changed during duplication.");
+            }
+            CheckSource();
             _applySpawnMutations(
                 ownership,
                 sourceAddress,
@@ -121,37 +145,39 @@ internal sealed unsafe class SpawnTransaction
                 name ?? SpawnNames.ForSlot(descriptor.Value.Index));
             // Defer collection assignment until the next tick, before drawing.
             // Copy the current appearance and equipment flags synchronously.
-            if (sourceAddress != nint.Zero
-                && _native.ResolveActor(sourceAddress) is { } flagSource)
+            if (source is { } flagSource)
             {
                 _native.CopyDrawnAppearance(flagSource, descriptor.Value);
                 _native.CopyEquipmentVisibility(flagSource, descriptor.Value);
             }
             var seeded = descriptor.Value;
-            var appearanceSource = inheritSource ? _native.ResolveActor(sourceAddress) : null;
             void PrepareDraw()
             {
                 if (!_poller.IsCallbackCurrent(ownership.Token, seeded)) return;
+                CheckSource();
                 InheritSourceCollection(ownership, sourceAddress, seeded, inheritSource);
                 if (_spawnAppearance is not null)
                 {
                     EnsureCurrent(ownership);
+                    CheckSource();
                     // Both ModelData and BaseData can outlive this slot's occupant.
                     // A duplicate must replace the former from its source rather
                     // than reverting to a possibly stale BaseData snapshot.
-                    var reset = inheritSource
-                        ? appearanceSource is { } original && _native.ResolveActor(sourceAddress) == original
-                            ? _spawnAppearance.CopySpawnAppearance(sourceAddress, seeded.Address)
-                            : IntegrationResult.Fail("The duplicate's appearance source is no longer available.")
+                    var copied = inheritSource
+                        ? _spawnAppearance.CopySpawnAppearance(sourceAddress, seeded.Address)
                         : _spawnAppearance.ResetSpawnAppearance(seeded.Address);
-                    if (!reset.Success)
-                        _log?.Warning($"ActorSpawnService: spawn appearance could not be initialized: {reset.Detail}");
+                    if (!copied.Success)
+                        _log?.Warning($"ActorSpawnService: spawn appearance could not be initialized: {copied.Detail}");
                 }
             }
             if (_framework is null)
                 PrepareDraw();
             else
-                _framework.RunOnTick(PrepareDraw, delayTicks: 1);
+                _framework.RunOnTick(() =>
+                {
+                    try { PrepareDraw(); }
+                    catch (Exception ex) { RollBack(ownership, ex); }
+                }, delayTicks: 1);
             DrawWhenReady(ownership, descriptor.Value);
 
             _log?.Debug($"ActorSpawnService: Spawned clone at index {descriptor.Value.Index}");
@@ -204,32 +230,19 @@ internal sealed unsafe class SpawnTransaction
                 _log?.Error($"ActorSpawnService: Failed to spawn clone: {ex.Message}");
             }
             else
-            {
-                var deleted = _cleanup.TryDelete(ownership);
-                _log?.Error($"ActorSpawnService: Failed to spawn clone: {ex.Message}");
-                if (deleted)
-                {
-                    // The transaction refreshed the actor list mid-flight, so a
-                    // wrapper for the object we just deleted is still published.
-                    // DestroyActor refreshes after its delete for the same
-                    // reason; the rollback arm owes the list the same repair
-                    // rather than leaving a dead wrapper until the next scan.
-                    // Guarded because this runs from a catch arm: the refresh
-                    // publishes, and a faulting subscriber must not replace the
-                    // spawn failure with a second, unrelated exception.
-                    try
-                    {
-                        _actorManager.RefreshActors();
-                    }
-                    catch (Exception refreshEx)
-                    {
-                        _log?.Error(
-                            $"ActorSpawnService: rollback refresh failed; a deleted wrapper may persist until the next scan: {refreshEx.Message}");
-                    }
-                }
-            }
+                RollBack(ownership, ex);
             return null;
         }
+    }
+
+    private void RollBack(SpawnOwnershipRecord ownership, Exception error)
+    {
+        _log?.Error($"ActorSpawnService: Failed to spawn clone: {error.Message}");
+        if (!_cleanup.TryDelete(ownership))
+            return;
+        // A wrapper may already be visible when the deferred copy fails.
+        try { _actorManager.RefreshActors(); }
+        catch (Exception ex) { _log?.Error($"ActorSpawnService: rollback refresh failed: {ex.Message}"); }
     }
 
     private void ScheduleCreateRecovery(SpawnOwnershipRecord ownership)
@@ -289,7 +302,6 @@ internal sealed unsafe class SpawnTransaction
         if (ownership.Descriptor is not { } descriptor)
             throw new InvalidOperationException("Spawned object has no resolved identity");
         var newObject = (GameObject*)descriptor.Address;
-        EnsureCurrent(ownership);
         var newCharacter = (Character*)newObject;
 
         // Set a name for the character (like Brio does).
@@ -345,9 +357,8 @@ internal sealed unsafe class SpawnTransaction
         SpawnNativeDescriptor descriptor,
         bool inheritSource)
     {
-        if (_collections is null || sourceAddress == nint.Zero)
+        if (_collections is null)
             return;
-        EnsureCurrent(ownership);
         IntegrationResult result;
         try
         {

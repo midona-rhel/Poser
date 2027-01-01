@@ -4,7 +4,7 @@ using System.Linq;
 using Dalamud.Plugin.Services;
 using Poser.Domain.Identity;
 using Poser.Application.Events;
-using Poser.Application.Lifecycle;
+using Poser.Application.Scene;
 using Poser.Game.Core;
 using Poser.Game.Entities;
 using Poser.Game.Services;
@@ -15,54 +15,30 @@ namespace Poser.Game;
 internal sealed record ActorDrawInvalidatedEvent(EntityId Actor, nint Address) : IEvent;
 
 /// <summary>
-/// Slot-aware skeleton discovery and caching. Skeletons cache per
-/// (actor, slot); an entry is reused only while its actor binding AND its
-/// slot's native CharacterBase are unchanged, so sheathing, redraws, and
-/// equipment replacement release exactly that slot.
-///
-/// <para>Changes are discovered wherever a skeleton is asked for, including
-/// inside the native bone hooks, so they are queued and published on the next
-/// framework update instead: no subscriber ever runs inside the game's
-/// physics or render phase.</para>
+/// Cache each skeleton while its actor and character base remain current.
+/// Bone hooks only request a refresh. The framework update reads the new bindings.
 /// </summary>
 public class SkeletonService : ISkeletonService
 {
     private readonly IPluginLog _log;
-    private readonly IGPoseService _gPoseService;
     private readonly IEventBus _eventBus;
     private readonly IActorManager _actors;
-    private readonly IFramework _framework;
+    private readonly CoalescedRefresh _refresh;
     private readonly Dictionary<(EntityId Actor, PoseSlot Slot), Skeleton> _skeletons = new();
-    private readonly Dictionary<(EntityId Actor, PoseSlot Slot), bool> _changed = new();
 
     private readonly Application.Settings.ConfigurationService _configuration;
 
-    public SkeletonService(IPluginLog log, IGPoseService gPoseService, IEventBus eventBus, IActorManager actors, IFramework framework, Application.Settings.ConfigurationService configuration)
+    public SkeletonService(IPluginLog log, IEventBus eventBus, IActorManager actors, CoalescedRefresh refresh, Application.Settings.ConfigurationService configuration)
     {
-        _framework = framework;
+        _refresh = refresh;
         _configuration = configuration;
         _log = log;
-        _gPoseService = gPoseService;
         _eventBus = eventBus;
         _actors = actors;
 
         _eventBus.Subscribe<GPoseStateChangedEvent>(OnGPoseStateChanged);
         _eventBus.Subscribe<ActorListChangedEvent>(OnActorListChanged);
         _eventBus.Subscribe<ActorDrawInvalidatedEvent>(OnDrawInvalidated);
-        _framework.Update += PublishChanges;
-    }
-
-    private void Changed(EntityId actor, PoseSlot slot, bool present) =>
-        _changed[(actor, slot)] = present;
-
-    private void PublishChanges(IFramework framework)
-    {
-        if (_changed.Count == 0)
-            return;
-        var changes = _changed.ToArray();
-        _changed.Clear();
-        foreach (var (key, present) in changes)
-            _eventBus.Publish(new SkeletonChangedEvent(key.Actor, key.Slot, present));
     }
 
     public ISkeleton? GetSkeleton(IActor actor) =>
@@ -92,7 +68,7 @@ public class SkeletonService : ISkeletonService
                 skeleton.HasCurrentNativeLayout())
             {
                 if (skeleton.RefreshBoneFilters())
-                    Changed(actor.Id, slot, true);
+                    _refresh.Request();
                 return skeleton;
             }
 
@@ -102,7 +78,7 @@ public class SkeletonService : ISkeletonService
                 _log.Debug(
                     $"Skeleton released for {actor.Name} {slot}: the slot has no character base");
                 ReleaseSkeleton(key, skeleton);
-                Changed(actor.Id, slot, false);
+                _refresh.Request();
                 return null;
             }
 
@@ -121,12 +97,12 @@ public class SkeletonService : ISkeletonService
             skeleton.Refresh();
             if (skeleton.IsValid)
             {
-                Changed(actor.Id, slot, true);
+                _refresh.Request();
                 return skeleton;
             }
 
             ReleaseSkeleton(key, skeleton);
-            Changed(actor.Id, slot, false);
+            _refresh.Request();
         }
 
         if (currentBase == nint.Zero)
@@ -140,7 +116,7 @@ public class SkeletonService : ISkeletonService
                 owner => _actors.IsAvailable(owner)
                     ? (nint)SlotCharacterBases.Resolve(owner.Address, slot) : nint.Zero,
                 () => _configuration.Config.Skeleton.ShowAllVieraEars,
-                () => _configuration.Config.Skeleton.ShowFriendlyBoneNames);
+                () => _configuration.Visual.Skeleton.ShowFriendlyBoneNames);
             if (skeleton.IsValid)
             {
                 _skeletons[key] = skeleton;
@@ -149,7 +125,7 @@ public class SkeletonService : ISkeletonService
                     actorBase.AttachChild(skeleton);
 
                 _log.Debug($"Created {slot} skeleton for {actor.Name} with {skeleton.Bones.Count} bones");
-                Changed(actor.Id, slot, true);
+                _refresh.Request();
                 return skeleton;
             }
         }
@@ -236,16 +212,12 @@ public class SkeletonService : ISkeletonService
     {
         foreach (var (key, skeleton) in _skeletons.ToArray())
             if (key.Actor == e.Actor && skeleton.Actor.Address == e.Address)
-            {
                 ReleaseSkeleton(key, skeleton);
-                Changed(key.Actor, key.Slot, false);
-            }
-        Changed(e.Actor, PoseSlot.Character, false);
+        _refresh.Request();
     }
 
     public void Dispose()
     {
-        _framework.Update -= PublishChanges;
         _eventBus.Unsubscribe<GPoseStateChangedEvent>(OnGPoseStateChanged);
         _eventBus.Unsubscribe<ActorListChangedEvent>(OnActorListChanged);
         _eventBus.Unsubscribe<ActorDrawInvalidatedEvent>(OnDrawInvalidated);

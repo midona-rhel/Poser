@@ -1,5 +1,4 @@
-using System.Reflection;
-using System.Runtime.InteropServices;
+using NSubstitute;
 using Dalamud.Game;
 using Dalamud.Game.ClientState.Objects;
 using Dalamud.Game.ClientState.Objects.Types;
@@ -8,15 +7,14 @@ using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game.Character;
 using FFXIVClientStructs.FFXIV.Client.Game.Control;
 using Poser.Game;
-
 using Poser.Domain.Scene;
-
 using Poser.Application.Viewport;
 using Poser.Application.Events;
 using Poser.Application.Lifecycle;
 using Poser.Game.Entities;
 using Poser.Game.Services;
 using StableActorId = Poser.Domain.Identity.ActorId;
+using Poser.Game.Core;
 
 namespace Poser.Game.Tests.Runtime;
 
@@ -25,29 +23,25 @@ public sealed class GazeCapabilityTests
     [Fact]
     public void Character_target_writes_use_the_gpose_clone_not_the_overworld_original()
     {
-        using var scene = GazeScene.Create();
+        using var scene = new GazeScene();
 
         scene.Service.SetGazeTarget(scene.Actor, scene.Target);
         scene.Service.SetGazeParts(scene.Actor, GazeTargetType.None);
         scene.Service.SetGazeParts(scene.Actor, GazeTargetType.Head);
 
-        Assert.NotEqual(scene.CloneAddress, scene.OriginalAddress);
-        Assert.Equal(
-            scene.OriginalAddress,
-            scene.ObjectTable.SearchById(GazeScene.ActorId)!.Address);
         // Untoggling every channel clears the imposed id; retoggling restores it.
         Assert.Equal(
             new ulong[] { GazeScene.TargetId, 0, GazeScene.TargetId },
             scene.Factory.WrittenTargetIds());
         Assert.All(
             scene.WrittenAddresses(),
-            address => Assert.Equal(scene.CloneAddress, address));
+            address => Assert.Equal(scene.Actor.Address, address));
     }
 
     [Fact]
     public void A_despawned_remembered_target_is_kept_by_id_and_stops_enforcing()
     {
-        using var scene = GazeScene.Create();
+        using var scene = new GazeScene();
         scene.Service.SetGazeTarget(scene.Actor, scene.Target);
 
         scene.DespawnTarget();
@@ -76,7 +70,7 @@ public sealed class GazeCapabilityTests
     [Fact]
     public void Two_clones_sharing_a_game_object_id_hold_independent_gaze()
     {
-        using var scene = GazeScene.Create();
+        using var scene = new GazeScene();
 
         // The twin shares the source's GameObjectId but has its own stable actor ID.
         // It must remain a valid target for the source actor.
@@ -97,11 +91,13 @@ public sealed class GazeCapabilityTests
     [Fact]
     public void Leaving_GPose_and_reset_then_dispose_release_everything_once()
     {
-        using var scene = GazeScene.Create();
+        using var scene = new GazeScene();
         scene.Service.SetGazeTarget(scene.Actor, scene.Target);
+        scene.Factory.EventBus.Publish(new GPoseExitingEvent());
         scene.Factory.EventBus.Publish(new GPoseStateChangedEvent(false));
 
-        Assert.Equal(new ulong[] { GazeScene.TargetId }, scene.Factory.WrittenTargetIds());
+        // Leaving GPose (or Poser unloading inside it) takes back the target gaze set.
+        Assert.Equal(new ulong[] { GazeScene.TargetId, 0 }, scene.Factory.WrittenTargetIds());
         Assert.Equal(GazeTargetType.None, scene.Released());
 
         scene.Service.ResetGaze(scene.Actor);
@@ -111,281 +107,96 @@ public sealed class GazeCapabilityTests
         Assert.Equal(1, Assert.IsType<TestHook>(Assert.Single(scene.Factory.Hooks)).DisposeCount);
     }
 
-    /// <summary>
-    /// Simulates an overworld actor and its GPose clone with the same GameObjectId
-    /// but different object-table indices and addresses. Zeroed native storage
-    /// supports direct field reads; the injected factory records target writes.
-    /// </summary>
     private sealed class GazeScene : IDisposable
     {
-        public const ulong ActorId = 0x1001;
         public const ulong TargetId = 0x1002;
         public const ulong SecondId = 0x1003;
+        private const ulong SharedId = 0x1001;
+        private readonly IEntityBindings _bindings = Substitute.For<IEntityBindings>();
+        private readonly IObjectTable _table = Substitute.For<IObjectTable>();
+        private readonly List<IGameObject> _bodies = [];
+        private readonly StableActorId _targetKey = StableActorId.New();
+        private readonly StableActorId _actorKey = StableActorId.New();
+        public StableActorId TwinKey { get; } = StableActorId.New();
+        public TestNativeFactory Factory { get; } = new();
+        public GazeService Service { get; }
+        public IActor Actor { get; }
+        public IActor Target { get; }
+        public IActor Second { get; }
+        public IActor Twin { get; }
 
-        public const int OriginalIndex = 3;   // overworld original of the source
-        public const int CloneIndex = 201;
-        public const int TargetIndex = 202;
-        public const int SecondIndex = 203;
-        public const int TwinIndex = 204;    // a second clone of the source
-
-        private readonly List<nint> _blocks = new();
-
-        /// <summary>The dictionary instance the object-table proxy reads,
-        /// so removing a row here is what the service observes.</summary>
-        private Dictionary<int, FakeGameObject> _slots = new();
-
-        public required GazeService Service { get; init; }
-        public required TestNativeFactory Factory { get; init; }
-
-        /// <summary>The source actor at its GPose clone address.</summary>
-        public required IActor Actor { get; init; }
-        public required IActor Target { get; init; }
-        public required IActor Second { get; init; }
-        public required IActor Twin { get; init; }
-        public required StableActorId ActorKey { get; init; }
-        public required StableActorId TwinKey { get; init; }
-
-        /// <summary>The fake table, exposed to verify that the two actors share a game ID.</summary>
-        public required IObjectTable ObjectTable { get; init; }
-
-        public nint CloneAddress => _slots[CloneIndex].Address;
-        public nint OriginalAddress => _slots[OriginalIndex].Address;
-
-        public static GazeScene Create() =>
-            new GazeSceneBuilder(new TestNativeFactory()).Build();
-
-        internal static GazeScene From(
-            GazeService service,
-            TestNativeFactory factory,
-            List<nint> blocks,
-            Dictionary<int, FakeGameObject> slots,
-            IActor actor,
-            IActor target,
-            IActor second,
-            IActor twin,
-            Func<IActor, StableActorId> key,
-            nint targetBlock,
-            IObjectTable objectTable)
+        public GazeScene()
         {
-            var scene = new GazeScene
-            {
-                Service = service,
-                Factory = factory,
-                Actor = actor,
-                Target = target,
-                Second = second,
-                Twin = twin,
-                ActorKey = key(actor),
-                TwinKey = key(twin),
-                TargetBlock = targetBlock,
-                ObjectTable = objectTable,
-            };
-            scene._blocks.AddRange(blocks);
-            scene._slots = slots;
-            return scene;
+            // Searching by game ID would find the original outside GPose.
+            var original = Body(SharedId, 3);
+            _table.SearchById(SharedId).Returns(original);
+            _table.GetEnumerator().Returns(_ => _bodies.GetEnumerator());
+            Actor = Bind(_actorKey, Body(SharedId, 201));
+            Target = Bind(_targetKey, Body(TargetId, 202));
+            Second = Bind(StableActorId.New(), Body(SecondId, 203));
+            Twin = Bind(TwinKey, Body(SharedId, 204));
+            Service = new GazeService(
+                Substitute.For<IGPoseService>(), Substitute.For<ICameraProjection>(), _table,
+                Factory.EventBus, Substitute.For<ISigScanner>(), Substitute.For<IGameInteropProvider>(),
+                Substitute.For<IPluginLog>(), null, Factory, _bindings,
+                new Poser.Game.Posing.GazePoseFrames(Substitute.For<ISkeletonService>()));
         }
 
-        /// <summary>The channels the detour would enforce on its next pass.</summary>
-        public GazeTargetType Written() => Service.WrittenParts(ActorKey);
+        // Gaze reads position and rotation directly from the character address.
+        private readonly List<byte[]> _storage = [];
 
-        /// <summary>The gaze channels waiting to be disabled by the detour.</summary>
-        public GazeTargetType Released() => Service.PendingRelease(ActorKey);
+        private unsafe IGameObject Body(ulong id, ushort index)
+        {
+            var bytes = GC.AllocateArray<byte>(0x2000, pinned: true);
+            _storage.Add(bytes);
+            var body = Substitute.For<IGameObject>();
+            fixed (byte* address = bytes)
+                body.Address.Returns((nint)address);
+            body.IsValid().Returns(true);
+            body.GameObjectId.Returns(id);
+            body.ObjectIndex.Returns(index);
+            _bodies.Add(body);
+            _table.CreateObjectReference(body.Address).Returns(body);
+            return body;
+        }
 
-        /// <summary>Every address a character-target write landed on.</summary>
-        public nint[] WrittenAddresses() =>
-            Factory.TargetWrites.ConvertAll(write => write.Address).ToArray();
+        private IActor Bind(StableActorId key, IGameObject body)
+        {
+            var actor = Substitute.For<IActor>();
+            var address = body.Address;
+            actor.Address.Returns(address);
+            _bindings.GetActorId(actor).Returns(key);
+            _bindings.Resolve(key).Returns(new BindingResult<IActor>(BindingStatus.Success, actor));
+            return actor;
+        }
 
-        /// <summary>The pass the scene lifecycle runs after a binding commit.</summary>
-        public void Reconcile() => Service.Reconcile();
+        public GazeTargetType Written() => Service.WrittenParts(_actorKey);
+        public GazeTargetType Released() => Service.PendingRelease(_actorKey);
+        public IEnumerable<nint> WrittenAddresses() => Factory.TargetWrites.Select(write => write.Address);
 
-        /// <summary>Removes the target from the fake table, then checks saved targets.</summary>
         public void DespawnTarget()
         {
-            _slots.Remove(TargetIndex);
-            Reconcile();
+            _bodies.RemoveAll(body => body.Address == Target.Address);
+            _bindings.Resolve(_targetKey).Returns(new BindingResult<IActor>(BindingStatus.Missing));
+            Service.Reconcile();
         }
 
-        /// <summary>Replaces the target row with a new object sharing its game ID.
-        /// The fake binding still points to the previous object and must fail.</summary>
         public void RespawnTargetUnderTheSameId()
         {
-            _slots[TargetIndex] = new FakeGameObject(TargetId, TargetIndex, TargetBlock);
-            Reconcile();
+            Bind(StableActorId.New(), Body(TargetId, 202));
+            Service.Reconcile();
         }
-
-        internal nint TargetBlock { get; init; }
 
         public void Dispose()
         {
             Service.Dispose();
-            foreach (var block in _blocks)
-                Marshal.FreeHGlobal(block);
-            _blocks.Clear();
-        }
-    }
-
-    /// <summary>Builds the scene's proxies; separated so the shared slot table
-    /// is captured by the object-table proxy before construction.</summary>
-    private sealed class GazeSceneBuilder(TestNativeFactory factory)
-    {
-        public GazeScene Build()
-        {
-            var blocks = new List<nint>();
-            var slots = new Dictionary<int, FakeGameObject>();
-            var byAddress = new Dictionary<nint, FakeGameObject>();
-
-            FakeGameObject Add(ulong id, int index)
-            {
-                // Zeroed native storage: the service reads GameObject
-                // Position/Rotation for its Position/Forward seeds.
-                var block = Marshal.AllocHGlobal(0x2000);
-                for (int i = 0; i < 0x2000; i++)
-                    Marshal.WriteByte(block, i, 0);
-                blocks.Add(block);
-
-                var obj = new FakeGameObject(id, index, block);
-                slots[index] = obj;
-                byAddress[block] = obj;
-                return obj;
-            }
-
-            static IActor ActorAt(FakeGameObject obj)
-            {
-                var actor = NewProxy<IActor>();
-                ((DefaultProxy)(object)actor).Overrides["get_Address"] = obj.Address;
-                return actor;
-            }
-
-            // The source exists twice under ONE GameObjectId: the overworld
-            // original first (lower index, so SearchById reaches it first) and
-            // the GPose clone second.
-            Add(GazeScene.ActorId, GazeScene.OriginalIndex);
-            var clone = Add(GazeScene.ActorId, GazeScene.CloneIndex);
-            var target = Add(GazeScene.TargetId, GazeScene.TargetIndex);
-            var second = Add(GazeScene.SecondId, GazeScene.SecondIndex);
-            var twin = Add(GazeScene.ActorId, GazeScene.TwinIndex);
-
-            // The registry: one stable id per actor, resolving only while the
-            // exact object it was bound to still holds its slot.
-            var bound = new Dictionary<StableActorId, (IActor Actor, FakeGameObject Body, int Index)>();
-            var keys = new Dictionary<IActor, StableActorId>(ReferenceEqualityComparer.Instance);
-            IActor Bound(FakeGameObject obj, int index)
-            {
-                var actor = ActorAt(obj);
-                var id = StableActorId.New();
-                bound[id] = (actor, obj, index);
-                keys[actor] = id;
-                return actor;
-            }
-            var bindings = NewProxy<IEntityBindings>();
-            var bindingProxy = (DefaultProxy)(object)bindings;
-            bindingProxy.Handlers["GetActorId"] = args =>
-                args?[0] is IActor actor && keys.TryGetValue(actor, out var id) ? id : null;
-            bindingProxy.Handlers["Resolve"] = args =>
-                args?[0] is StableActorId id
-                && bound.TryGetValue(id, out var entry)
-                && slots.TryGetValue(entry.Index, out var live)
-                && ReferenceEquals(live, entry.Body)
-                    ? new BindingResult<IActor>(BindingStatus.Success, entry.Actor)
-                    : new BindingResult<IActor>(BindingStatus.Missing);
-
-            var objectTable = NewProxy<IObjectTable>();
-            var proxy = (DefaultProxy)(object)objectTable;
-            proxy.Handlers["CreateObjectReference"] = args =>
-                args?[0] is nint address && byAddress.TryGetValue(address, out var found)
-                    ? found.Wrapper
-                    : null;
-            // Return the lower-index overworld actor for this shared game ID.
-            // Gaze writes must resolve the intended clone through its stable binding.
-            proxy.Handlers["SearchById"] = args =>
-            {
-                if (args?[0] is not ulong id)
-                    return null;
-                var indices = new List<int>(slots.Keys);
-                indices.Sort();
-                foreach (var index in indices)
-                    if (slots[index].Id == id)
-                        return slots[index].Wrapper;
-                return null;
-            };
-            proxy.Handlers["get_Item"] = args =>
-                args?[0] is int index && slots.TryGetValue(index, out var slot)
-                    ? slot.Wrapper
-                    : null;
-
-            var service = new GazeService(
-                NewProxy<IGPoseService>(),
-                NewProxy<ICameraProjection>(),
-                objectTable,
-                factory.EventBus,
-                NewProxy<ISigScanner>(),
-                NewProxy<IGameInteropProvider>(),
-                NewProxy<IPluginLog>(),
-                framework: null,
-                factory,
-                bindings);
-
-            return GazeScene.From(
-                service, factory, blocks, slots,
-                Bound(clone, GazeScene.CloneIndex), Bound(target, GazeScene.TargetIndex),
-                Bound(second, GazeScene.SecondIndex), Bound(twin, GazeScene.TwinIndex),
-                actor => keys[actor], target.Address, objectTable);
-        }
-    }
-
-    /// <summary>One object-table row: a stable id, an object index and the
-    /// address the service resolves it by. Two rows may share an id.</summary>
-    internal sealed class FakeGameObject
-    {
-        public FakeGameObject(ulong id, int index, nint address)
-        {
-            Id = id;
-            Address = address;
-            Wrapper = NewProxy<IGameObject>();
-            var proxy = (DefaultProxy)(object)Wrapper;
-            proxy.Overrides["get_GameObjectId"] = id;
-            proxy.Overrides["get_ObjectIndex"] = (ushort)index;
-            proxy.Overrides["get_Address"] = address;
-            proxy.Overrides["IsValid"] = true;
-        }
-
-        public ulong Id { get; }
-        public nint Address { get; }
-        public IGameObject Wrapper { get; }
-    }
-
-    private static T NewProxy<T>() where T : class =>
-        DispatchProxy.Create<T, DefaultProxy>();
-
-    public class DefaultProxy : DispatchProxy
-    {
-        /// <summary>Constant answers by member name (property getters included
-        /// as get_Xxx).</summary>
-        public Dictionary<string, object?> Overrides { get; } = new();
-
-        /// <summary>Answers computed from the call's arguments.</summary>
-        public Dictionary<string, Func<object?[]?, object?>> Handlers { get; } = new();
-
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
-        {
-            if (targetMethod?.Name is { } name)
-            {
-                if (Overrides.TryGetValue(name, out var constant))
-                    return constant;
-                if (Handlers.TryGetValue(name, out var handler))
-                    return handler(args);
-            }
-            if (targetMethod?.ReturnType == typeof(void))
-                return null;
-            if (targetMethod?.ReturnType is { IsValueType: true } type)
-                return Activator.CreateInstance(type);
-            return null;
+            GC.KeepAlive(_storage);
         }
     }
 
     internal sealed class TestNativeFactory : IGazeNativeFactory
     {
-        public TestEventBus EventBus { get; } = new();
+        public EventBus EventBus { get; } = new(null!);
         public List<IGazeHook> Hooks { get; } = new();
 
         /// <summary>Character-target ID writes in call order, including zero to clear.</summary>
@@ -421,34 +232,5 @@ public sealed class GazeCapabilityTests
         public unsafe nint Original(ContainerInterface* args) => 0;
 
         public void Dispose() => DisposeCount++;
-    }
-
-    internal sealed class TestEventBus : IEventBus
-    {
-        private readonly Dictionary<Type, List<Delegate>> _handlers = new();
-
-        public void Subscribe<T>(Action<T> handler) where T : IEvent
-        {
-            if (!_handlers.TryGetValue(typeof(T), out var list))
-                _handlers[typeof(T)] = list = new List<Delegate>();
-            list.Add(handler);
-        }
-
-        public void Unsubscribe<T>(Action<T> handler) where T : IEvent
-        {
-            if (_handlers.TryGetValue(typeof(T), out var list))
-                list.Remove(handler);
-        }
-
-        // Deliver the event to exercise the service's GPose-exit subscription.
-        public void Publish<T>(T evt) where T : IEvent
-        {
-            if (!_handlers.TryGetValue(typeof(T), out var list))
-                return;
-            foreach (var handler in list.ToArray())
-                ((Action<T>)handler)(evt);
-        }
-
-        public void Dispose() { }
     }
 }

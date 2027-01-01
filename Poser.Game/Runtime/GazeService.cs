@@ -98,7 +98,7 @@ public unsafe class GazeService : IDisposable
         IFramework? framework,
         IGazeNativeFactory nativeFactory,
         IEntityBindings bindings,
-        Poser.Game.Posing.GazePoseFrames? gazeFrames = null)
+        Poser.Game.Posing.GazePoseFrames gazeFrames)
     {
         _bindings = bindings;
         _cameraService = cameraService;
@@ -106,7 +106,7 @@ public unsafe class GazeService : IDisposable
         _eventBus = eventBus;
         _log = log;
         _framework = framework;
-        _gazeFrames = gazeFrames ?? new();
+        _gazeFrames = gazeFrames;
         _driver = new GazeNativeDriver(
             gPoseService, cameraService, objectTable, log, _store, _gazeFrames, nativeFactory,
             () => IsAvailable, () => OnOwnerThread);
@@ -160,6 +160,7 @@ public unsafe class GazeService : IDisposable
             _isAvailable = true;
 
             _eventBus.Subscribe<GPoseStateChangedEvent>(OnGPoseStateChanged);
+            _eventBus.Subscribe<GPoseExitingEvent>(OnGPoseExiting);
             _eventBus.Subscribe<ActorListChangedEvent>(OnActorListChanged);
             _subscribed = true;
         }
@@ -236,6 +237,34 @@ public unsafe class GazeService : IDisposable
         return body != null;
     }
 
+    /// <summary>The game's "no target" value.</summary>
+    private const ulong NoGameTarget = 0xE0000000;
+
+    /// <summary>The character's game target, which the game turns the head toward;
+    /// null when it has none.</summary>
+    public ulong? GameTargetOf(IActor actor)
+    {
+        if (!Resolve(actor, out _, out var body) || !CanWriteCharacter(body))
+            return null;
+        ulong target = ((Character*)body.Address)->TargetId;
+        return target is 0 or NoGameTarget ? null : target;
+    }
+
+    /// <summary>The id a game target uses to name this actor.</summary>
+    public ulong? GameObjectIdOf(IActor actor) =>
+        Resolve(actor, out _, out var body) && CanWriteCharacter(body) ? body.GameObjectId : null;
+
+    /// <summary>Sets the character's game target; 0 clears it.</summary>
+    public Outcome SetGameTarget(IActor actor, ulong target)
+    {
+        if (!Resolve(actor, out _, out var body) || !CanWriteCharacter(body))
+            return Outcome.Fail("This actor is no longer resolvable.");
+        if (!OnOwnerThread)
+            return Outcome.Fail("The game target can only change on the game thread.");
+        _driver.WriteCharacterTarget(body, target);
+        return Outcome.Ok();
+    }
+
     /// <summary>Snapshot of the actor's managed gaze state.</summary>
     public GazeState GetGazeState(IActor actor)
     {
@@ -248,7 +277,6 @@ public unsafe class GazeService : IDisposable
             return _store.TryGet(id, out var entry)
                 ? new GazeState
                 {
-                    PoseAware = entry.PoseAware,
                     Mode = entry.Mode,
                     Active = EffectiveMode(entry) != GazeTargetMode.None,
                     TargetStale = entry.TargetStale,
@@ -277,7 +305,6 @@ public unsafe class GazeService : IDisposable
             if (settings.Mode == GazeTargetMode.Entity && entry.TargetActor != null && entry.TargetStale)
                 return StaleRefusal(entry);
             entry.Mode = settings.Mode;
-            entry.PoseAware = settings.PoseAware;
             entry.Parts = settings.TargetType;
             entry.Position = settings.Position;
             ClearPartLock(entry, GazeTargetType.All);
@@ -300,16 +327,6 @@ public unsafe class GazeService : IDisposable
         return Outcome.Ok();
     }
 
-    public Outcome SetPoseAware(IActor actor, bool enabled)
-    {
-        if (!IsAvailable) return Unavailable();
-        if (!Resolve(actor, out var id, out var gameObject))
-            return Outcome.Fail("This actor is no longer resolvable.");
-        lock (_store.Sync) _store.Bind(id, gameObject.Address).PoseAware = enabled;
-        if (!enabled) _gazeFrames.Request(actor.Address, false);
-        _eventBus.Publish(new GazeStateChangedEvent());
-        return Outcome.Ok();
-    }
 
     /// <summary>
     /// Changes the gaze mode. Enabling a mode with no participating parts enables all
@@ -322,7 +339,7 @@ public unsafe class GazeService : IDisposable
             return Unavailable();
         if (!Resolve(actor, out var id, out var gameObject))
             return Outcome.Fail("This actor is no longer resolvable.");
-        bool modeChanged;
+        bool selectionChanged;
         ulong? pendingTarget;
         // Resolved before the lock: the gate reads Dalamud wrapper properties,
         // and the detour contends on the store lock from the native thread.
@@ -334,8 +351,7 @@ public unsafe class GazeService : IDisposable
             // a stale one is refused here rather than silently doing nothing.
             if (mode == GazeTargetMode.Entity && entry.TargetActor != null && entry.TargetStale)
                 return StaleRefusal(entry);
-            var beforeMode = EffectiveMode(entry);
-            var previousMode = entry.Mode;
+            var before = (entry.Mode, entry.Parts);
             entry.Mode = mode;
             if (mode == GazeTargetMode.None)
             {
@@ -348,11 +364,11 @@ public unsafe class GazeService : IDisposable
             }
             // Start a new Position target between actor and camera. Reselecting
             // Position preserves its current anchor.
-            if (mode == GazeTargetMode.Position && previousMode != GazeTargetMode.Position)
+            if (mode == GazeTargetMode.Position && before.Mode != GazeTargetMode.Position)
                 entry.Position = CameraLerpPoint(actor);
             ReseedUnlockedParts(entry);
             BookRelease(entry);
-            modeChanged = EffectiveMode(entry) != beforeMode;
+            selectionChanged = before != (entry.Mode, entry.Parts);
             pendingTarget = _driver.PendingTargetWrite(entry, writable);
         }
         // Leaving Entity clears the character's imposed target id, so the
@@ -360,7 +376,7 @@ public unsafe class GazeService : IDisposable
         _driver.WriteCharacterTarget(gameObject, pendingTarget);
         // Published outside the lock — the detour contends on the store lock from the
         // native thread, so the bus is never invoked while holding it.
-        if (modeChanged)
+        if (selectionChanged)
             _eventBus.Publish(new GazeStateChangedEvent());
         return Outcome.Ok();
     }
@@ -376,7 +392,7 @@ public unsafe class GazeService : IDisposable
             return Unavailable();
         if (!Resolve(actor, out var id, out var gameObject))
             return Outcome.Fail("This actor is no longer resolvable.");
-        bool modeChanged;
+        bool partsChanged;
         ulong? pendingTarget;
         bool writable = CanWriteCharacter(gameObject);
         lock (_store.Sync)
@@ -389,7 +405,7 @@ public unsafe class GazeService : IDisposable
                 && entry.TargetActor != null
                 && entry.TargetStale)
                 return StaleRefusal(entry);
-            var beforeMode = EffectiveMode(entry);
+            partsChanged = entry.Parts != parts;
             // Removed parts lose their locks and receive a queued disable write.
             ClearPartLock(entry, entry.Parts & ~parts);
             entry.Parts = parts;
@@ -397,15 +413,13 @@ public unsafe class GazeService : IDisposable
             ReseedUnlockedParts(entry);
             // Queue the native disable writes for removed parts.
             BookRelease(entry);
-            modeChanged = EffectiveMode(entry) != beforeMode;
             pendingTarget = _driver.PendingTargetWrite(entry, writable);
         }
         // All-off drops the character's imposed target id; the first part back
         // reapplies it, which is what makes retoggling resume tracking.
         _driver.WriteCharacterTarget(gameObject, pendingTarget);
-        // Crossing between "some part enforced" and "none" is the transition;
-        // part edits that leave that alone stay silent. Published outside lock.
-        if (modeChanged)
+        // A selected point may have been disabled while the other parts remain active.
+        if (partsChanged)
             _eventBus.Publish(new GazeStateChangedEvent());
         return Outcome.Ok();
     }
@@ -433,15 +447,16 @@ public unsafe class GazeService : IDisposable
             _log.Warning("GazeService: an actor cannot gaze at itself.");
             return Outcome.Fail("An actor cannot gaze at itself.");
         }
-        bool modeChanged;
+        bool selectionChanged;
         ulong? pendingTarget;
         bool writable = CanWriteCharacter(gameObject);
         lock (_store.Sync)
         {
             var entry = _store.Bind(id, gameObject.Address);
-            var beforeMode = EffectiveMode(entry);
+            var before = (entry.Mode, entry.Parts);
             entry.TargetActor = targetKey;
             entry.TargetId = targetObject.GameObjectId;
+            entry.TargetBody = target;
             // Explicitly selecting a resolved target clears its stale flag.
             entry.TargetStale = false;
             entry.Mode = GazeTargetMode.Entity;
@@ -449,13 +464,12 @@ public unsafe class GazeService : IDisposable
                 entry.Parts = GazeTargetType.All;
             ReseedUnlockedParts(entry);
             BookRelease(entry);
-            modeChanged = EffectiveMode(entry) != beforeMode;
+            selectionChanged = before != (entry.Mode, entry.Parts);
             pendingTarget = _driver.PendingTargetWrite(entry, writable);
         }
         // Set the native target ID used by the game's object tracking.
         _driver.WriteCharacterTarget(gameObject, pendingTarget);
-        // Notify only when the effective mode changed, outside the lock.
-        if (modeChanged)
+        if (selectionChanged)
             _eventBus.Publish(new GazeStateChangedEvent());
         return Outcome.Ok();
     }
@@ -551,7 +565,7 @@ public unsafe class GazeService : IDisposable
                 var freezePos = mode switch
                 {
                     GazeTargetMode.Camera => _cameraService.GetCameraPosition(),
-                    GazeTargetMode.Forward => ForwardPoint(actor),
+                    GazeTargetMode.Forward => ForwardPoint(actor.Address),
                     // Keep this part's stored point when the shared anchor moves.
                     GazeTargetMode.Position => PartPosition(entry, part) ?? entry.Position,
                     _ => TargetPosition(entry.TargetActor) ?? _cameraService.GetCameraPosition(),
@@ -594,7 +608,7 @@ public unsafe class GazeService : IDisposable
             return;
         if (!Resolve(actor, out var id, out var gameObject))
             return;
-        bool modeChanged;
+        bool selectionChanged;
         ulong? pendingTarget = null;
         lock (_store.Sync)
         {
@@ -602,17 +616,17 @@ public unsafe class GazeService : IDisposable
             // Unlike toggling gaze off, Reset also forgets the actor target.
             if (!_store.TryGet(id, out var entry))
                 return;
-            modeChanged = EffectiveMode(entry) != GazeTargetMode.None;
+            selectionChanged = entry.Mode != GazeTargetMode.None;
             if (entry.AppliedTargetId != 0 && OnOwnerThread)
             {
                 pendingTarget = 0;
                 entry.AppliedTargetId = 0;
             }
             entry.Mode = GazeTargetMode.None;
-            entry.PoseAware = false;
             entry.Parts = GazeTargetType.All;
             entry.TargetActor = null;
             entry.TargetId = 0;
+            entry.TargetBody = null;
             entry.TargetStale = false;
             entry.Position = default;
             ClearPartLock(entry, GazeTargetType.All);
@@ -620,8 +634,7 @@ public unsafe class GazeService : IDisposable
             BookRelease(entry);
         }
         _driver.WriteCharacterTarget(gameObject, pendingTarget);
-        // Notify only if the effective mode changed.
-        if (modeChanged)
+        if (selectionChanged)
             _eventBus.Publish(new GazeStateChangedEvent());
     }
 
@@ -686,12 +699,24 @@ public unsafe class GazeService : IDisposable
         return Vector3.Lerp(actorPos, _cameraService.GetCameraPosition(), 0.5f);
     }
 
-    private static Vector3 ForwardPoint(IActor actor)
+    /// <summary>The point Forward looks at: 10 yalms ahead of the actor as it
+    /// is drawn, 1.5 yalms up. Poser moves and turns an actor through its drawn
+    /// model only, so the game object's own position and yaw stay where the
+    /// actor was before.</summary>
+    internal static Vector3 ForwardPoint(nint actor)
     {
-        var nativeObj = (GameObject*)actor.Address;
-        var position = new Vector3(nativeObj->Position.X, nativeObj->Position.Y, nativeObj->Position.Z);
-        var forwardDir = new Vector3(MathF.Sin(nativeObj->Rotation), 0f, MathF.Cos(nativeObj->Rotation));
-        return position + forwardDir * 10f + new Vector3(0, 1.5f, 0);
+        var gameObject = (GameObject*)actor;
+        var position = (Vector3)gameObject->Position;
+        var forward = new Vector3(MathF.Sin(gameObject->Rotation), 0f, MathF.Cos(gameObject->Rotation));
+        if (gameObject->DrawObject is var draw && draw != null)
+        {
+            position = draw->Object.Position;
+            var drawn = Vector3.Transform(Vector3.UnitZ, draw->Object.Rotation);
+            drawn.Y = 0f;
+            if (drawn.LengthSquared() > 1e-6f)
+                forward = Vector3.Normalize(drawn);
+        }
+        return position + forward * 10f + new Vector3(0, 1.5f, 0);
     }
 
     // ── lifecycle reconciliation ─────────────────────────────────────────
@@ -706,6 +731,27 @@ public unsafe class GazeService : IDisposable
                 _store.Clear();
             }
         }
+    }
+
+    /// <summary>
+    /// The game turns a character's head toward its target, and gaze on another
+    /// actor sets that target. When Poser unloads inside GPose, the GPose actors
+    /// it did not spawn stay, so a target gaze set would keep turning the head
+    /// with nothing left to clear it. This runs before GPose actors are removed;
+    /// only bodies still in the object table are written, never a stored address.
+    /// </summary>
+    private void OnGPoseExiting(GPoseExitingEvent _)
+    {
+        HashSet<nint> targeted;
+        lock (_store.Sync)
+        {
+            targeted = _store.AppliedTargetBodies();
+        }
+        if (targeted.Count == 0)
+            return;
+        foreach (var live in _objectTable)
+            if (targeted.Contains(live.Address))
+                _driver.WriteCharacterTarget(live, 0);
     }
 
     private void OnActorListChanged(ActorListChangedEvent _) => _gazeFrames.Clear();
@@ -723,6 +769,7 @@ public unsafe class GazeService : IDisposable
         if (_subscribed)
         {
             _eventBus.Unsubscribe<GPoseStateChangedEvent>(OnGPoseStateChanged);
+            _eventBus.Unsubscribe<GPoseExitingEvent>(OnGPoseExiting);
             _eventBus.Unsubscribe<ActorListChangedEvent>(OnActorListChanged);
             _subscribed = false;
         }

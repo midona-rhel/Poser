@@ -15,6 +15,25 @@ namespace Poser.Application.Tests.Scene;
 public sealed class RetainedTransformTargetTests
 {
     [Theory]
+    [InlineData(PoseSlot.Character)]
+    [InlineData(PoseSlot.MainHand)]
+    [InlineData(PoseSlot.OffHand)]
+    public void A_bone_is_found_again_on_the_redrawn_actor(PoseSlot slot)
+    {
+        var oldActor = ActorId.New();
+        var actor = oldActor.NextGeneration();
+        var oldBone = new BoneId(new SkeletonId(oldActor, slot, 1), 0, 0, "n_root");
+        var bone = oldBone with { Skeleton = new SkeletonId(actor, slot, 2) };
+        var scene = new SceneSession(new CurrentSelection());
+        Assert.True(scene.TryRefresh(new SceneSnapshot(1,
+            [new ActorDescriptor(actor, "Actor", [new SkeletonDescriptor(bone.Skeleton,
+                [new BoneDescriptor(bone, "Root", null)])])], [], [], [])).Accepted);
+
+        Assert.Equal(TransformTargetId.ForBone(bone), scene.CurrentTransformTarget(TransformTargetId.ForBone(oldBone)));
+        Assert.False(scene.Contains(TransformTargetId.ForBone(oldBone)));
+    }
+
+    [Theory]
     [InlineData(false, null)]
     [InlineData(true, null)]
     [InlineData(true, "actor")]
@@ -49,7 +68,7 @@ public sealed class RetainedTransformTargetTests
         });
         using var service = new TransformGestureService(scene, runtime, new EditHistory());
         Assert.True(service.Begin(new([baseline.Target], TransformOperation.Rotate,
-            TransformSpace.World, PivotMode.Primary)).Success);
+            TransformSpace.World, PivotMode.PerTarget)).Success);
         if (publicationGap)
         {
             Assert.True(scene.TryRefresh(new SceneSnapshot(2,
@@ -99,15 +118,15 @@ public sealed class RetainedTransformTargetTests
         var waiting = Assert.IsType<TransformPatch>(redo ? history.PeekRedo() : history.PeekUndo());
         Assert.Equal(patch.Id, waiting.Id);
         Assert.True(waiting.AwaitingTargets);
-        var runner = Substitute.For<IUndoRunner>();
-        var journal = new UndoJournal(history, runner, _ => true, Substitute.For<IUserNotices>());
+        using var runner = Poser.Application.Tests.Transforms.UndoJournalTests.CreateRunner(history);
+        var journal = new UndoJournal(runner, _ => true, Substitute.For<IUserNotices>());
         for (int attempt = 0; attempt < 3; attempt++)
         {
             Assert.Equal(UndoJournal.TargetsPending, (redo ? journal.Redo() : journal.Undo()).Detail);
             Assert.Equal(UndoJournal.TargetsPending,
                 (redo ? journal.Redo(SelectionId.ForActor(actor)) : journal.Undo(SelectionId.ForActor(actor))).Detail);
         }
-        runner.DidNotReceive().Run(Arg.Any<HistoryEntry>(), Arg.Any<bool>(), Arg.Any<SelectionId?>());
+        Assert.Same(waiting, redo ? history.PeekRedo() : history.PeekUndo());
         Assert.False(scene.Contains(state.Target));
         Assert.Null(scene.CurrentTransformTarget(state.Target));
         var current = bone with { Skeleton = bone.Skeleton.NextGeneration() };
@@ -130,7 +149,7 @@ public sealed class RetainedTransformTargetTests
     {
         var actor = ActorId.New();
         var bone = new BoneId(new SkeletonId(actor, PoseSlot.Character, 0), 0, 0, "n_root");
-        var scene = new SceneSession(new SelectionSession());
+        var scene = new SceneSession(new CurrentSelection());
         Assert.True(scene.TryRefresh(new SceneSnapshot(1,
             [new ActorDescriptor(actor, "Actor", [])], [], [], [])).Accepted);
         var history = new EditHistory();
@@ -156,7 +175,7 @@ public sealed class RetainedTransformTargetTests
         var weapon = new BoneId(new SkeletonId(otherActor, PoseSlot.MainHand, 0), 0, 0, "n_root");
         var bodyNow = body with { Skeleton = body.Skeleton.NextGeneration() };
         var weaponNow = weapon with { Skeleton = weapon.Skeleton.NextGeneration() };
-        var scene = new SceneSession(new SelectionSession());
+        var scene = new SceneSession(new CurrentSelection());
         Assert.True(scene.TryRefresh(new SceneSnapshot(1,
             [new ActorDescriptor(actor, "Ready actor", [new SkeletonDescriptor(bodyNow.Skeleton,
                 [new BoneDescriptor(bodyNow, "Body", null)])]),
@@ -255,7 +274,7 @@ public sealed class RetainedTransformTargetTests
     public void Every_entity_transform_kind_resolves_only_within_the_committed_scene()
     {
         var id = Guid.NewGuid();
-        var scene = new SceneSession(new SelectionSession());
+        var scene = new SceneSession(new CurrentSelection());
         var actor = new ActorId(id, 1);
         var light = new LightId(id, 1);
         var prop = new PropId(id, 1);
@@ -292,7 +311,7 @@ public sealed class RetainedTransformTargetTests
     {
         var actor = ActorId.New();
         var bone = new BoneId(new SkeletonId(actor, PoseSlot.Character, 0), 0, 0, "n_root");
-        var scene = new SceneSession(new SelectionSession());
+        var scene = new SceneSession(new CurrentSelection());
         Assert.True(scene.TryRefresh(new SceneSnapshot(1,
             [new ActorDescriptor(actor.NextGeneration(), "Actor", [])], [], [], [])).Accepted);
         var history = new EditHistory();
@@ -311,7 +330,7 @@ public sealed class RetainedTransformTargetTests
     public void A_non_collider_overlay_is_not_a_transform_replacement()
     {
         var id = OverlayId.New();
-        var scene = new SceneSession(new SelectionSession());
+        var scene = new SceneSession(new CurrentSelection());
         Assert.True(scene.TryRefresh(new SceneSnapshot(1, [], [], [], [],
             Overlays: [new OverlayDescriptor(id.NextGeneration(), "UI", OverlayNodeKind.Talk)])).Accepted);
         Assert.Null(scene.CurrentTransformTarget(TransformTargetId.ForCollider(id)));
@@ -319,7 +338,7 @@ public sealed class RetainedTransformTargetTests
 
     private static SceneSession Scene(BoneId bone)
     {
-        var scene = new SceneSession(new SelectionSession());
+        var scene = new SceneSession(new CurrentSelection());
         Assert.True(scene.TryRefresh(new SceneSnapshot(1,
             [new ActorDescriptor(bone.Skeleton.Actor, "Actor", [new SkeletonDescriptor(bone.Skeleton,
                 [new BoneDescriptor(bone, "Root", null)])])], [], [], [])).Accepted);

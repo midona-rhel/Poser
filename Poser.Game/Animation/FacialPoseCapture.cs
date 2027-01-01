@@ -26,13 +26,13 @@ namespace Poser.Game.Animation;
 /// An animation that keeps playing can change the face again afterwards.
 /// Waiting for the face to stop moving gives up after a fixed time.
 /// </summary>
-public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
+public sealed class FacialPoseCapture : IDisposable
 {
     private readonly IFramework _framework;
     private readonly IEntityBindings _bindings;
     private readonly SceneSession _scene;
     private readonly AnimationSession _animation;
-    private readonly TransformCommandService _transforms;
+    private readonly TransformCommands _transforms;
     private readonly TransformGestureService _gestures;
     private readonly IBonePosingService _posing;
     private readonly ISessionGenerationSource _sessionGeneration;
@@ -62,8 +62,6 @@ public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
 
     private sealed class PendingBake
     {
-        public required Guid OperationId;
-        public required OperationEpoch OperationEpoch;
         public required SessionGeneration SessionGeneration;
         public required ActorId Actor;
         public required SkeletonId Skeleton;
@@ -81,10 +79,7 @@ public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
     }
 
     private PendingBake? _pending;
-    private OperationEpoch _operationEpoch;
-    private OperationReceipt? _lastReceipt;
     private bool _disposed;
-    private bool _terminating;
     private int _disposeRequested;
 
     private bool DisposeRequested =>
@@ -95,7 +90,7 @@ public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
         IEntityBindings bindings,
         SceneSession scene,
         AnimationSession animation,
-        TransformCommandService transforms,
+        TransformCommands transforms,
         TransformGestureService gestures,
         IBonePosingService posing,
         ISessionGenerationSource sessionGeneration,
@@ -113,18 +108,17 @@ public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
         _framework.Update += OnFrameworkUpdate;
     }
 
-    public event Action<OperationReceipt>? ReceiptChanged;
+    internal event Action<string>? Failed;
 
     public bool IsPending => _pending != null;
 
-    public OperationReceipt? LastReceipt => _lastReceipt;
 
     private static bool IsFaceBone(string name) =>
         name.StartsWith("j_f_", StringComparison.Ordinal) ||
         name.Equals("j_kao", StringComparison.Ordinal) ||
         name.StartsWith("j_ago", StringComparison.Ordinal);
 
-    /// <summary>Starts the bake. Success only means it started; a later status report says when it is done.</summary>
+    /// <summary>Starts a bake. IsPending stays true until the face has settled and the bone edits finish.</summary>
     public GestureResult Begin(ActorId actor, ActorDescriptor descriptor)
     {
         if (_disposed || DisposeRequested)
@@ -132,7 +126,7 @@ public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
         if (!_framework.IsInFrameworkUpdateThread)
             return GestureResult.Fail(
                 "Face capture must start on the framework thread.");
-        if (_pending != null || _terminating)
+        if (_pending != null)
             return GestureResult.Fail(
                 "A face capture is already pending; cancel it and preview " +
                 "the expression again before retrying.");
@@ -146,12 +140,8 @@ public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
                 "The application session changed while arming capture.");
         try
         {
-            var epoch = NextEpoch();
-            var operationId = Guid.NewGuid();
             var pending = new PendingBake
             {
-                OperationId = operationId,
-                OperationEpoch = epoch,
                 SessionGeneration = session,
                 Actor = actor,
                 Skeleton = descriptor.CharacterSkeleton!.Id,
@@ -160,50 +150,21 @@ public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
             _pending = pending;
             _animation.HoldLoops(true);
             RequestRawRefresh(pending);
-            Publish(OperationReceipt.Pending(
-                operationId,
-                epoch,
-                session,
-                actor,
-                "Reading the face."));
             return GestureResult.Ok();
         }
         catch (Exception exception)
         {
-            return SetupFailure(
-                actor,
-                session,
-                $"Could not arm facial capture: {exception.Message}");
+            _pending = null;
+            _animation.HoldLoops(false);
+            return GestureResult.Fail($"Could not start facial capture: {exception.Message}");
         }
     }
 
-    /// <summary>Stops the bake in progress, then undoes the temporary changes it made to the actor.</summary>
-    public OperationReceipt? CancelPending(
-        string detail = "Facial capture was cancelled.")
+    public string? CancelPending()
     {
-        if (DisposeRequested)
-            return _lastReceipt;
         if (!_framework.IsInFrameworkUpdateThread)
-        {
-            _log.Warning(
-                "Face capture cancellation was refused off the framework thread.");
-            return _lastReceipt;
-        }
-        if (_pending is not { } pending)
-            return _lastReceipt;
-        if (pending.Completing)
-            return _lastReceipt;
-        InvalidatePending(pending, detail);
-        return _lastReceipt;
-    }
-
-    private GestureResult SetupFailure(
-        ActorId actor,
-        SessionGeneration session,
-        string detail)
-    {
-        _animation.HoldLoops(false);
-        return GestureResult.Fail(detail);
+            return "Face capture must be cancelled on the framework thread.";
+        return _pending is { Completing: false } pending ? Finish(pending) : null;
     }
 
     private void OnFrameworkUpdate(IFramework framework)
@@ -220,9 +181,9 @@ public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
             return;
 
         // Check the bake still belongs to this session before reading, writing or reporting anything.
-        if (!IsCurrentToken(pending))
+        if (!IsCurrentSession(pending.SessionGeneration))
         {
-            InvalidatePending(
+            Finish(
                 pending,
                 "Facial capture was cancelled because its session changed.");
             return;
@@ -241,7 +202,7 @@ public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
 
         if (!TryReadFace(pending.Bones, out var reading, out var problem))
         {
-            InvalidatePending(pending, $"Facial capture cancelled: {problem}");
+            Finish(pending, $"Facial capture cancelled: {problem}");
             return;
         }
 
@@ -272,7 +233,7 @@ public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
     {
         if (!TryReadFace(pending.Bones, out var reading, out var problem))
         {
-            InvalidatePending(pending, $"Facial capture cancelled: {problem}");
+            Finish(pending, $"Facial capture cancelled: {problem}");
             return;
         }
 
@@ -284,7 +245,7 @@ public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
         var restored = _animation.RestoreFacialLayer(pending.Actor);
         if (!restored.Success)
         {
-            InvalidatePending(
+            Finish(
                 pending,
                 "Facial capture cancelled: " +
                 (restored.Detail ?? "the facial layer could not be restored."));
@@ -295,12 +256,6 @@ public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
         pending.Captures = captures;
         pending.LastReading = reading;
         pending.Phase = BakePhase.Settling;
-        Publish(OperationReceipt.Pending(
-            pending.OperationId,
-            pending.OperationEpoch,
-            pending.SessionGeneration,
-            pending.Actor,
-            "Facial capture is settling."));
     }
 
     /// <summary>
@@ -311,6 +266,7 @@ public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
     /// </summary>
     private void TakeFacialDrive(PendingBake pending)
     {
+        using var untracked = _animation.Untracked();
         var driven = _animation.SetSlotSpeed(pending.Actor, AnimationSlot.Facial, 1f);
         if (driven.Success)
         {
@@ -326,6 +282,7 @@ public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
         if (!pending.DriveHeld)
             return;
         pending.DriveHeld = false;
+        using var untracked = _animation.Untracked();
         var released = _animation.ClearSlotSpeed(pending.Actor, AnimationSlot.Facial);
         if (!released.Success)
             _log.Warning(
@@ -396,7 +353,7 @@ public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
         // Check the session, actor and skeleton are still the same right before writing the bones.
         if (Revalidate(pending) is { } problem)
         {
-            InvalidatePending(pending, $"Facial capture cancelled: {problem}");
+            Finish(pending, $"Facial capture cancelled: {problem}");
             return;
         }
 
@@ -425,105 +382,32 @@ public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
                 $"Facial capture apply threw: {exception.Message}");
         }
 
-        if (DisposeRequested && !applied.Success)
-        {
-            pending.Completing = false;
-            DisposeAfterCancelledCommand(pending, applied);
-            return;
-        }
-
-        // While Completing is set, cancel and shutdown both wait, so this is still
-        // the same bake.
-        var teardown = FinishOwnedState(pending);
-        if (!applied.Success)
-        {
-            var state = applied.Recovery is { Complete: false }
-                ? OperationReceiptState.RecoveryRequired
-                : applied.Recovery is not null
-                    ? OperationReceiptState.RolledBack
-                    : OperationReceiptState.Failed;
-            var detail = applied.Detail ?? "Facial capture apply failed.";
-            if (!teardown.Success)
-            {
-                state = applied.Recovery is { Complete: false }
-                    ? OperationReceiptState.RecoveryRequired
-                    : OperationReceiptState.Failed;
-                detail = $"{detail} Teardown failed: {teardown.Detail}";
-            }
-            PublishCompletionTerminal(pending, CreateTerminal(
-                pending,
-                state,
-                detail,
-                applied.Recovery));
-            return;
-        }
-
-        if (!teardown.Success)
-        {
-            PublishCompletionTerminal(pending, CreateTerminal(
-                pending,
-                OperationReceiptState.Failed,
-                $"Facial pose applied, but teardown failed: {teardown.Detail}"));
-            return;
-        }
-
-        PublishCompletionTerminal(pending, CreateTerminal(
-            pending,
-            OperationReceiptState.Applied,
-            "Facial pose applied."));
+        Finish(pending, applied.Success ? null : applied.Detail ?? "Facial capture failed.");
     }
 
-    private void InvalidatePending(
-        PendingBake pending,
-        string detail,
-        TransformRecoveryReceipt? recovery = null,
-        string? recoveryDetail = null)
+    private string? Finish(PendingBake pending, string? failure = null)
     {
-        if (!ReferenceEquals(_pending, pending))
-            return;
-
-        _pending = null;
-        _terminating = true;
-        try
-        {
-            _operationEpoch = NextEpoch();
-            var teardown = FinishOwnedState(pending);
-            var state = recovery is { Complete: false }
-                ? OperationReceiptState.RecoveryRequired
-                : teardown.Success
-                    ? OperationReceiptState.Cancelled
-                    : OperationReceiptState.Failed;
-            if (recovery is { Complete: false } && recoveryDetail is not null)
-                detail = $"{detail} {recoveryDetail}";
-            Publish(CreateTerminal(
-                pending,
-                state,
-                teardown.Success
-                    ? detail
-                    : $"{detail} Teardown failed: {teardown.Detail}",
-                recovery));
-        }
-        finally
-        {
-            _terminating = false;
-            if (DisposeRequested)
-                DisposeOnFrameworkThread();
-        }
-    }
-
-    /// <summary>Stops forcing the face animation to play and lets animation commands run again.</summary>
-    private (bool Success, string? Detail) FinishOwnedState(PendingBake pending)
-    {
+        pending.Completing = true;
         try
         {
             ReleaseFacialDrive(pending);
-            _animation.HoldLoops(false);
-            return (true, null);
         }
         catch (Exception exception)
         {
-            return (false, exception.Message);
+            failure = $"{failure} Could not restore face playback. {exception.Message}".TrimStart();
         }
+        finally
+        {
+            _animation.HoldLoops(false);
+            _pending = null;
+            if (DisposeRequested) DisposeOnFrameworkThread();
+        }
+        if (failure != null)
+        {
+            _log.Warning(failure);
+            if (!_disposed) Failed?.Invoke(failure);
+        }
+        return failure;
     }
 
     private bool TryPrepare(
@@ -536,11 +420,6 @@ public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
         captures = new();
         detail = null;
         session = default;
-        if (!_framework.IsInFrameworkUpdateThread)
-        {
-            detail = "Face capture must start on the framework thread.";
-            return false;
-        }
         if (!_gestures.TryCompleteRecovery())
         {
             detail = "Transform recovery must complete before face capture.";
@@ -604,7 +483,7 @@ public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
 
     private string? Revalidate(PendingBake pending)
     {
-        if (!IsCurrentToken(pending))
+        if (!IsCurrentSession(pending.SessionGeneration))
             return "its session is no longer active";
         var actor = FindActor(pending.Actor);
         if (actor?.CharacterSkeleton is not { } skeleton)
@@ -619,66 +498,10 @@ public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
         return null;
     }
 
-    private bool IsCurrentToken(PendingBake pending) =>
-        !_disposed &&
-        _sessionGeneration.ActiveSessionGeneration is { } active &&
-        active == pending.SessionGeneration &&
-        _operationEpoch == pending.OperationEpoch;
-
     private bool IsCurrentSession(SessionGeneration session) =>
         !_disposed &&
         _sessionGeneration.ActiveSessionGeneration is { } active &&
         active == session;
-
-    private OperationEpoch NextEpoch() =>
-        _operationEpoch = _operationEpoch.IsValid
-            ? _operationEpoch.Next()
-            : OperationEpoch.First;
-
-    private OperationReceipt CreateTerminal(
-        PendingBake pending,
-        OperationReceiptState state,
-        string detail,
-        TransformRecoveryReceipt? recovery = null) =>
-        OperationReceipt.Create(
-            pending.OperationId,
-            pending.OperationEpoch,
-            pending.SessionGeneration,
-            pending.Actor,
-            state,
-            detail,
-            recovery);
-
-    private void Publish(OperationReceipt receipt)
-    {
-        _lastReceipt = receipt;
-        try
-        {
-            ReceiptChanged?.Invoke(receipt);
-        }
-        catch (Exception exception)
-        {
-            _log.Warning($"Facial capture receipt observer failed: {exception.Message}");
-        }
-    }
-
-    private void PublishCompletionTerminal(
-        PendingBake pending,
-        OperationReceipt receipt)
-    {
-        _pending = null;
-        _terminating = true;
-        try
-        {
-            Publish(receipt);
-        }
-        finally
-        {
-            _terminating = false;
-            if (DisposeRequested)
-                DisposeOnFrameworkThread();
-        }
-    }
 
     public void Dispose()
     {
@@ -712,27 +535,13 @@ public sealed class FacialPoseCapture : IDisposable, IFacialPoseCapture
         if (!_framework.IsInFrameworkUpdateThread)
             return;
         // A shutdown that arrives while the bone writes are still running
-        // must wait. It may not change the face animation, its speed or the
-        // status reports until the writes notice the cancel and undo themselves.
-        if (_pending is { Completing: true } || _terminating)
+        // must wait until the writes finish before restoring the face animation.
+        if (_pending is { Completing: true })
             return;
 
         _disposed = true;
         _framework.Update -= OnFrameworkUpdate;
         if (_pending is { } pending)
-            InvalidatePending(pending, "Facial capture was disposed.");
-    }
-
-    private void DisposeAfterCancelledCommand(
-        PendingBake pending,
-        GestureResult applied)
-    {
-        _disposed = true;
-        _framework.Update -= OnFrameworkUpdate;
-        InvalidatePending(
-            pending,
-            "Facial capture was disposed.",
-            applied.Recovery,
-            applied.Detail);
+            Finish(pending);
     }
 }

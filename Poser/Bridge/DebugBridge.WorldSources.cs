@@ -11,7 +11,7 @@ public sealed partial class DebugBridge
 {
     private async Task<string> WorldSources(Dictionary<string, string> query)
     {
-        var world = (IWorldService)_services.GetService(typeof(IWorldService))!;
+        var world = (IWorldBorrowing)_services.GetService(typeof(IWorldBorrowing))!;
         const WorldKinds supported = WorldKinds.Light | WorldKinds.Object | WorldKinds.Effect;
         var kinds = supported;
         if (query.TryGetValue("kinds", out var kindsText)
@@ -42,16 +42,23 @@ public sealed partial class DebugBridge
             return Json(new { accepted = false,
                 reason = "That candidate is not current in the requested source kinds." });
 
-        // IWorldService owns the candidate incarnation check, acquisition,
+        // IWorldBorrowing owns the candidate incarnation check, acquisition,
         // history record, and stable SelectionId publication used by the UI.
-        var acquired = await world.Acquire(candidate.Id);
+        Task<WorldAcquisition>? pending = null;
+        var refusal = await _framework.RunOnFrameworkThread(() =>
+        {
+            var blocked = HeldByRunningAction("/worldsources", query);
+            if (blocked == null) pending = world.Acquire(candidate.Id);
+            return blocked;
+        });
+        if (refusal != null) return refusal;
+        var acquired = await pending!;
         return Json(new
         {
             accepted = true,
             candidate = CandidateState(candidate),
             status = acquired.Status.ToString(),
             applied = acquired.Success,
-            claim = acquired.Claim?.Value.ToString(),
             entity = acquired.Entity?.ToString(),
             acquired.Detail,
             revision = world.Snapshot.Revision,

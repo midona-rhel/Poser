@@ -8,30 +8,41 @@ namespace Poser.Application.Tests.Selection;
 public sealed class PropertiesContextTests
 {
     [Fact]
-    public void Removing_target_does_not_retarget_pin_and_restore_rebinds_same_lineage()
+    public void Pinned_actor_follows_only_its_own_bones_and_rebinds_after_restore()
     {
-        var (scene, first, second) = TwoActors();
+        var first = ActorId.New();
+        var second = ActorId.New();
+        var scene = new SceneSession(new CurrentSelection());
+        scene.Refresh(new SceneSnapshot(1, [Actor(first, "Actor 1"), Actor(second, "Actor 2")], [], [], []));
         scene.Selection.Select(SelectionId.ForActor(first));
         using var live = new PropertiesContext(scene);
         using var pinned = live.Pin();
-        scene.Refresh(new SceneSnapshot(2, [new(second, "Other", [])], [], [], []));
+        var head = SelectionId.ForBone(scene.Snapshot.FindActor(first)!.CharacterSkeleton!.Bones[0].Id);
+        scene.Selection.Select(head);
+        Assert.Equal(head, pinned.Selection.Primary);
+        scene.Selection.Select(SelectionId.ForBone(scene.Snapshot.FindActor(second)!.CharacterSkeleton!.Bones[0].Id));
+        Assert.Equal(SelectionId.ForActor(first), pinned.Selection.Primary);
+
+        var point = SelectionId.ForGazeTarget(first, GazePart.Head);
+        scene.Selection.Select(SelectionId.ForGazeTarget(first, GazePart.Eyes));
+        scene.Selection.Toggle(point);
+        Assert.Equal(point, Assert.Single(scene.Selection.Selected));
+        scene.Refresh(scene.Snapshot with { Revision = 2, Props = [new(new(Guid.NewGuid(), 0), "Prop")] });
+        Assert.Equal(point, scene.Selection.Primary);
+        Assert.Equal(point, pinned.Selection.Primary);
+        scene.Selection.ReconcileGaze(first, GazeTargetMode.Position, GazeTargetType.Eyes);
+        Assert.Equal(SelectionId.ForActor(first), scene.Selection.Primary);
+        scene.Selection.Select(point);
+        scene.Refresh(new SceneSnapshot(3, [Actor(second, "Actor 2")], [], [], []));
+        Assert.Null(scene.Selection.Primary);
         scene.Selection.Select(SelectionId.ForActor(second));
         Assert.False(pinned.IsAvailable);
         Assert.Equal(first, pinned.Selection.PrimaryActor);
         var restored = new ActorId(first.LogicalId, first.Generation + 1);
-        scene.Refresh(new SceneSnapshot(3, [new(restored, "Restored", []), new(second, "Other", [])], [], [], []));
+        scene.Refresh(new SceneSnapshot(4, [Actor(restored, "Actor 1"), Actor(second, "Actor 2")], [], [], []));
         Assert.True(pinned.IsAvailable);
         Assert.Equal(restored, pinned.Selection.PrimaryActor);
         Assert.Equal(second, scene.Selection.PrimaryActor);
-    }
-
-    private static (SceneSession Scene, ActorId First, ActorId Second) TwoActors()
-    {
-        var first = new ActorId(Guid.NewGuid(), 1);
-        var second = new ActorId(Guid.NewGuid(), 1);
-        var scene = new SceneSession(new SelectionSession());
-        scene.Refresh(new SceneSnapshot(1, [Actor(first, "First"), Actor(second, "Second")], [], [], []));
-        return (scene, first, second);
     }
 
     private static ActorDescriptor Actor(ActorId actor, string name)

@@ -36,7 +36,7 @@ public sealed class UiWindowSet : IDisposable
     private readonly FrameProfiler _profiler;
     // Requested state can wait for bounded icon warming.
     private bool _primaryOpenRequested;
-    private (bool Open, bool Detached, bool SplitInspector)? _appliedLayout;
+    private readonly EnvironmentWindow _environment;
 
     public bool IsPrimaryOpen => _primaryOpenRequested;
 
@@ -48,8 +48,8 @@ public sealed class UiWindowSet : IDisposable
     private readonly IPropertiesContentFactory _propertiesFactory;
     private readonly EntityRemovalDialog _removalDialog;
     private readonly List<PropertiesWindow> _propertiesWindows = new();
-    private PropertiesWindowPlacement? _lastPropertiesPlacement;
-    private readonly List<(PropertiesContext Context, int Mode, string Tab)> _pendingProperties = new();
+    private PropertiesWindowPlacement? _lastInspectorPlacement;
+    private readonly List<PropertiesContext> _pendingProperties = new();
 
     public UiWindowSet(
         UiContext ui,
@@ -110,21 +110,22 @@ public sealed class UiWindowSet : IDisposable
                 (int)PoseLibraryPane.LibraryType.Objects);
             Main.LibraryPane.SetOnlyKindFilter(kind, worldKind);
             LibraryPart.IsOpen = true;
-            LibraryPart.BringToFront();
+            LibraryPart.FocusPanel();
         };
         Main.OnLibraryWindowRequested += () =>
         {
             LibraryPart.IsOpen = true;
-            LibraryPart.BringToFront();
+            LibraryPart.FocusPanel();
         };
+        Main.ShellVm.OpenWindowChoices = OpenWindowChoices;
         ToolbarPart = new ToolbarPartWindow(main);
         System.AddWindow(ToolbarPart);
-        Main.OnInspectorSplitToggleRequested += ToggleSplitInspector;
-        Main.OnDetachToggleRequested += ToggleDetached;
-        Main.GetSceneWindowOpen = () => SidebarPart.IsOpen;
-        Main.OnSceneWindowToggleRequested += ToggleSceneWindow;
-        Main.GetInspectorWindowOpen = () => InspectorPart.IsOpen;
-        Main.OnInspectorWindowToggleRequested += ToggleInspectorWindow;
+        _environment = new EnvironmentWindow(main);
+        System.AddWindow(_environment);
+        Main.ShellVm.OnEnvironment = _environment.ShowPanel;
+        Main.ShellVm.EnvironmentOpen = () => _environment.IsOpen;
+        Main.ShellVm.OnShowScene = () => { SidebarPart.IsOpen = true; SidebarPart.FocusPanel(); };
+        Main.ShellVm.OnShowInspector = () => { InspectorPart.IsOpen = true; InspectorPart.FocusPanel(); };
 
         Settings = settings;
         System.AddWindow(Settings);
@@ -146,7 +147,6 @@ public sealed class UiWindowSet : IDisposable
             System.AddWindow(NativeHealthPanel);
         }
 
-        _configService.OnConfigurationChanged += SyncSplitWindows;
         _configService.OnConfigurationChanged += SyncFrameProfiler;
         SyncFrameProfiler();
 
@@ -199,84 +199,39 @@ public sealed class UiWindowSet : IDisposable
             _overlayPresentation.Clear();
             _worldAdoption.EndSession();
         }
-        SyncSplitWindows();
+        SidebarPart.IsOpen = InspectorPart.IsOpen = ToolbarPart.IsOpen = isOpen;
+        if (!isOpen)
+            LibraryPart.IsOpen = _environment.IsOpen = false;
     }
 
-    private void SyncSplitWindows()
+    /// <summary>Only windows that the user can bring forward belong in the switcher.</summary>
+    private ContextMenuItem[] OpenWindowChoices()
     {
-        var ui = _configService.Config.UI;
-        var layout = (Main.IsOpen, ui.DetachedShell, ui.SplitInspector);
-        // Settings previews/saves also notify here. Only an actual layout
-        // change should reset window visibility, not an unrelated setting.
-        if (_appliedLayout == layout)
-            return;
-        _appliedLayout = layout;
-        bool detached = Main.IsOpen && _configService.Config.UI.DetachedShell;
-        SidebarPart.IsOpen = detached;
-        InspectorPart.IsOpen =
-            Main.IsOpen && _configService.Config.UI.SplitInspector;
-        // The toolbar stays in a separate window even when the sidebar and
-        // inspector are attached to the main window.
-        ToolbarPart.IsOpen = Main.IsOpen;
-        if (!Main.IsOpen)
-            LibraryPart.IsOpen = false;
-        if (!detached)
-            Main.ContentHidden = false;
-    }
-
-    public void ToggleSceneWindow() =>
-        SidebarPart.IsOpen = !SidebarPart.IsOpen;
-
-    /// <summary>Shows or hides the split inspector window without merging
-    /// it; only meaningful while the inspector is split.</summary>
-    private void ToggleInspectorWindow()
-    {
-        if (_configService.Config.UI.SplitInspector)
-            InspectorPart.IsOpen = !InspectorPart.IsOpen;
-    }
-
-    /// <summary>Moves the inspector between the main window and its own window.</summary>
-    private void ToggleSplitInspector()
-    {
-        var ui = _configService.Config.UI;
-        ui.SplitInspector = !ui.SplitInspector;
-        InspectorPart.IsOpen = Main.IsOpen && ui.SplitInspector;
-        // Resize the main window by the inspector's width when moving it out or back in.
-        Main.ApplyRailShift(ui.SplitInspector ? +1 : -1);
-        if (ui.SplitInspector)
-            InspectorPart.RestorePlacement(
-                Main.RailSeatScreen,
-                new System.Numerics.Vector2(
-                    global::Poser.UI.Views.AppShellView.RailWidth + 2f,
-                    Main.LastHeight));
-        _configService.ApplyChange();
-    }
-
-    private void ToggleDetached()
-    {
-        var ui = _configService.Config.UI;
-        bool detaching = !ui.DetachedShell;
-        ui.DetachedShell = detaching;
-        if (detaching)
+        var items = new List<ContextMenuItem>();
+        void Add(Window window, string name, TablerIcon icon, Action? focus = null, string? subtitle = null)
         {
-            SidebarPart.RestorePlacement(
-                Main.LastPosition,
-                new System.Numerics.Vector2(Main.LastSidebarWidth, Main.LastHeight));
-            Main.ApplyDetachShift(+1);
+            if (!window.IsOpen) return;
+            items.Add(new ContextMenuItem(name, icon, shortcut: subtitle) { OnInvoke = focus ?? (() => window.BringToFront()) });
         }
-        else
-        {
-            Main.ApplyDetachShift(-1);
-        }
-        _configService.ApplyChange();
+
+        Add(SidebarPart, "Scene", TablerIcon.LayoutSidebarLeft, SidebarPart.FocusPanel);
+        Add(InspectorPart, "Inspector", TablerIcon.LayoutSidebarRight, InspectorPart.FocusPanel, Main.ShellVm.InspectorSubject);
+        Add(_environment, "Environment", TablerIcon.Sun);
+        Add(LibraryPart, "Library", TablerIcon.LayoutGrid, LibraryPart.FocusPanel);
+        Add(Settings, "Settings", TablerIcon.Settings);
+        Add(SpawnBrowser, "Add to scene", TablerIcon.Plus);
+        foreach (var panel in _propertiesWindows)
+            Add(panel, "Inspector", TablerIcon.ExternalLink, panel.FocusPanel, panel.Subject);
+        int number = 0;
+        foreach (var reference in _referenceWindows)
+            if (reference.IsOpen) Add(reference, $"Reference image {++number}", TablerIcon.Photo);
+        Add(FrameProfilerPanel, "Frame profiler", TablerIcon.LayoutPanel);
+        if (NativeHealthPanel != null) Add(NativeHealthPanel, "Native health", TablerIcon.LayoutPanel);
+        if (items.Count == 0) items.Add(new ContextMenuItem("No other windows open", disabled: true));
+        return items.ToArray();
     }
 
-    /// <summary>Closes every reference image and removes it from the session list.</summary>
-    public void CloseReferenceImages()
-    {
-        foreach (var image in global::System.Linq.Enumerable.ToArray(_referenceImages.Instances))
-            _referenceImages.Close(image);
-    }
+    public void ToggleSceneWindow() => SidebarPart.IsOpen = !SidebarPart.IsOpen;
 
     public void CloseAll()
     {
@@ -296,8 +251,11 @@ public sealed class UiWindowSet : IDisposable
         _referenceImages.DrawDialogs();
     }
 
-    public void PumpPropertiesInteractions(bool pointerHeld)
+    public void PumpInteractions(bool pointerHeld, bool hidden)
     {
+        SkeletonOverlay.PumpInteraction(hidden);
+        GizmoOverlay.PumpInteraction(pointerHeld, hidden);
+        pointerHeld &= !hidden;
         Main.PumpPropertiesInteraction(pointerHeld);
         foreach (var window in _propertiesWindows)
             window.PumpInteraction(pointerHeld && window.IsOpen);
@@ -340,38 +298,30 @@ public sealed class UiWindowSet : IDisposable
     {
         Main.OnPopOutRequested -= QueueProperties;
         CloseProperties();
-        PumpProperties();
         _referenceImages.OnAdded -= AddReferenceWindow;
         _referenceImages.OnRemoved -= DismissReferenceWindow;
         _referenceWindows.Clear();
         _dismissedReference.Clear();
-        _configService.OnConfigurationChanged -= SyncSplitWindows;
         _configService.OnConfigurationChanged -= SyncFrameProfiler;
-        Main.OnDetachToggleRequested -= ToggleDetached;
-        Main.OnSceneWindowToggleRequested -= ToggleSceneWindow;
-        Main.OnInspectorWindowToggleRequested -= ToggleInspectorWindow;
         _overlayPresentation.Clear();
         System.RemoveAllWindows();
     }
 
-    private void QueueProperties(PropertiesContext context, int mode, string tab) =>
-        _pendingProperties.Add((context, mode, tab));
+    private void QueueProperties(PropertiesContext context) =>
+        _pendingProperties.Add(context);
 
     public void CloseProperties()
     {
-        foreach (var pending in _pendingProperties) pending.Context.Dispose();
+        foreach (var pending in _pendingProperties) pending.Dispose();
         _pendingProperties.Clear();
         foreach (var window in _propertiesWindows)
-        {
             window.IsOpen = false;
-            window.Dispose();
-        }
+        PumpProperties();
     }
 
     private void PumpProperties()
     {
-        // WindowSystem is not being enumerated here: both additions and
-        // disposal happen after its draw pass.
+        // Run outside the draw pass. This is the only place that releases a live pin.
         for (int i = _propertiesWindows.Count - 1; i >= 0; i--)
         {
             var window = _propertiesWindows[i];
@@ -384,14 +334,12 @@ public sealed class UiWindowSet : IDisposable
         {
             var pending = _pendingProperties[0];
             _pendingProperties.RemoveAt(0);
-            var lease = _propertiesFactory.Create(pending.Context);
-            lease.Content.ContentMode = pending.Mode;
-            lease.Content.ActiveTab = pending.Tab;
+            var lease = _propertiesFactory.Create(pending);
             Main.ConfigurePopOut(lease.Content);
-            var placement = PropertiesWindow.Cascade(_lastPropertiesPlacement, Main.LastPosition);
-            _lastPropertiesPlacement = placement;
-            var window = new PropertiesWindow(lease, Main.RequestSettings, placement,
-                next => _lastPropertiesPlacement = next, Main.Manipulation);
+            var placement = PropertiesWindow.Cascade(_lastInspectorPlacement);
+            _lastInspectorPlacement = placement;
+            var window = new PropertiesWindow(lease, placement,
+                next => _lastInspectorPlacement = next, Main.Manipulation);
             _propertiesWindows.Add(window);
             System.AddWindow(window);
         }

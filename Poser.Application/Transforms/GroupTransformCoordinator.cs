@@ -1,38 +1,44 @@
 using System.Numerics;
 using Poser.Application.Scene;
 using Poser.Application.Selection;
+using Poser.Application.Viewport;
 using Poser.Domain.Identity;
 using Poser.Domain.Transforms;
 
 namespace Poser.Application.Transforms;
 
-// A blocked transaction must not fall back to potentially partial live state.
+/// <summary>Which group values the inspector shows while a drag runs: the
+/// stored ones (<c>UseCommitted</c>), or the drag's own <c>Snapshot</c>. Neither
+/// is shown while a failed move is still being put back, because the members
+/// may be only partly restored.</summary>
 internal readonly record struct GroupTransformPresentation(bool UseCommitted, GroupTransformSnapshot? Snapshot);
 
-/// <summary>Read/capability and camera data supplied by Game, never inferred by UI.</summary>
-public interface IGroupTransformSource
-{
-    PoseTransform? Read(TransformTargetId target);
-    string? Refusal(TransformTargetId target);
-    bool TryFrame(Vector3 origin, out GroupTransformFrame frame);
-    TransformTargetId? CurrentTarget(TransformTargetId target);
-}
-
+/// <summary>
+/// Keeps the position, rotation and scale that a named group or a selection of
+/// several things shows in the inspector, and decides whether such a selection
+/// can move together.
+/// </summary>
 public sealed class GroupTransformCoordinator : IDisposable
 {
     private readonly SceneSession _scene;
     private readonly SceneGroups _groups;
     private readonly GroupTransformState _state;
-    private readonly IGroupTransformSource _source;
+    private readonly IViewportReads _viewport;
+    private readonly ICameraProjection _camera;
+    private readonly EditHistory _history;
     private readonly HashSet<Guid> _invalidImports = new();
 
     public GroupTransformCoordinator(SceneSession scene, SceneGroups groups,
-        GroupTransformState state, IGroupTransformSource source)
+        GroupTransformState state, IViewportReads viewport, ICameraProjection camera, EditHistory history)
     {
-        _scene = scene; _groups = groups; _state = state; _source = source;
+        _scene = scene; _groups = groups; _state = state; _viewport = viewport;
+        _camera = camera; _history = history;
         _scene.Selection.SelectionChanged += SelectionChanged;
     }
     public void Dispose() => _scene.Selection.SelectionChanged -= SelectionChanged;
+
+    /// <summary>The stored group values this coordinator keeps up to date.</summary>
+    internal GroupTransformState State => _state;
     public Func<bool>? BeforeSelectionCapture { get; set; }
     public Func<bool>? CaptureAllowed { get; set; }
     internal Func<Guid?, IReadOnlyList<TransformTargetId>, GroupTransformPresentation>? ReadPresentation { get; set; }
@@ -41,26 +47,57 @@ public sealed class GroupTransformCoordinator : IDisposable
         if (BeforeSelectionCapture?.Invoke() != false) InitializeSelection();
     }
 
-    public static TransformTargetId? Target(SelectionId id) => id switch
-    {
-        { Kind: SceneEntityKind.Overlay, Overlay: { } overlay } => TransformTargetId.ForCollider(overlay),
-        { Kind: SceneEntityKind.Actor, Actor: { } actor } => TransformTargetId.ForActor(actor),
-        { Kind: SceneEntityKind.Light, Light: { } light } => TransformTargetId.ForLight(light),
-        { Kind: SceneEntityKind.Prop, Prop: { } prop } => TransformTargetId.ForProp(prop),
-        { Kind: SceneEntityKind.WorldObject, WorldObject: { } world } => TransformTargetId.ForWorldObject(world),
-        _ => null,
-    };
-
     public bool Resolve(IReadOnlyList<SelectionId> selected, out TransformTargetId[] targets, out string? error)
     {
         if (!ResolveMembership(selected, out targets, out error)) return false;
         foreach (var id in selected)
-            if (_groups.IsLockedChild(id, selected))
-            { error = "A selected member is locked by its group."; return false; }
+            if (TransformSelectionPolicy.IsLocked(id, selected, _groups, _viewport))
+            { error = "Something selected is locked."; return false; }
         foreach (var target in targets)
-            if (_source.Refusal(target) is { } refusal) { error = refusal; return false; }
+            if (Refusal(target) is { } refusal) { error = refusal; return false; }
         return true;
     }
+
+    /// <summary>Why <paramref name="target"/> cannot move with a group: a
+    /// light attached to a bone moves with that bone instead.</summary>
+    private string? Refusal(TransformTargetId target) =>
+        target.Light is { } light && _viewport.IsLightAttached(light)
+            ? "Attached lights cannot join a world group transform." : null;
+
+    /// <summary>The thing <paramref name="target"/> stands for now, or null while
+    /// there is none. Group members are looked up through this before members
+    /// that are gone leave their group, so undoing a removal puts the members
+    /// back into their groups.
+    /// An id the undo history keeps (<see cref="EditHistory.IsRetainedLifecycleTarget"/>)
+    /// is followed only through the history, to the entity that took its place,
+    /// and otherwise counts only while that exact id is in the scene: the scene's
+    /// lookup by lasting id could find another copy that took the same place in
+    /// the object table. Every other id is found by the scene's lookup, which
+    /// follows a redraw.
+    /// A null answer leaves a group member's id as it is
+    /// (<see cref="SceneGroups.RemapTransformMembers"/>).</summary>
+    public TransformTargetId? CurrentTarget(TransformTargetId target)
+    {
+        if (!_history.IsRetainedLifecycleTarget(target)) return _scene.CurrentTransformTarget(target);
+        var successor = _history.ResolveLifecycleTarget(target);
+        return successor != target ? _scene.CurrentTransformTarget(successor)
+            : _scene.Contains(target) ? target : null;
+    }
+
+    /// <summary><see cref="CurrentTarget"/> for the stored records that undo puts
+    /// back with the groups (<see cref="RestoreNamed"/>). Undo puts the groups
+    /// back before a restored actor is bound, so a member that is
+    /// <see cref="RetainedButGone"/> keeps its id instead of dropping the record.
+    /// The next <see cref="BindingsPublished"/> moves the record to the restored
+    /// actor, or drops it if that actor is still not there.</summary>
+    private TransformTargetId? StoredTarget(TransformTargetId target) =>
+        CurrentTarget(target) ?? (_history.IsRetainedLifecycleTarget(target) ? target : null);
+
+    /// <summary>True when the undo history keeps <paramref name="target"/> for an
+    /// entity that is not in the scene: one that was removed, whether or not undo
+    /// brings it back later.</summary>
+    private bool RetainedButGone(TransformTargetId target) =>
+        CurrentTarget(target) is null && _history.IsRetainedLifecycleTarget(target);
 
     private bool ResolveMembership(IReadOnlyList<SelectionId> selected,
         out TransformTargetId[] targets, out string? error)
@@ -70,7 +107,7 @@ public sealed class GroupTransformCoordinator : IDisposable
         var result = new List<TransformTargetId>();
         foreach (var id in selected)
         {
-            if (Target(id) is not { } target || !_scene.Contains(target)) return false;
+            if (TransformTargetResolver.Target(id) is not { } target || !_scene.Contains(target)) return false;
             result.Add(target);
         }
         if (result.Count < 2 || result.Distinct().Count() != result.Count) return false;
@@ -81,7 +118,7 @@ public sealed class GroupTransformCoordinator : IDisposable
         var key = GroupTransformKey.For(null, targets);
         bool Matches(SceneGroup group)
         {
-            var members = _groups.Descendants(group).Select(Target).ToArray();
+            var members = _groups.Descendants(group).Select(TransformTargetResolver.Target).ToArray();
             return members.All(target => target != null)
                 && GroupTransformKey.For(null, members.Select(target => target!.Value)) == key;
         }
@@ -94,8 +131,8 @@ public sealed class GroupTransformCoordinator : IDisposable
         if (CaptureAllowed?.Invoke() == false) return;
         if (!EntitySelection.IsMultiEntity(_scene.Selection.Selected)
             || !Resolve(_scene.Selection.Selected, out var targets, out _)) return;
-        // Named creation/import has its own boundary. Selection only creates
-        // the anonymous record, once per retained logical membership.
+        // A named group stores its frame when it is made or loaded. Selecting
+        // several things only stores a frame for that set of things, once.
         if (NamedSelection(targets) != null || _state.Snapshot(null, targets) != null) return;
         Capture(null, targets, null);
     }
@@ -105,7 +142,7 @@ public sealed class GroupTransformCoordinator : IDisposable
         var members = new Dictionary<TransformTargetId, PoseTransform>();
         foreach (var target in targets)
         {
-            if (_source.Refusal(target) != null || _source.Read(target) is not { IsValid: true } pose) return;
+            if (Refusal(target) != null || _viewport.GetModelTransform(target) is not { IsValid: true } pose) return;
             members.Add(target, pose);
         }
         if (previous != null)
@@ -117,13 +154,13 @@ public sealed class GroupTransformCoordinator : IDisposable
         var origin = GroupTransformBaseline.Centroid(members.Values);
         GroupTransformFrame frame;
         if (previousFrame is { } suppliedFrame) frame = suppliedFrame;
-        else if (!_source.TryFrame(origin, out frame)) return;
+        else if (!GroupTransformFrame.TryFromView(_camera.GetViewMatrix(), origin, out frame)) return;
         _state.Initialize(named, members, frame, out _);
     }
 
-    /// <summary>Seal the final effective membership of a structure command.
-    /// Changed membership refreshes snapshots and centroid only; authored
-    /// orientation, scale factors and creation frame remain group-owned.</summary>
+    /// <summary>Brings each named group's stored frame up to date after its
+    /// members changed. Only the members' positions and the centre are read
+    /// again; the group's own rotation, scale and frame stay as they were.</summary>
     public void SynchronizeNamed()
     {
         if (CaptureAllowed?.Invoke() == false) return;
@@ -134,8 +171,9 @@ public sealed class GroupTransformCoordinator : IDisposable
             if (_invalidImports.Contains(group.Id)) continue;
             var members = _groups.Descendants(group).ToArray();
             var old = _state.NamedSnapshot(group.Id);
-            // Locks and temporary capability refusals prevent editing, not
-            // retention of the baseline and authored state of unchanged members.
+            // Membership is checked without the lock check, so a locked member
+            // keeps the group's stored values; locks only stop moving. A group
+            // with a member that is not in the scene keeps no stored values.
             if (!ResolveMembership(members, out var targets, out _))
             { _state.Forget(group.Id); continue; }
             var key = GroupTransformKey.For(group.Id, targets);
@@ -145,8 +183,8 @@ public sealed class GroupTransformCoordinator : IDisposable
     }
     public void BindingsPublished()
     {
-        _state.Rekey(_source.CurrentTarget);
-        _groups.RemapTransformMembers(_source.CurrentTarget);
+        _state.Rekey(CurrentTarget);
+        _groups.RemapTransformMembers(CurrentTarget);
         _groups.Reconcile(_scene);
         SynchronizeNamed();
         InitializeSelection();
@@ -170,8 +208,8 @@ public sealed class GroupTransformCoordinator : IDisposable
     public void RestoreNamed(IReadOnlyDictionary<GroupTransformKey, GroupTransformSnapshot> records)
     {
         _state.RestoreNamed(records);
-        _state.Rekey(_source.CurrentTarget);
-        _groups.RemapTransformMembers(_source.CurrentTarget);
+        _state.Rekey(StoredTarget);
+        _groups.RemapTransformMembers(CurrentTarget);
     }
 
     public bool CompleteRestoredMembership()
@@ -180,11 +218,16 @@ public sealed class GroupTransformCoordinator : IDisposable
         {
             if (_state.NamedSnapshot(group.Id) is not { } retained) continue;
             if (!ResolveMembership(_groups.Descendants(group).ToArray(), out var targets, out _))
+            {
+                // Undo puts the groups back before a restored actor is bound.
+                // The next BindingsPublished moves the record to that actor.
+                if (retained.Expected.Keys.Any(RetainedButGone)) continue;
                 return false;
+            }
             if (retained.HasSameMembership(targets)) continue;
-            // A retained record with older membership is a deferred capture,
-            // not a complete history state. Only this explicit restore boundary
-            // may resolve it; ordinary reads must remain pure.
+            // A stored frame made for older members is brought up to date
+            // here, when undo restores the groups, and nowhere a frame is only
+            // read.
             if (CaptureAllowed?.Invoke() == false) return false;
             Capture(group.Id, targets, retained.Baseline.Frame, retained);
             if (_state.Snapshot(group.Id, targets) is not { } completed
@@ -217,7 +260,7 @@ public sealed class GroupTransformCoordinator : IDisposable
         var current = new Dictionary<TransformTargetId, PoseTransform>();
         foreach (var target in targets)
         {
-            if (_source.CurrentTarget(target) != target || _source.Read(target) is not { } pose)
+            if (CurrentTarget(target) != target || _viewport.GetModelTransform(target) is not { } pose)
             { error = "A group member is unavailable or stale."; return false; }
             current[target] = pose;
         }
@@ -246,12 +289,12 @@ public sealed class GroupTransformCoordinator : IDisposable
         GroupScaleMode mode, out Guid? named, out string? error)
     {
         named = null;
-        // No surface may silently omit a camera, overlay, locked or stale
-        // member when it enters a multi-entity gesture.
+        // A group drag moves every selected thing or nothing: a camera, a
+        // locked member or one that left the scene refuses the whole drag.
         if (!Resolve(selected, out var targets, out error)) return false;
         if (!targets.ToHashSet().SetEquals(requested))
         { error = "The gesture does not contain the complete selection."; return false; }
         named = NamedSelection(targets);
-        return _state.TryRead(named, targets, _source.Read, mode, out _, out error);
+        return _state.TryRead(named, targets, _viewport.GetModelTransform, mode, out _, out error);
     }
 }

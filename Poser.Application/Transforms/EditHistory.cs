@@ -23,20 +23,25 @@ public sealed class EditHistory
     /// <summary>Records a command such as deleting a group as one undo step.
     /// Finishes pending edits first. The callback must complete its changes
     /// before returning so they belong to this batch.</summary>
-    public void RecordLifecycleBatch(string description, Action removals)
+    public SceneLifecyclePatch? RecordLifecycleBatch(string description, Action action, SceneLifecyclePatch? preceding = null)
     {
-        ArgumentNullException.ThrowIfNull(removals);
+        ArgumentNullException.ThrowIfNull(action);
         if (_batch is not null)
             throw new InvalidOperationException("A lifecycle batch is already recording.");
         Appending?.Invoke();
         BeforeAppend?.Invoke();
         var batch = new LifecycleHistoryBatch(description);
+        // A group can finish binding after its members. Only join consecutive edits.
+        if (preceding != null && ReferenceEquals(PeekUndo(), preceding) && batch.TryAdd(preceding))
+            _undo.RemoveAt(_undo.Count - 1);
         _batch = batch;
-        try { removals(); }
+        SceneLifecyclePatch? recorded = null;
+        try { action(); }
         finally
         {
-            if (ReferenceEquals(_batch, batch)) FlushBatch();
+            if (ReferenceEquals(_batch, batch)) recorded = FlushBatch();
         }
+        return recorded;
     }
 
     /// <summary>Adds a step that runs first on redo and last on undo, such as
@@ -48,11 +53,13 @@ public sealed class EditHistory
         batch.AddPrologue(entry);
     }
 
-    private void FlushBatch()
+    private SceneLifecyclePatch? FlushBatch()
     {
         var batch = _batch;
         _batch = null;
-        if (batch?.Build() is { } entry) Append(entry);
+        var entry = batch?.Build();
+        if (entry != null) Append(entry);
+        return entry;
     }
 
     /// <summary>Keeps an entity's edits after deletion and connects them to
@@ -60,17 +67,34 @@ public sealed class EditHistory
     public void RetainLifecycleTarget(TransformTargetId target, Func<TransformTargetId?> current) =>
         RetainLifecycleEntity(target.ToSelectionId(), () => current()?.ToSelectionId());
 
+    /// <summary>Keeps <paramref name="entity"/>'s edits after it is deleted.
+    /// <paramref name="current"/> names the entity undo brought back in its
+    /// place, or null while there is none.</summary>
     public void RetainLifecycleEntity(SelectionId entity, Func<SelectionId?> current) =>
         _lifecycleTargets[entity] = current;
 
+    /// <summary>The entity undo brought back in place of a deleted
+    /// <paramref name="entity"/>, or <paramref name="entity"/> itself.</summary>
     public SelectionId ResolveLifecycleEntity(SelectionId entity) =>
         _lifecycleTargets.TryGetValue(entity, out var current) ? current() ?? entity : entity;
 
+    /// <summary>True when the history keeps edits for <paramref name="target"/>'s
+    /// exact id, generation included: an entity being removed
+    /// (<see cref="RetainLifecycleTarget"/>), or one a scene load made or reused
+    /// (<see cref="RetainLifecycleEntity"/>). Such a target is found through
+    /// <see cref="ResolveLifecycleTarget"/>, never by matching its lasting id
+    /// against the scene: an actor's lasting id comes from its game object id and
+    /// object-table index, so a copy that later takes the same place in the
+    /// object table gets the same lasting id.</summary>
+    public bool IsRetainedLifecycleTarget(TransformTargetId target) =>
+        _lifecycleTargets.ContainsKey(target.ToSelectionId());
+
+    /// <summary>The thing a recorded edit now applies to: the replacement when
+    /// undo has recreated a deleted thing, otherwise the target itself.</summary>
     public TransformTargetId ResolveLifecycleTarget(TransformTargetId target)
     {
         var entity = ResolveLifecycleEntity(target.ToSelectionId());
-        return entity.Bone is { } bone ? TransformTargetId.ForBone(bone)
-            : GroupTransformCoordinator.Target(entity) ?? target;
+        return TransformTargetResolver.Target(entity) ?? target;
     }
 
     private void RefreshLifecycleTargets(List<HistoryEntry> stack)
@@ -230,15 +254,22 @@ public sealed class EditHistory
     /// Reconnects transform edits to replacement bones after a redraw.
     /// Edits wait while their targets are loading. If a target is gone for good,
     /// the entire affected step is removed so undo keeps grouped edits together.
+    /// A target the history keeps (<see cref="IsRetainedLifecycleTarget"/>) is
+    /// neither removed nor matched by id: it moves to the entity that took its
+    /// place through the function it was kept with.
     /// Entity creation and deletion keep their own steps for undo and redo.
     /// </summary>
     public void Reconcile(
-        Func<Poser.Domain.Identity.TransformTargetId, bool> isCurrent,
-        Func<Poser.Domain.Identity.TransformTargetId, Poser.Domain.Identity.TransformTargetId?>? rekey = null,
-        Func<Poser.Domain.Identity.TransformTargetId, bool>? isPending = null)
+        Func<TransformTargetId, bool> isCurrent,
+        Func<TransformTargetId, TransformTargetId?>? rekey = null,
+        Func<TransformTargetId, bool>? isPending = null)
     {
         RefreshLifecycleTargets(_undo);
         RefreshLifecycleTargets(_redo);
+        // A target still in the scene, or one kept for an entity that was removed,
+        // stays as it is. A kept target is moved to the restored entity by
+        // RefreshLifecycleTargets, not matched by id here (see IsRetainedLifecycleTarget).
+        bool Kept(TransformTargetId target) => isCurrent(target) || IsRetainedLifecycleTarget(target);
         // Find the same bones on the replacement body before deciding which edits to drop.
         void Rekey(List<HistoryEntry> stack)
         {
@@ -257,7 +288,7 @@ public sealed class EditHistory
                 var before = Remap(patch.Before);
                 var after = before is null ? null : Remap(patch.After);
                 var group = patch.GroupState?.Remap(target =>
-                    isCurrent(target) ? target : rekey(target));
+                    Kept(target) ? target : rekey(target));
                 if (before is not null && after is not null
                     && (patch.GroupState == null || group != null))
                     stack[i] = patch with { Before = before, After = after, GroupState = group, AwaitingTargets = false };
@@ -270,7 +301,7 @@ public sealed class EditHistory
                 var mapped = new List<TransformTargetState>(states.Count);
                 foreach (var state in states)
                 {
-                    if (isCurrent(state.Target))
+                    if (Kept(state.Target))
                     {
                         mapped.Add(state);
                         continue;
@@ -288,8 +319,7 @@ public sealed class EditHistory
                 return false;
             // A grouped edit waits until all replacement bones are ready.
             // Keep already-found replacements while the others finish redrawing.
-            bool Gone(TransformTargetState state) => !isCurrent(state.Target)
-                && !_lifecycleTargets.ContainsKey(state.Target.ToSelectionId())
+            bool Gone(TransformTargetState state) => !Kept(state.Target)
                 && (!patch.AwaitingTargets || rekey?.Invoke(state.Target) is null)
                 && isPending?.Invoke(state.Target) != true;
             return patch.Before.Any(Gone) || patch.After.Any(Gone);

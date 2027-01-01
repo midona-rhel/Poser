@@ -33,7 +33,11 @@ public sealed class PenumbraIpc : IPenumbraPort, ISpawnCollectionPort, IDisposab
 
     private readonly IntegrationActorResolution _actors;
     private readonly ActorRedrawBarrier _redraw;
-    private readonly DuplicateCollectionLedger _ledger = new();
+    // Keep active assignments by actor, but retry failed cleanup by collection ID only.
+    private readonly Dictionary<nint, (Guid Id, SpawnCollectionSnapshot Contents)> _duplicates = new();
+    private readonly Dictionary<Guid, ActorId> _displaced = new();
+    private readonly HashSet<Guid> _pendingDeletes = new();
+    private readonly HashSet<Guid> _pendingSkinRemoval = new();
     private readonly IpcAvailability _availability;
 
     private readonly ICallGateSubscriber<(int Breaking, int Features)> _penumbraVersion;
@@ -149,8 +153,8 @@ public sealed class PenumbraIpc : IPenumbraPort, ISpawnCollectionPort, IDisposab
         var address = _actors.AddressOf(actor);
         var (valid, individual, (effective, _)) = _getCollectionForObject.InvokeFunc(index);
         if (!valid) return IntegrationResult.Fail("Penumbra cannot identify this actor.");
-        bool hasOwned = _ledger.TryGetOwned(address, out var owned);
-        if (!individual && effective != Guid.Empty && (!hasOwned || effective != owned)
+        bool hasOwned = _duplicates.TryGetValue(address, out var owned);
+        if (!individual && effective != Guid.Empty && !IsDuplicateCollection(effective)
             && !_getCollections.InvokeFunc().ContainsKey(effective))
             return IntegrationResult.Fail("Another plugin now owns the actor's temporary collection.");
         var (ec, _) = next.HadIndividualAssignment
@@ -162,10 +166,10 @@ public sealed class PenumbraIpc : IPenumbraPort, ISpawnCollectionPort, IDisposab
         // An individual assignment does not displace a temporary collection's
         // render resolution. Delete only our duplicate collection, after the
         // ordinary assignment succeeds; the session/history retains its data.
-        int deleted = _deleteTemporaryCollection.InvokeFunc(owned);
+        int deleted = _deleteTemporaryCollection.InvokeFunc(owned.Id);
         if (deleted is PenumbraEcSuccess or PenumbraEcNothingChanged or PenumbraEcCollectionMissing)
         {
-            _ledger.Forget(address);
+            _duplicates.Remove(address);
             return IntegrationResult.Ok();
         }
         var (rollback, _) = individual
@@ -203,8 +207,8 @@ public sealed class PenumbraIpc : IPenumbraPort, ISpawnCollectionPort, IDisposab
             int assignEc = _assignTemporaryCollection.InvokeFunc(
                 collection, index, /*forceAssignment*/ true);
             if (assignEc == PenumbraEcSuccess
-                && _ledger.Owns(_actors.AddressOf(actor)))
-                _ledger.MarkDisplaced(collection, actor);
+                && _duplicates.ContainsKey(_actors.AddressOf(actor)))
+                _displaced[collection] = actor;
             return assignEc == PenumbraEcSuccess
                 ? IntegrationResult.Ok()
                 : IntegrationResult.Fail(
@@ -249,6 +253,8 @@ public sealed class PenumbraIpc : IPenumbraPort, ISpawnCollectionPort, IDisposab
         Guid collection, IReadOnlyDictionary<string, string> paths) =>
         Guarded(Penumbra, "Invisible skin", () =>
         {
+            if (_pendingSkinRemoval.Contains(collection) && !RemoveInvisibleSkinMods(collection).Success)
+                return IntegrationResult.Fail("Penumbra could not remove the previous clothing-only override.");
             int ec = _addTemporaryMod.InvokeFunc(
                 InvisibleSkinTag,
                 collection,
@@ -258,8 +264,9 @@ public sealed class PenumbraIpc : IPenumbraPort, ISpawnCollectionPort, IDisposab
             return PenumbraResult(ec, "adding the invisible-skin mod");
         });
 
-    public IntegrationResult RemoveInvisibleSkinMods(Guid collection) =>
-        Guarded(Penumbra, "Invisible skin cleanup", () =>
+    public IntegrationResult RemoveInvisibleSkinMods(Guid collection)
+    {
+        var result = Guarded(Penumbra, "Invisible skin cleanup", () =>
         {
             int ec = _removeTemporaryMod.InvokeFunc(
                 InvisibleSkinTag, collection, InvisibleSkinPriority);
@@ -269,6 +276,10 @@ public sealed class PenumbraIpc : IPenumbraPort, ISpawnCollectionPort, IDisposab
                 ? IntegrationResult.Ok()
                 : PenumbraResult(ec, "removing the invisible-skin mod");
         });
+        if (result.Success) _pendingSkinRemoval.Remove(collection);
+        else _pendingSkinRemoval.Add(collection);
+        return result;
+    }
 
     public IntegrationResult DeleteTemporaryCollection(Guid collection) =>
         Guarded(Penumbra, "Delete temporary collection", () =>
@@ -280,33 +291,33 @@ public sealed class PenumbraIpc : IPenumbraPort, ISpawnCollectionPort, IDisposab
             if (ec is not (PenumbraEcSuccess or PenumbraEcNothingChanged or PenumbraEcCollectionMissing))
                 return IntegrationResult.Fail(
                     $"Penumbra failed deleting the temporary collection (code {ec}).");
-            if (!_ledger.TryGetDisplaced(collection, out var actor))
+            if (!_displaced.TryGetValue(collection, out var actor))
                 return IntegrationResult.Ok();
             int index = _actors.ResolveIndex(actor, out _);
             if (index >= 0
-                && _ledger.TryGetOwned(_actors.AddressOf(actor), out var inherited))
+                && _duplicates.TryGetValue(_actors.AddressOf(actor), out var inherited))
             {
                 // Removing an MCDF drops its assignment, not the duplicate's
                 // still-owned collection. Reattach that collection without force:
                 // a later external assignment must never be displaced by cleanup.
                 var (valid, individual, (effective, _)) = _getCollectionForObject.InvokeFunc(index);
                 if (!valid) return IntegrationResult.Fail("Penumbra cannot identify the actor during collection cleanup.");
-                if (!individual && effective != inherited
+                if (!individual && effective != inherited.Id
                     && (effective == Guid.Empty || _getCollections.InvokeFunc().ContainsKey(effective)))
                 {
-                    int restored = _assignTemporaryCollection.InvokeFunc(inherited, index, false);
+                    int restored = _assignTemporaryCollection.InvokeFunc(inherited.Id, index, false);
                     if (restored != PenumbraEcSuccess)
                         return IntegrationResult.Fail(
                             $"Penumbra failed restoring the duplicate's collection (code {restored}).");
                 }
             }
-            _ledger.ClearDisplaced(collection);
+            _displaced.Remove(collection);
             return IntegrationResult.Ok();
         });
 
 #if DEBUG
     public Guid? DebugOwnedDuplicateCollection(nint actorAddress) =>
-        _ledger.TryGetOwned(actorAddress, out var collection) ? collection : null;
+        _duplicates.TryGetValue(actorAddress, out var collection) ? collection.Id : null;
 
     /// <summary>Deletes a collection by ID for the Debug bridge and reports the provider code.
     /// The bridge owns the allowlist; this method deliberately preserves the
@@ -388,17 +399,34 @@ public sealed class PenumbraIpc : IPenumbraPort, ISpawnCollectionPort, IDisposab
         ActorId actor, TimeSpan timeout, CancellationToken cancellation) =>
         _redraw.RedrawAndWait(actor, timeout, cancellation);
 
-    public void Dispose() => _redraw.Dispose();
+    private bool IsDuplicateCollection(Guid collection) => _duplicates.Values.Any(entry => entry.Id == collection);
+
+    internal void RetryCleanup()
+    {
+        if (!_actors.OnFrameworkThreadNow) return;
+        if (_pendingDeletes.Count != 0)
+            foreach (var id in _pendingDeletes.ToArray()) DeleteDuplicate(id);
+        if (_pendingSkinRemoval.Count != 0)
+            foreach (var id in _pendingSkinRemoval.ToArray()) RemoveInvisibleSkinMods(id);
+    }
+
+    public void Dispose()
+    {
+        foreach (var entry in _duplicates.Values) _pendingDeletes.Add(entry.Id);
+        RetryCleanup();
+        _redraw.Dispose();
+    }
 
     // ── Penumbra: spawn collection inheritance ───────────────────────────
 
+    public bool FollowsAnotherDuplicate(ActorId actor, Guid collection) =>
+        IsDuplicateCollection(collection)
+        && !(_duplicates.TryGetValue(_actors.AddressOf(actor), out var own) && own.Id == collection);
+
     public IntegrationValue<SpawnCollectionSnapshot?> CaptureInheritedCollection(ActorId actor) =>
-        Guarded(Penumbra, "Capture inherited collection", () =>
-        {
-            if (_actors.ResolveIndex(actor, out var detail) < 0)
-                return IntegrationValue<SpawnCollectionSnapshot?>.Fail(detail!);
-            return CaptureInheritedCollection(_actors.AddressOf(actor));
-        });
+        _actors.ResolveIndex(actor, out var detail) < 0
+            ? IntegrationValue<SpawnCollectionSnapshot?>.Fail(detail!)
+            : CaptureInheritedCollection(_actors.AddressOf(actor));
 
     public IntegrationResult RestoreInheritedCollection(ActorId actor, SpawnCollectionSnapshot snapshot) =>
         Guarded(Penumbra, "Restore inherited collection", () =>
@@ -412,31 +440,31 @@ public sealed class PenumbraIpc : IPenumbraPort, ISpawnCollectionPort, IDisposab
             // History may outlive an external reassignment. Never force away
             // another plugin's temporary collection to restore our duplicate.
             if (!individual && effective != Guid.Empty
-                && (!_ledger.TryGetOwned(address, out var owned) || owned != effective)
+                && (!_duplicates.TryGetValue(address, out var owned) || owned.Id != effective)
                 && !_getCollections.InvokeFunc().ContainsKey(effective))
                 return IntegrationResult.Fail("Another plugin now owns the actor's temporary collection.");
             return RestoreInheritedCollection(address, snapshot);
         });
 
-    public IntegrationValue<SpawnCollectionSnapshot?> CaptureInheritedCollection(nint actor) =>
-        Guarded(Penumbra, "Capture inherited collection", () =>
+    public IntegrationValue<SpawnCollectionSnapshot?> CaptureInheritedCollection(nint actor)
+    {
+        if (_actors.AddressPair(actor, actor) is { } refusal)
+            return IntegrationValue<SpawnCollectionSnapshot?>.Fail(refusal.Detail!);
+        if (!_duplicates.TryGetValue(actor, out var owned))
+            return IntegrationValue<SpawnCollectionSnapshot?>.Ok(null);
+        return Guarded(Penumbra, "Capture inherited collection", () =>
         {
-            if (_actors.AddressPair(actor, actor) is { } refusal)
-                return IntegrationValue<SpawnCollectionSnapshot?>.Fail(refusal.Detail!);
-            if (!_ledger.TryGetOwned(actor, out var owned))
-                return IntegrationValue<SpawnCollectionSnapshot?>.Ok(null);
             var index = GPoseObjectTable.IndexOf(actor);
             var (valid, _, (effective, _)) = _getCollectionForObject.InvokeFunc(index);
-            if (!valid || effective != owned)
+            if (!valid || effective != owned.Id)
                 return IntegrationValue<SpawnCollectionSnapshot?>.Fail(
                     "The duplicate's collection has been replaced; its owned resources cannot be captured.");
-            var trees = _getResourcePaths.InvokeFunc(new[] { (ushort)index });
-            if (trees.Length == 0 || trees[0] is not { } tree)
-                return IntegrationValue<SpawnCollectionSnapshot?>.Fail("Penumbra reported no resources for the duplicate.");
-            var paths = CaptureRedirects(tree, path => _resolveGameObjectPath.InvokeFunc(path, index));
-            return IntegrationValue<SpawnCollectionSnapshot?>.Ok(new(paths,
-                _getMetaManipulations.InvokeFunc(index) ?? string.Empty));
+            // The collection's content is what it was filled with, not what the
+            // actor draws now: an MCDF loads its own files and then releases its
+            // collection, so the loaded files would be the MCDF's.
+            return IntegrationValue<SpawnCollectionSnapshot?>.Ok(owned.Contents);
         });
+    }
 
     /// <summary>Gives the clone a Poser-owned temporary collection built from
     /// the source's LIVE resolution: every loaded resource that resolves off
@@ -489,32 +517,31 @@ public sealed class PenumbraIpc : IPenumbraPort, ISpawnCollectionPort, IDisposab
             if (createEc != PenumbraEcSuccess)
                 return IntegrationResult.Fail(
                     $"Penumbra failed creating the duplicate's collection (code {createEc}).");
-            if (redirects.Count > 0 || manipulations.Length > 0)
+            bool committed = false;
+            try
             {
-                int modEc = _addTemporaryMod.InvokeFunc(
-                    "PoserDuplicate", collection, redirects, manipulations, 0);
-                if (modEc != PenumbraEcSuccess)
+                if (redirects.Count > 0 || manipulations.Length > 0)
                 {
-                    _deleteTemporaryCollection.InvokeFunc(collection);
-                    return IntegrationResult.Fail(
-                        $"Penumbra failed filling the duplicate's collection (code {modEc}).");
+                    int mod = _addTemporaryMod.InvokeFunc("PoserDuplicate", collection, redirects, manipulations, 0);
+                    if (mod != PenumbraEcSuccess)
+                        return IntegrationResult.Fail($"Penumbra failed filling the duplicate's collection (code {mod}).");
                 }
+                int assigned = _assignTemporaryCollection.InvokeFunc(collection, cloneIndex, true);
+                if (assigned != PenumbraEcSuccess)
+                    return IntegrationResult.Fail($"Penumbra failed assigning the duplicate's collection (code {assigned}).");
+                // An individual assignment masks the duplicate in Penumbra's collection lookup.
+                var (clear, _) = _setCollectionForObject.InvokeFunc(cloneIndex, null, false, true);
+                var result = PenumbraResult(clear, "clearing the duplicate's seed collection");
+                if (!result.Success) return result;
+                DeleteDuplicateCollection(cloneAddress);
+                _duplicates[cloneAddress] = (collection, new(redirects, manipulations));
+                committed = true;
+                return result;
             }
-            int assignEc = _assignTemporaryCollection.InvokeFunc(collection, cloneIndex, /*forceAssignment*/ true);
-            if (assignEc != PenumbraEcSuccess)
+            finally
             {
-                _deleteTemporaryCollection.InvokeFunc(collection);
-                return IntegrationResult.Fail(
-                    $"Penumbra failed assigning the duplicate's collection (code {assignEc}).");
+                if (!committed) DeleteDuplicate(collection);
             }
-            // A fresh body's seed assignment is no longer its authored collection.
-            // Penumbra's GetCollectionForObject reports an individual assignment
-            // before checking the temporary collection, even when the latter renders.
-            var (clearEc, _) = _setCollectionForObject.InvokeFunc(cloneIndex, null, false, true);
-            if (_ledger.Release(cloneAddress, out var stale))
-                _deleteTemporaryCollection.InvokeFunc(stale);
-            _ledger.Record(cloneAddress, collection);
-            return PenumbraResult(clearEc, "clearing the duplicate's seed collection");
         });
 
     public IntegrationResult AssignPlayerCollection(nint cloneAddress) =>
@@ -533,41 +560,36 @@ public sealed class PenumbraIpc : IPenumbraPort, ISpawnCollectionPort, IDisposab
             return PenumbraResult(ec, "assigning the player's collection");
         });
 
-    public IntegrationResult ReleaseCollection(nint cloneAddress) =>
-        Guarded(Penumbra, "Release collection", () =>
+    public IntegrationResult ReleaseCollection(nint cloneAddress)
+    {
+        if (_actors.AddressPair(cloneAddress, cloneAddress) is { } refusal) return refusal;
+        var deleted = DeleteDuplicateCollection(cloneAddress);
+        return Guarded(Penumbra, "Release collection", () =>
         {
-            if (_actors.AddressPair(cloneAddress, cloneAddress) is { } refusal)
-                return refusal;
-            // The duplicate's own collection goes with it; deleting it drops
-            // its assignment too.
-            var deleted = DeleteDuplicateCollection(cloneAddress);
             var (ec, _) = _setCollectionForObject.InvokeFunc(
-                GPoseObjectTable.IndexOf(cloneAddress), null, /*allowCreateNew*/ false, /*allowDelete*/ true);
-            return deleted.Success
-                ? PenumbraResult(ec, "releasing the clone's collection assignment")
-                : deleted;
+                GPoseObjectTable.IndexOf(cloneAddress), null, false, true);
+            return deleted.Success ? PenumbraResult(ec, "releasing the clone's collection assignment") : deleted;
         });
+    }
 
     public IntegrationResult DiscardCollection(nint cloneAddress) =>
-        Guarded(Penumbra, "Discard collection", () =>
-            _actors.OnFrameworkThreadNow
-                ? DeleteDuplicateCollection(cloneAddress)
-                : IntegrationResult.Fail(
-                    "External integration calls must run on the framework thread."));
+        _actors.OnFrameworkThreadNow ? DeleteDuplicateCollection(cloneAddress)
+            : IntegrationResult.Fail("External integration calls must run on the framework thread.");
 
-    /// <summary>Deletes the duplicate's own temporary collection by its GUID.
-    /// It needs no live object, so it also serves a clone that vanished
-    /// first; the ledger entry goes either way, so no later body at the
-    /// address inherits it.</summary>
-    private IntegrationResult DeleteDuplicateCollection(nint cloneAddress)
+    private IntegrationResult DeleteDuplicateCollection(nint address) =>
+        _duplicates.Remove(address, out var own) ? DeleteDuplicate(own.Id) : IntegrationResult.Ok();
+
+    private IntegrationResult DeleteDuplicate(Guid id)
     {
-        if (!_ledger.Release(cloneAddress, out var own))
-            return IntegrationResult.Ok();
-        int ec = _deleteTemporaryCollection.InvokeFunc(own);
-        return ec is PenumbraEcSuccess or PenumbraEcNothingChanged or PenumbraEcCollectionMissing
-            ? IntegrationResult.Ok()
-            : IntegrationResult.Fail(
-                $"Penumbra failed deleting the duplicate's collection (code {ec}).");
+        var result = Guarded(Penumbra, "Delete duplicate collection", () =>
+        {
+            int ec = _deleteTemporaryCollection.InvokeFunc(id);
+            return ec == PenumbraEcCollectionMissing ? IntegrationResult.Ok()
+                : PenumbraResult(ec, "deleting the duplicate's collection");
+        });
+        if (result.Success) _pendingDeletes.Remove(id);
+        else _pendingDeletes.Add(id);
+        return result;
     }
 
     private static IntegrationResult PenumbraResult(int ec, string what) =>

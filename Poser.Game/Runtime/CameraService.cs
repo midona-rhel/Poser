@@ -111,82 +111,11 @@ public class CameraService : ICameraProjection
         return true;
     }
 
-    public unsafe Vector3 ScreenToWorld(Vector2 screenPos, float depth)
-    {
-        var cameraManager = CameraManager.Instance();
-        if (cameraManager == null)
-            return Vector3.Zero;
-
-        var camera = cameraManager->GetActiveCamera();
-        if (camera == null)
-            return Vector3.Zero;
-
-        var sceneCamera = camera->CameraBase.SceneCamera;
-        var renderCamera = sceneCamera.RenderCamera;
-        if (renderCamera == null)
-            return Vector3.Zero;
-
-        var io = Dalamud.Bindings.ImGui.ImGui.GetIO();
-        var displaySize = io.DisplaySize;
-
-        // Convert screen pos to normalized device coordinates (-1 to 1)
-        float ndcX = (2f * screenPos.X / displaySize.X) - 1f;
-        float ndcY = 1f - (2f * screenPos.Y / displaySize.Y);
-
-        // Get inverse view-projection matrix
-        var viewMatrix = sceneCamera.ViewMatrix;
-        viewMatrix.M44 = 1f;
-        var projMatrix = renderCamera->ProjectionMatrix;
-        var viewProj = viewMatrix * projMatrix;
-
-        if (!Matrix4x4.Invert(viewProj, out var invViewProj))
-            return Vector3.Zero;
-
-        // Unproject to get ray direction
-        var nearPoint = Vector4.Transform(new Vector4(ndcX, ndcY, 0f, 1f), invViewProj);
-        if (MathF.Abs(nearPoint.W) < 0.0001f)
-            return Vector3.Zero;
-        nearPoint /= nearPoint.W;
-
-        var farPoint = Vector4.Transform(new Vector4(ndcX, ndcY, 1f, 1f), invViewProj);
-        if (MathF.Abs(farPoint.W) < 0.0001f)
-            return Vector3.Zero;
-        farPoint /= farPoint.W;
-
-        var rayVec = new Vector3(farPoint.X - nearPoint.X, farPoint.Y - nearPoint.Y, farPoint.Z - nearPoint.Z);
-        var rayLength = rayVec.Length();
-        if (rayLength < 0.0001f)
-            return Vector3.Zero;
-
-        var rayDir = rayVec / rayLength;
-        // The ray was unprojected through the rendered view matrix, so its
-        // origin must be that matrix's camera too — not the scene camera's
-        // Position field, which a live free camera leaves behind.
-        var cameraPos = GetCameraPosition();
-
-        // Return point at specified depth along the ray
-        return cameraPos + rayDir * depth;
-    }
-
-    public unsafe float GetDepthToPosition(Vector3 worldPos)
-    {
-        var cameraPos = GetCameraPosition();
-        return Vector3.Distance(cameraPos, worldPos);
-    }
-
     public unsafe Vector3 GetLookDirection()
     {
-        // Unproject the centre using the native projection's 0..1 depth range.
-        var io = Dalamud.Bindings.ImGui.ImGui.GetIO();
-        var center = new Vector2(io.DisplaySize.X / 2f, io.DisplaySize.Y / 2f);
-        var probe = ScreenToWorld(center, 1f);
-        if (probe != Vector3.Zero)
-        {
-            var direction = probe - GetCameraPosition();
-            float length = direction.Length();
-            if (length >= 0.0001f && float.IsFinite(length))
-                return direction / length;
-        }
+        if (Compose() && Matrix4x4.Invert(_viewProjection, out var inverse) &&
+            ScreenProjection.Ray(inverse, Vector2.Zero, GetCameraPosition()) is { } ray)
+            return ray.Direction;
 
         // Fallback uses the native look-at point and the rendered camera position.
         // A free-camera override may leave these in different camera states.

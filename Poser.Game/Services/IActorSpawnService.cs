@@ -43,7 +43,7 @@ public interface IActorSpawnService : IDisposable
     /// survive in DrawData behind a creature model, so writing 0 restores the
     /// human look.
     /// </summary>
-    void SetModelCharaId(IActor actor, int modelCharaId);
+    bool SetModelCharaId(IActor actor, int modelCharaId);
 
     /// <summary>The kind a spawned actor was classified as at spawn; null
     /// for plain spawns, clones, and actors not spawned by this service.
@@ -97,6 +97,14 @@ public interface IActorSpawnService : IDisposable
     /// Get an actor's visibility state.
     /// </summary>
     bool IsVisible(IActor actor);
+
+    /// <summary>The actor's opacity: the alpha it shows, or while it is hidden,
+    /// the alpha showing it puts back. Null when the actor is gone.</summary>
+    float? GetOpacity(IActor actor);
+
+    /// <summary>Sets the actor's opacity. Hiding uses the same game value, so
+    /// while the actor is hidden this only changes what showing it puts back.</summary>
+    bool SetOpacity(IActor actor, float alpha);
 
     /// <summary>
     /// Check if an actor was spawned by this service (and can be destroyed).

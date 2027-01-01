@@ -77,25 +77,12 @@ public sealed partial class PoseLibraryPane
                     style: pairStyle,
                     id: "library-delete-confirm"))
             {
-                // The rest of a bulk delete goes first; the clicked file's
-                // own outcome is the one reported below.
-                foreach (var more in _deleteMore)
+                if (TargetsStillVisible(_deleteFiles.Keys))
                 {
-                    var gone = _fileOperations.Delete(more);
-                    if (!gone.Succeeded)
-                        _notices.Report(new Poser.Domain.Outcome(false, gone.Detail), "Delete");
+                    foreach (var result in _fileOperations.Delete(_deleteFiles))
+                        ReportChange(result, "Delete");
+                    if (_type == LibraryType.AutoSaves) RequestAutoSaves();
                 }
-                _deleteMore.Clear();
-                var result = _fileOperations.Delete(_deletePath);
-                if (result.Succeeded)
-                {
-                    if (_type == LibraryType.AutoSaves)
-                        _autoDirty = true;
-                    else
-                        _library.RequestScan();
-                }
-                else
-                    _notices.Report(new Poser.Domain.Outcome(false, result.Detail), "Delete");
                 _deleteOpen = false;
             }
             ImGui.SameLine(0f, gap);

@@ -20,7 +20,17 @@ public sealed partial class DebugBridge
         if (id == null) return Json(new { error = "No such actor." });
         string? failure = null;
         if (query.GetValueOrDefault("apply") == "1")
-            failure = await service.Apply(id.Value, CancellationToken.None);
+        {
+            Task<string?>? pending = null;
+            var refusal = await _framework.RunOnFrameworkThread(() =>
+            {
+                var blocked = HeldByRunningAction("/clothingonly", query);
+                if (blocked == null) pending = service.Apply(id.Value, CancellationToken.None);
+                return blocked;
+            });
+            if (refusal != null) return refusal;
+            failure = await pending!;
+        }
         return await _framework.RunOnFrameworkThread(() =>
             Json(new { applied = service.IsApplied(id.Value), failure }));
     }

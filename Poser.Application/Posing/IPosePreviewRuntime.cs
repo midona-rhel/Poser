@@ -8,6 +8,7 @@ public interface IPosePreviewRuntime
 {
     bool IsActive { get; }
     void Open(ActorId source);
+    void Supersede(bool keepFrame);
     void ShowSequence(PosePreviewRequest first, PosePreviewRequest second);
     void Close();
 }

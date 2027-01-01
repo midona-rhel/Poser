@@ -15,7 +15,7 @@ public enum PoseLibraryEntryKind : byte
     /// <summary>
     /// A Mare character file, without pose author, tags, or thumbnail metadata.
     /// </summary>
-        Mcdf,
+    Mcdf,
 
     /// <summary>
     /// An .xivs scene. The scanner reads its metadata with the scene codec.
@@ -44,7 +44,7 @@ public enum PoseLibraryEntryKind : byte
     /// <summary>
     /// An .xivg file containing a named group and its members.
     /// </summary>
-        Group,
+    Group,
 
     /// <summary>An <c>.xivw</c> world-object entry: one object saved as a
     /// spawnable copy. Read through the same codec as a scene.</summary>
@@ -103,7 +103,7 @@ public enum PoseLibraryScanResult : byte
 
 /// <summary>An immutable description of a configured library source and the
 /// latest health observed for it.</summary>
-public sealed class PoseLibrarySourceSnapshot
+public sealed record PoseLibrarySourceSnapshot
 {
     public required int Index { get; init; }
     public required string Name { get; init; }
@@ -114,91 +114,9 @@ public sealed class PoseLibrarySourceSnapshot
 }
 
 /// <summary>
-/// A scanned Library file. Search keys and display labels are prepared during
-/// the scan to avoid repeatedly formatting them while drawing or filtering.
-/// </summary>
-public sealed class PoseLibraryEntry
-{
-    public required PoseLibraryEntryKind Kind { get; init; }
-    public Scene.WorldAssetKind WorldKind { get; init; }
-
-    /// <summary>Absolute path of the file.</summary>
-    public required string FilePath { get; init; }
-
-    /// <summary>File name without its extension.</summary>
-    public required string Name { get; init; }
-
-    /// <summary>Invariant lowercase copy of <see cref="Name"/> for search.</summary>
-    public required string NameLower { get; init; }
-
-    /// <summary>Last write time pre-formatted through
-    /// <see cref="LibraryStamp.DateTimeFormat"/>.</summary>
-    public required string ModifiedText { get; init; }
-
-    public required DateTime Modified { get; init; }
-
-    /// <summary>Index into the owning snapshot's <c>Folders</c> list.</summary>
-    public required int Folder { get; init; }
-
-    public string? Author { get; init; }
-
-    /// <summary>Invariant lowercase copy of <see cref="Author"/> for search;
-    /// empty when the file names no author.</summary>
-    public string AuthorLower { get; init; } = string.Empty;
-
-    private IReadOnlyList<string> _tags = Array.Empty<string>();
-    private IReadOnlyList<string> _tagsLower = Array.Empty<string>();
-
-    public IReadOnlyList<string> Tags
-    {
-        get => _tags;
-        init => _tags = Freeze(value);
-    }
-
-    /// <summary>Invariant lowercase copies of <see cref="Tags"/>, same order.</summary>
-    public IReadOnlyList<string> TagsLower
-    {
-        get => _tagsLower;
-        init => _tagsLower = Freeze(value);
-    }
-
-    public PoseLibraryMetadataStatus MetadataStatus { get; init; }
-
-    /// <summary>
-    /// Explanation of a metadata read failure.
-    /// </summary>
-    public string MetadataDetail { get; init; } = string.Empty;
-
-    /// <summary>An Anamnesis <c>.cmp</c> file; carries no metadata.</summary>
-    public bool IsLegacy { get; init; }
-
-    /// <summary>What a <see cref="PoseLibraryEntryKind.Scene"/> entry holds,
-    /// pre-formatted at scan time (e.g. "3 actors, 2 lights"). Empty for
-    /// every other kind.</summary>
-    public string SceneContents { get; init; } = string.Empty;
-
-    /// <summary>
-    /// Place recorded in the scene, or empty if the file has no place information.
-    /// </summary>
-    public string ScenePlace { get; init; } = string.Empty;
-
-    /// <summary>
-    /// Capture time recorded in the scene. If absent, the browser falls back to
-    /// Modified, which can change when the file is copied or edited.
-    /// </summary>
-    public DateTimeOffset? SceneCapturedAt { get; init; }
-
-    /// <summary>A <c>.pose</c> file with a non-empty embedded preview image.</summary>
-    public bool HasThumbnail { get; init; }
-
-    private static IReadOnlyList<string> Freeze(IReadOnlyList<string>? values) =>
-        Array.AsReadOnly((values ?? Array.Empty<string>()).ToArray());
-}
-
-/// <summary>
 /// One node of the flattened folder tree. Roots are the configured sources.
 /// </summary>
-public sealed class PoseLibraryFolder
+public sealed record PoseLibraryFolder
 {
     /// <summary>
     /// <c>"&lt;sourceIndex&gt;|&lt;relative dir&gt;"</c>; the relative part is
@@ -237,55 +155,4 @@ public sealed class PoseLibraryFolder
     /// Object-entry count in this folder and all its subfolders, for the Objects tab.
     /// </summary>
     public int ObjectsCount { get; init; }
-}
-
-/// <summary>
-/// Result of a Library scan. Collections are copied before the result is shared
-/// so readers can use the snapshot while another scan runs.
-/// </summary>
-public sealed class PoseLibrarySnapshot
-{
-    public required int Revision { get; init; }
-
-    /// <summary>
-    /// Scan request number used to reject results from an older scan.
-    /// </summary>
-    public required long Generation { get; init; }
-
-    public required PoseLibraryScanResult TerminalResult { get; init; }
-
-    /// <summary>
-    /// Configured sources omitted because the scan reached its source limit.
-    /// </summary>
-    public int SkippedSourceCount { get; init; }
-
-    /// <summary>Sorted by folder order, then <c>NameLower</c> ordinal.</summary>
-    private IReadOnlyList<PoseLibraryEntry> _entries = Array.Empty<PoseLibraryEntry>();
-    private IReadOnlyList<PoseLibraryFolder> _folders = Array.Empty<PoseLibraryFolder>();
-    private IReadOnlyList<PoseLibrarySourceSnapshot> _sources =
-        Array.Empty<PoseLibrarySourceSnapshot>();
-
-    public required IReadOnlyList<PoseLibraryEntry> Entries
-    {
-        get => _entries;
-        init => _entries = Freeze(value);
-    }
-
-    /// <summary>Flattened depth-first in display order.</summary>
-    public required IReadOnlyList<PoseLibraryFolder> Folders
-    {
-        get => _folders;
-        init => _folders = Freeze(value);
-    }
-
-    /// <summary>Configured sources in their persisted order, including
-    /// disabled and invalid entries.</summary>
-    public required IReadOnlyList<PoseLibrarySourceSnapshot> Sources
-    {
-        get => _sources;
-        init => _sources = Freeze(value);
-    }
-
-    private static IReadOnlyList<T> Freeze<T>(IReadOnlyList<T>? values) =>
-        Array.AsReadOnly((values ?? Array.Empty<T>()).ToArray());
 }

@@ -1,4 +1,6 @@
 using Poser.Domain.Preferences;
+using Poser.Domain.Posing;
+using Poser.Application.Selection;
 using Poser.Documents.Config;
 
 namespace Poser.Application.Settings;
@@ -7,7 +9,7 @@ namespace Poser.Application.Settings;
 /// Editor tool settings shared by UI controls and shortcuts. The selected tool,
 /// skeleton view mode, and selected-bones filter persist through configuration.
 /// Orientation, symmetry, and rotation pivot are held in memory. Selection itself
-/// belongs to SelectionSession.
+/// belongs to CurrentSelection.
 /// </summary>
 public class EditorState
 {
@@ -17,22 +19,15 @@ public class EditorState
         => _configuration = configuration;
 
     public TransformOrientation TransformOrientation { get; set; } = TransformOrientation.Local;
-    /// <summary>The tool outlives the session: it is read from the config
-    /// once and written back on every change.</summary>
-    private TransformTool? _tool;
     public TransformTool TransformTool
     {
-        get => _tool ??= System.Enum.TryParse<TransformTool>(
-                _configuration.Config.UI.LastTransformTool, out var saved)
-            ? saved
-            : TransformTool.Rotate;
+        get => System.Enum.TryParse<TransformTool>(_configuration.Config.UI.LastTransformTool, out var saved)
+            && System.Enum.IsDefined(saved) ? saved : TransformTool.Rotate;
         set
         {
-            if (_tool == value)
-                return;
-            _tool = value;
+            if (TransformTool == value) return;
             _configuration.Config.UI.LastTransformTool = value.ToString();
-            _configuration.ApplyChange();
+            _configuration.Save();
         }
     }
 
@@ -44,9 +39,9 @@ public class EditorState
             var skeleton = _configuration.Config.Skeleton;
             if (skeleton.SkeletonViewMode == value)
                 return;
-            skeleton.SkeletonViewMode = value;
+            _configuration.Visual.Skeleton.SkeletonViewMode = skeleton.SkeletonViewMode = value;
             // Persist shortcut changes as well as changes from Settings.
-            _configuration.ApplyChange();
+            _configuration.Save();
         }
     }
 
@@ -58,12 +53,44 @@ public class EditorState
             var skeleton = _configuration.Config.Skeleton;
             if (skeleton.ShowSelectedBonesOnly == value)
                 return;
-            skeleton.ShowSelectedBonesOnly = value;
-            _configuration.ApplyChange();
+            _configuration.Visual.Skeleton.ShowSelectedBonesOnly = skeleton.ShowSelectedBonesOnly = value;
+            _configuration.Save();
         }
     }
 
     public SymmetryMode SymmetryMode { get; set; } = SymmetryMode.Off;
+
+    public SymmetryMode EffectiveSymmetry(CurrentSelection selection)
+    {
+        var config = _configuration.Config;
+        return selection.Primary?.Bone is { } bone
+            ? BoneSymmetry.EffectiveMode(config.PerBoneSymmetry, config.BoneSymmetryOverrides,
+                config.AutoLinkPairedBones, SymmetryMode, bone.CanonicalName)
+            : SymmetryMode;
+    }
+
+    /// <summary>Clicking an active per-bone override again removes it. Cycling always sets the next mode.</summary>
+    public void SetSymmetry(CurrentSelection selection, SymmetryMode? requested = null)
+    {
+        var mode = requested ?? (EffectiveSymmetry(selection) switch
+        {
+            SymmetryMode.Off => SymmetryMode.Copy,
+            SymmetryMode.Copy => SymmetryMode.Mirror,
+            _ => SymmetryMode.Off,
+        });
+        var config = _configuration.Config;
+        if (config.PerBoneSymmetry && selection.Selected.Any(id => id.Bone != null))
+        {
+            var overrides = config.BoneSymmetryOverrides;
+            foreach (var name in selection.Selected.Select(id => id.Bone?.CanonicalName).OfType<string>().Distinct())
+                if (requested.HasValue && overrides.TryGetValue(name, out var current) && current == mode)
+                    overrides.Remove(name);
+                else
+                    overrides[name] = mode;
+            _configuration.Save();
+        }
+        else SymmetryMode = mode;
+    }
 
     public RotationPivot RotationPivot { get; set; } = RotationPivot.Self;
 }

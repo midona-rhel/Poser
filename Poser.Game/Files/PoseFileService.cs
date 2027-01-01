@@ -157,12 +157,12 @@ public class PoseFileService : IPoseFileService
         return float.IsFinite(length) && length < PoseFileLimits.MinQuaternionLengthSquared;
     }
 
-    public bool ExportPose(IReadOnlyList<ISkeleton> slots, string path)
+    public bool ExportPose(IReadOnlyList<ISkeleton> slots, string path, bool createOnly = false)
     {
         try
         {
             var poseFile = CreatePoseFile(slots);
-            var written = AtomicPoseFileStore.Default.Write(poseFile, path);
+            var written = AtomicPoseFileStore.Default.Write(poseFile, path, createOnly: createOnly);
             if (written.Succeeded)
             {
                 _log.Debug($"Exported pose ({slots.Count} slots) to {path}");
@@ -178,51 +178,11 @@ public class PoseFileService : IPoseFileService
         }
     }
 
-    public PoseImportPlan? BuildImportPlan(IReadOnlyList<ISkeleton> slots, string path, PoseImportOptions? options = null)
-    {
-        try
-        {
-            // Legacy CMTool .cmp: hex-encoded rotations/scales, NO positions —
-            // convert to a PoseFile and drop Position from the delta mask so
-            // nothing zeroes. .cmp is Character-only by format.
-            if (path.EndsWith(".cmp", StringComparison.OrdinalIgnoreCase))
-            {
-                var cmp = CMToolPoseFile.Load(path);
-                if (cmp == null)
-                {
-                    _log.Error($"Failed to load CMTool pose file from {path}");
-                    return null;
-                }
-
-                return BuildImportPlan(
-                    slots,
-                    cmp.Upgrade(),
-                    options,
-                    TransformComponents.Rotation | TransformComponents.Scale);
-            }
-
-            var read = AtomicPoseFileStore.Default.Read(path);
-            if (!read.Succeeded || read.Pose == null)
-            {
-                _log.Error($"Failed to load pose file from {path}: {read.Failure?.Detail ?? "unknown persistence failure"}");
-                return null;
-            }
-            var poseFile = read.Pose;
-
-            // Sanitize bone names for Anamnesis compatibility
-            poseFile.SanitizeBoneNames();
-
-            return BuildImportPlan(slots, poseFile, options);
-        }
-        catch (Exception ex)
-        {
-            _log.Error($"Failed to import pose: {ex.Message}");
-            return null;
-        }
-    }
-
     public PoseImportPlan? BuildImportPlan(IReadOnlyList<ISkeleton> slots, PoseFile poseFile, PoseImportOptions? options = null) =>
-        BuildImportPlan(slots, poseFile, options, TransformComponents.All);
+        BuildImportPlan(slots, poseFile, options,
+            poseFile.HasPositions
+                ? TransformComponents.All
+                : TransformComponents.Rotation | TransformComponents.Scale);
 
     private PoseImportPlan? BuildImportPlan(
         IReadOnlyList<ISkeleton> slots,
@@ -259,12 +219,6 @@ public class PoseFileService : IPoseFileService
             .Where(s => s.Slot != PoseSlot.Unknown)
             .ToDictionary(s => s.Slot);
         bySlot.TryGetValue(PoseSlot.Character, out var character);
-
-        // Brio parity: import does NOT wipe existing modifications (Brio's
-        // interactive import passes reset: false). Reset only on explicit
-        // request and only within the chosen scope.
-        if (options.ResetBeforeImport)
-            PlanResetScope(plan, bySlot, character, poseFile, options);
 
         // Character collection → Character slot only. A live selective
         // filter re-enters a disabled body scope: the direct bones bypass
@@ -325,6 +279,11 @@ public class PoseFileService : IPoseFileService
                 }
             }
         }
+
+        // A file with no matching bones must not clear the current pose.
+        // Model placement can still be imported independently.
+        if (options.ResetBeforeImport && plan.Writes.Count > 0)
+            PlanResetScope(plan, bySlot, character, poseFile, options);
 
         // Brio parity (ModelPosingCapability.ImportModelPose, non-scene
         // path): current actor transform += ModelDifference, applied ONCE
@@ -398,11 +357,7 @@ public class PoseFileService : IPoseFileService
         if (character != null && poseFile.Bones.Count > 0 &&
             (options.ApplyBody || options.BoneFilter != null))
         {
-            // Virtual bones never carry stacks of their own; the resolver at
-            // the write moment deliberately maps only concrete bones.
-            foreach (var bone in character.Bones.Where(
-                         bone => bone is not VirtualBone &&
-                                 InCharacterScope(bone)))
+            foreach (var bone in character.Bones.Where(InCharacterScope))
                 plan.Resets.Add(new PoseImportReset(
                     character.Slot, bone.PartialId, bone.BoneName));
         }
@@ -422,8 +377,6 @@ public class PoseFileService : IPoseFileService
                 continue;
             foreach (var bone in skeleton.Bones)
             {
-                if (bone is VirtualBone)
-                    continue;
                 var match = ClassifyBoneFilter(bone, options);
                 if (match == BoneFilterMatch.Excluded)
                     continue;
@@ -525,8 +478,6 @@ public class PoseFileService : IPoseFileService
         var byName = new Dictionary<string, List<IBone>>(StringComparer.Ordinal);
         foreach (var bone in skeleton.Bones)
         {
-            if (bone is VirtualBone)
-                continue;
             if (!byName.TryGetValue(bone.BoneName, out var list))
                 byName[bone.BoneName] = list = new List<IBone>(1);
             list.Add(bone);

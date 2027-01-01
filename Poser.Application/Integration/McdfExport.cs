@@ -77,6 +77,7 @@ internal sealed class McdfExport(
         string path,
         string description,
         McdfExportCapture captured,
+        McdfLimits limits, bool createOnly,
         CancellationToken cancellation)
     {
         var (glamourerState, customizeData, manipulationData, root, tree) = captured;
@@ -86,13 +87,12 @@ internal sealed class McdfExport(
         long bytesTotal = 0;
         var skipped = new List<string>();
 
-        void FinishFailure(string detail, int filesDone = 0, long bytesDone = 0)
+        void FinishFailure(string detail, bool cancelled = false)
         {
-            bool cancelled = cancellation.IsCancellationRequested;
             var progress = new McdfProgress(
                 actor, fileName, McdfOperationKind.Export,
                 cancelled ? McdfPhase.Cancelled : McdfPhase.Failed,
-                filesDone, filesTotal, bytesDone, bytesTotal, false,
+                0, filesTotal, 0, bytesTotal, false,
                 new McdfOutcome(false, cancelled, detail, 0, 0, skipped));
             var receipt = cancelled
                 ? OperationReceipt.Cancelled(
@@ -106,6 +106,7 @@ internal sealed class McdfExport(
         try
         {
             var inspected = files.InspectExportCandidates(root, tree, cancellation);
+            cancellation.ThrowIfCancellationRequested();
             if (!inspected.Success || inspected.Value is not { } observation)
             {
                 FinishFailure(inspected.Detail
@@ -122,7 +123,7 @@ internal sealed class McdfExport(
                 return;
             }
             filesTotal = content.Files.Count;
-            var written = await files.WritePackage(path, content, step =>
+            var written = await files.WritePackage(path, content, limits, createOnly, step =>
             {
                 bytesTotal = step.BytesTotal;
                 flight.PublishStep(operation, new McdfProgress(
@@ -152,7 +153,7 @@ internal sealed class McdfExport(
         }
         catch (OperationCanceledException)
         {
-            FinishFailure("The export was cancelled.");
+            FinishFailure("The export was cancelled.", cancelled: true);
         }
         catch (Exception ex)
         {

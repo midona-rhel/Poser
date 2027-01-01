@@ -21,7 +21,7 @@ public sealed class IdleModExportDialog(IdleModExport export, UserNotices notice
     private readonly string ModalId = $"##idle-export-{Guid.NewGuid():N}";
     private const string ModalTitle = "Export Idle Pose";
     private readonly FileDialog _dialog = new("Save and Export Idle Pose", new[] { ".pmp" }, isSaveMode: true)
-        { ConfirmLabel = "Save and Export" };
+        { ConfirmLabel = "Save and Export", AllowReplace = false };
     private readonly HashSet<int> _races = [];
     private IdleModChoices? _choices;
     private ActorId _actor;

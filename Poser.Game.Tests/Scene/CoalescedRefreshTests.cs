@@ -12,34 +12,33 @@ public class CoalescedRefreshTests
     public void FollowUpSeesReplacementAndIdenticalCandidatesDoNotChurnRevision()
     {
         var queue = new CoalescedRefresh();
-        var scene = new SceneSession(new SelectionSession());
-        Guid lineage = Guid.NewGuid();
-        uint generation = 1, bound = 0;
-        int passes = 0;
-        void Refresh()
+        var scene = new SceneSession(new CurrentSelection());
+        var lineage = Guid.NewGuid();
+        void Refresh(uint generation)
         {
-            uint enumerated = generation;
+            Assert.True(queue.TryTake());
             var candidate = new SceneSnapshot(0,
-                [new ActorDescriptor(new ActorId(lineage, enumerated), "Actor", [])], [], [], []);
-            if (++passes == 1)
-            {
-                generation = 2;
-                queue.Request();
-            }
-            Assert.True(scene.TryRefresh(CleanSceneLifecycle.CreateAdmissionCandidate(candidate, scene.Snapshot)).Accepted);
-            bound = enumerated;
+                [new ActorDescriptor(new ActorId(lineage, generation), "Actor 1", [])], [], [], []);
+            Assert.True(scene.TryRefresh(SceneRefreshAndCleanup.CreateAdmissionCandidate(candidate, scene.Snapshot)).Accepted);
         }
+
         queue.Request();
-        queue.Drain(Refresh);
-        Assert.Equal(1u, bound);
-        // The replacement discovered mid-pass lands on the next frame.
-        queue.Drain(Refresh);
-        Assert.Equal(2u, bound);
+        queue.Request();
+        Refresh(1);
+        Assert.False(queue.TryTake());
+        queue.Request();
+        Refresh(2);
         ulong revision = scene.Snapshot.Revision;
         queue.Request();
-        queue.Drain(Refresh);
+        Refresh(2);
         Assert.Equal(revision, scene.Snapshot.Revision);
         Assert.Equal(2u, scene.Snapshot.Actors[0].Id.Generation);
+        queue.Request();
+        queue.Cancel();
+        Assert.False(queue.TryTake());
+        queue.Stop();
+        queue.Request();
+        Assert.False(queue.TryTake());
     }
 
     [Fact]
@@ -53,7 +52,7 @@ public class CoalescedRefreshTests
             return failure;
         };
 
-        var failures = CleanSceneLifecycle.ResetOwnedStateForLifecycle(
+        var failures = SceneRefreshAndCleanup.ResetOwnedStateForLifecycle(
             "GPose exited.",
             reason => { ran.Add("face:" + reason); return null; },
             Step("animation", "scene: physics unpatch refused"),

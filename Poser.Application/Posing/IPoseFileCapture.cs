@@ -9,6 +9,6 @@ namespace Poser.Application.Posing;
 /// Success admits the operation; the callback reports completion.</summary>
 public interface IPoseFileCapture
 {
-    PoseEditResult ExportPose(ActorId actor, string path, Action<bool>? onFinished = null);
+    PoseEditResult ExportPose(ActorId actor, string path, Action<bool>? onFinished = null, bool createOnly = false);
     PoseEditResult CapturePoseFile(ActorId actor, Action<PoseFile?> onCaptured, bool authoredOnly = false);
 }

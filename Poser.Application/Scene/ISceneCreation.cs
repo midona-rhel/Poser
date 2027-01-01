@@ -12,9 +12,13 @@ public sealed record ActorCreationRequest(
     int ModelCharaId = 0,
     SpawnCatalogEntry? Catalog = null);
 
+/// <summary>The handle of the new entity, or null with the reason it could
+/// not be added.</summary>
 public sealed record SceneCreationResult(SceneEntityHandle? Handle, string? Detail = null);
 
-/// <summary>Creation retains native bodies in the runtime, never in deferred UI callbacks.</summary>
+/// <summary>Adds actors, lights, cameras, props, overlays and IK colliders to the
+/// scene, spawns world objects, and makes copies. The new game object is
+/// held by the game side, never by a window waiting to finish the job.</summary>
 public interface ISceneCreation
 {
     bool IsAvailable(SceneEntityKind kind);
@@ -26,6 +30,7 @@ public interface ISceneCreation
     SceneCreationResult CreateCollider(IkColliderShape shape);
     SceneCreationResult CreateWorldObject(string path);
     SceneCreationResult Duplicate(SelectionId source, bool withPose = false);
-    IReadOnlyDictionary<SelectionId, SceneCreationResult> DuplicateMany(IReadOnlyList<SelectionId> sources, bool withPose = false);
+    /// <summary>Returns the new entity's ID when it becomes available. If a pose
+    /// is required, wait until the actor's skeleton roots have published IDs.</summary>
     SelectionId? Resolve(SceneEntityHandle handle, bool requirePose = false);
 }

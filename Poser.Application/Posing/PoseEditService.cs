@@ -9,11 +9,11 @@ namespace Poser.Application.Posing;
 /// Reset, Mirror and Flip. Each command works out the new pose edits for the
 /// bones it changes. Reading the bones, writing them, recording the undo step
 /// and putting things back after a failed write are done by
-/// <see cref="TransformCommandService"/>, exactly as for a typed transform edit.
+/// <see cref="TransformCommands"/>, exactly as for a typed transform edit.
 /// </summary>
 public sealed class PoseEditService(
     ITransformRuntimePort runtime,
-    TransformCommandService transforms)
+    TransformCommands transforms)
 {
     public PoseEditResult Reset(
         IReadOnlyList<TransformTargetId> bones,
@@ -29,11 +29,12 @@ public sealed class PoseEditService(
     }
 
     /// <summary>
-    /// Clears every bone's edits without recording an undo step. Reset all calls
-    /// this. It first checks that no earlier failed edit is still being undone,
-    /// and records one undo step for the pose and everything else it resets.
+    /// Clears every bone's edits without recording an undo step. Reset → All
+    /// calls this after it has checked that no earlier failed edit is still
+    /// being undone, and records one undo step for the pose and everything
+    /// else it resets.
     /// </summary>
-    internal PoseEditResult ResetBones(IReadOnlyList<TransformTargetId> bones)
+    public PoseEditResult ResetBones(IReadOnlyList<TransformTargetId> bones)
     {
         if (Read(bones, out var states) is { } failed)
             return failed;

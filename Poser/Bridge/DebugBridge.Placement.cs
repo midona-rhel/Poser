@@ -39,7 +39,7 @@ public sealed partial class DebugBridge
         {
             var ids = keys.Split(',').Select(ResolveLibrarySelection).ToArray();
             if (ids.Any(id => id == null)) return new { error = "Unknown duplicate source." };
-            copies = _creation.DuplicateMany(ids.Select(id => id!.Value).ToArray(),
+            copies = _pendingCreation.DuplicateMany(ids.Select(id => id!.Value),
                 withPose: query.GetValueOrDefault("posed") == "true");
         }
         var selectedMode = _configuration.Config.DefaultSpawnPlacement;
@@ -54,7 +54,7 @@ public sealed partial class DebugBridge
                 id = entry.Id.ToString(), entry.Name, kind = entry.Id.Kind.ToString(),
                 position = entry.Id.Camera is { } camera
                     ? _bindings.Resolve(camera).Value?.WorldPosition
-                    : _parentingRuntime.Read(entry.Id)?.Position,
+                    : _parenting.ReadWorld(entry.Id)?.Position,
             }).ToArray(),
         };
     }

@@ -20,7 +20,7 @@ internal static class RunningActions
         void Add(ActionKind kind, Func<string?> running) =>
             gate.Register(() => running() is { } name ? new RunningAction(name, kind) : null);
 
-        var scenes = services.GetRequiredService<SceneWorkflow>();
+        var scenes = services.GetRequiredService<ISceneWorkflow>();
         Add(ActionKind.Long, () => !scenes.Busy ? null
             : scenes.Progress?.Kind == SceneOperationKind.Save ? "Save scene" : "Load scene");
 
@@ -31,7 +31,7 @@ internal static class RunningActions
         var idleExport = services.GetRequiredService<IdleModExport>();
         Add(ActionKind.Long, () => idleExport.Busy ? "Export idle" : null);
 
-        var poseImport = services.GetRequiredService<PoseImportCoordinator>();
+        var poseImport = services.GetRequiredService<Game.Posing.PoseImportCoordinator>();
         Add(ActionKind.Quick, () => poseImport.IsImportBusy ? "Import pose" : null);
 
         var bake = services.GetRequiredService<IIkBake>();
@@ -42,6 +42,8 @@ internal static class RunningActions
 
         var undo = services.GetRequiredService<UndoJournal>();
         Add(ActionKind.Quick, () => undo.IsRestoring ? "Undo" : null);
+        var lifecycle = services.GetRequiredService<Game.Scene.SceneLifecycleHistory>();
+        Add(ActionKind.Quick, () => lifecycle.IsRestoringActor ? "Restore actor" : null);
 
         var gestures = services.GetRequiredService<TransformGestureService>();
         Add(ActionKind.Drag, () => gestures.ActiveGesture != null ? "Drag" : null);

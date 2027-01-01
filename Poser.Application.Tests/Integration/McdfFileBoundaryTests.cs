@@ -23,7 +23,7 @@ public sealed class McdfFileBoundaryTests
         Assert.NotEmpty(candidate.Source!.ContentHash);
         File.WriteAllText(source, "changed");
 
-        var result = await files.Boundary.WritePackage(destination, new McdfExportContent("", "", "", "", [new McdfExportFile(candidate.GamePaths, candidate.LocalPath!, candidate.Source)], new Dictionary<string, string>()), _ => { }, CancellationToken.None);
+        var result = await files.Boundary.WritePackage(destination, new McdfExportContent("", "", "", "", [new McdfExportFile(candidate.GamePaths, candidate.LocalPath!, candidate.Source)], new Dictionary<string, string>()), McdfLimits.Default, false, _ => { }, CancellationToken.None);
         Assert.False(result.Success);
         Assert.Equal("old", File.ReadAllText(destination));
     }
@@ -52,7 +52,10 @@ public sealed class McdfFileBoundaryTests
         var directory = files.Boundary.CreateOperationDirectory().Value!;
         try
         {
-            var read = await files.Boundary.ReadPackage(path, McdfLimits.Default, directory, _ => { }, CancellationToken.None);
+            string? digest = null;
+            var read = await files.Boundary.ReadPackage(path, McdfLimits.Default, directory, _ => { },
+                TestContext.Current.CancellationToken, value => digest = value);
+            Assert.Equal(valid ? Documents.Files.FileDigest.TryHashFile(path) : null, digest);
             Assert.Equal(valid, read.Success);
             if (valid) Assert.Equal("abc", File.ReadAllText(read.Value!.ReplacedGamePaths["chara/test.mdl"]));
         }
@@ -66,10 +69,35 @@ public sealed class McdfFileBoundaryTests
         var payload = Path.Combine(files.Root, "test.mdl");
         var path = Path.Combine(files.Root, "export.mcdf");
         File.WriteAllText(payload, "abc");
-        var written = await files.Boundary.WritePackage(path,
-            new McdfExportContent("test", "glamourer", "profile", "meta",
-                [new(["chara/one.mdl"], payload), new(["chara/two.mdl"], payload)], new Dictionary<string, string>()),
-            _ => { }, CancellationToken.None);
+        var content = new McdfExportContent("test", "glamourer", "profile", "meta",
+            [new(["chara/one.mdl"], payload), new(["chara/two.mdl"], payload)], new Dictionary<string, string>());
+        File.WriteAllText(path, "old");
+        var limits = new McdfLimits(3, 3, 1, 2);
+        foreach (var smaller in new[] { limits with { MaxTotalBytes = 2 }, limits with { MaxFileBytes = 2 },
+                     limits with { MaxFileCount = 0 }, limits with { MaxGamePathCount = 1 } })
+        {
+            var refused = await files.Boundary.WritePackage(path, content, smaller, false, _ => { }, CancellationToken.None);
+            Assert.False(refused.Success, smaller.ToString());
+            Assert.Equal("old", File.ReadAllText(path));
+        }
+
+        var collision = await files.Boundary.WritePackage(path, content, limits, true, _ => { }, CancellationToken.None);
+        Assert.False(collision.Success);
+        Assert.Equal("old", File.ReadAllText(path));
+
+        var second = Path.Combine(files.Root, "second.mdl");
+        File.WriteAllText(second, "def");
+        var pair = new McdfExportContent("", "", "", "",
+            [content.Files[0], new(["chara/two.mdl"], second)], new Dictionary<string, string>());
+        foreach (var export in new[] { content, pair })
+        {
+            using var cancel = new CancellationTokenSource();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                files.Boundary.WritePackage(path, export, McdfLimits.Default, false,
+                    step => { if (step.FilesDone == 1) cancel.Cancel(); }, cancel.Token));
+        }
+        Assert.Equal("old", File.ReadAllText(path));
+        var written = await files.Boundary.WritePackage(path, content, limits, false, _ => { }, CancellationToken.None);
         Assert.True(written.Success, written.Detail);
         using var stream = File.OpenRead(path);
         using var compressed = K4os.Compression.LZ4.Legacy.LZ4Legacy.Decode(stream);

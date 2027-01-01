@@ -10,6 +10,7 @@ using Poser.Application.Scene;
 using Poser.Application.Selection;
 using Poser.Application.Transforms;
 using Poser.Domain.Identity;
+using Poser.Application.Gaze;
 using Poser.Domain.Presentation;
 using Poser.Domain.Scene;
 using Poser.Domain.Transforms;
@@ -27,7 +28,7 @@ internal sealed partial class SidebarComposer
     private readonly Application.Settings.ConfigurationService _configuration;
     private readonly SceneSession _scene;
     private readonly SceneGroups _groups;
-    private readonly SelectionSession _selection;
+    private readonly CurrentSelection _selection;
     private readonly Application.Animation.IAnimationPlayback _animation;
     private readonly Application.Gaze.IGazeControl _gazeService;
     private readonly Application.Presentation.ICameraControl _cameraControl;
@@ -35,10 +36,10 @@ internal sealed partial class SidebarComposer
     private readonly Application.Presentation.ILightControl _lightControl;
     private readonly Application.Presentation.ISceneObjectControl _objectControl;
     private readonly Application.Viewport.IViewportReads _viewportProjection;
-    private readonly SelectionEntityCommands _entityCommands;
+    private readonly ISelectedEntityActions _selectedEntities;
     private readonly ReferenceImageSession _referenceImages;
     private readonly Func<ActorDescriptor, TablerIcon> _actorIcon;
-    private readonly ShellSidebarSection _sceneSection = new() { Title = "" };
+
     private readonly HashSet<string> _collapsedNodes = new();
     private readonly HashSet<string> _knownCategoryNodes = new();
     private readonly HashSet<string> _knownActorNodes = new();
@@ -54,6 +55,8 @@ internal sealed partial class SidebarComposer
     private bool _sidebarBuilt;
 
     private ulong _sidebarRevision;
+    private int _imageRevision;
+    private bool _showNsfw;
 
     private string _sidebarFilter = "";
 
@@ -88,7 +91,7 @@ internal sealed partial class SidebarComposer
         Application.Settings.ConfigurationService configuration,
         SceneSession scene,
         SceneGroups groups,
-        SelectionSession selection,
+        CurrentSelection selection,
         Application.Animation.IAnimationPlayback animation,
         Application.Gaze.IGazeControl gazeService,
         Application.Presentation.ICameraControl cameraControl,
@@ -96,7 +99,7 @@ internal sealed partial class SidebarComposer
         Application.Presentation.ILightControl lightControl,
         Application.Presentation.ISceneObjectControl objectControl,
         Application.Viewport.IViewportReads viewportProjection,
-        SelectionEntityCommands entityCommands,
+        ISelectedEntityActions selectedEntities,
         ReferenceImageSession referenceImages,
         Func<ActorDescriptor, TablerIcon> actorIcon)
     {
@@ -112,7 +115,7 @@ internal sealed partial class SidebarComposer
         _lightControl = lightControl;
         _objectControl = objectControl;
         _viewportProjection = viewportProjection;
-        _entityCommands = entityCommands;
+        _selectedEntities = selectedEntities;
         _referenceImages = referenceImages;
         _actorIcon = actorIcon;
     }
@@ -178,10 +181,12 @@ internal sealed partial class SidebarComposer
         // the common (unfiltered) frame builds no string here.
         string filter = _vm.SidebarSearch.Trim();
         bool friendlyBoneNames =
-            _configuration.Config.Skeleton.ShowFriendlyBoneNames;
+            _configuration.Visual.Skeleton.ShowFriendlyBoneNames;
         if (!_sidebarBuilt ||
             _gazeDirty ||
             _sidebarRevision != _scene.Revision ||
+            _imageRevision != _referenceImages.Revision ||
+            _showNsfw != _configuration.Config.Display.ShowNsfwBones ||
             _sidebarGroupsRevision != _groups.Revision ||
             _sidebarExpandVersion != _expandVersion ||
             _sidebarFriendlyBoneNames != friendlyBoneNames ||
@@ -192,11 +197,14 @@ internal sealed partial class SidebarComposer
             // re-arms rather than being swallowed by the rebuild it raced.
             _gazeDirty = false;
             _sidebarRevision = _scene.Revision;
+            _imageRevision = _referenceImages.Revision;
+            _showNsfw = _configuration.Config.Display.ShowNsfwBones;
             _sidebarGroupsRevision = _groups.Revision;
             _sidebarExpandVersion = _expandVersion;
             _sidebarFriendlyBoneNames = friendlyBoneNames;
             _sidebarFilter = filter;
             RebuildSidebar(filter);
+            _vm.SidebarRevision++;
         }
 
         RefreshSidebarFlags();
@@ -216,12 +224,7 @@ internal sealed partial class SidebarComposer
     /// <see cref="Build"/> detects a structural input change.</summary>
     private void RebuildSidebar(string filter)
     {
-        _vm.Sections.Clear();
-        // The sidebar is a single outliner for world entities. Scene and
-        // environment controls live in the inspector, while the library has
-        // its own workspace.
-        _vm.Sections.Add(_sceneSection);
-        _sceneSection.Rows.Clear();
+        _vm.SidebarRows.Clear();
         _actorRows.Clear();
 
         bool filtering = filter.Length > 0;
@@ -266,7 +269,7 @@ internal sealed partial class SidebarComposer
                     if (actor.Id.Equals(actorId))
                     {
                         AddActorRows(
-                            _sceneSection, actor, snapshot, filter, filtering,
+                            actor, snapshot, filter, filtering,
                             0, RootTreeLines, true);
                         return;
                     }
@@ -276,7 +279,7 @@ internal sealed partial class SidebarComposer
                     if (prop.Id.Equals(propId))
                     {
                         if (!filtering || MatchesSidebarFilter(filter, prop.Name))
-                            _sceneSection.Rows.Add(PropRow(prop, 0));
+                            _vm.SidebarRows.Add(PropRow(prop, 0));
                         return;
                     }
                 return;
@@ -286,7 +289,7 @@ internal sealed partial class SidebarComposer
                     {
                         if (!filtering
                             || MatchesSidebarFilter(filter, worldObject.Name))
-                            _sceneSection.Rows.Add(WorldObjectRow(worldObject, 0));
+                            _vm.SidebarRows.Add(WorldObjectRow(worldObject, 0));
                         return;
                     }
                 return;
@@ -295,7 +298,7 @@ internal sealed partial class SidebarComposer
                     if (light.Id.Equals(lightId))
                     {
                         if (!filtering || MatchesSidebarFilter(filter, light.Name))
-                            _sceneSection.Rows.Add(LightRow(light, 0));
+                            _vm.SidebarRows.Add(LightRow(light, 0));
                         return;
                     }
                 return;
@@ -304,7 +307,7 @@ internal sealed partial class SidebarComposer
                     if (camera.Id.Equals(cameraId))
                     {
                         if (!filtering || MatchesSidebarFilter(filter, camera.Name))
-                            _sceneSection.Rows.Add(CameraRow(camera, 0));
+                            _vm.SidebarRows.Add(CameraRow(camera, 0));
                         return;
                     }
                 return;
@@ -314,7 +317,7 @@ internal sealed partial class SidebarComposer
                     {
                         if (!filtering
                             || MatchesSidebarFilter(filter, overlay.Name))
-                            _sceneSection.Rows.Add(OverlayRow(overlay, 0));
+                            _vm.SidebarRows.Add(OverlayRow(overlay, 0));
                         return;
                     }
                 return;
@@ -367,7 +370,7 @@ internal sealed partial class SidebarComposer
             // The filter reads the displayed label.
             if (filtering && !MatchesSidebarFilter(filter, label))
                 continue;
-            _sceneSection.Rows.Add(new ShellSidebarRow
+            _vm.SidebarRows.Add(new ShellSidebarRow
             {
                 Label = label,
                 Count = "",
@@ -393,7 +396,7 @@ internal sealed partial class SidebarComposer
         // Refresh live flags without rebuilding rows. Group selection highlights the
         // group header rather than each member; bone selection is handled separately.
         var matchedGroup = _groups.ActiveSelection(_selection.Selected);
-        var rows = _sceneSection.Rows;
+        var rows = _vm.SidebarRows;
         for (int i = 0; i < rows.Count; i++)
         {
             var row = rows[i];
@@ -459,7 +462,7 @@ internal sealed partial class SidebarComposer
         {
             var state = _actorRows[a];
             var row = state.Row;
-            row.ActorVisible = _entityCommands.ReadVisibility(SelectionId.ForActor(state.Id)) ?? !state.SnapshotHidden;
+            row.ActorVisible = _selectedEntities.ReadVisibility(SelectionId.ForActor(state.Id)) ?? !state.SnapshotHidden;
             // Show Pause when playback state reports an active layer; otherwise show Play.
             row.ActorPaused = !_animation.AnyPlaying(state.Id);
             row.ActorTargeted = targetLineage == state.Id.LogicalId;
@@ -604,7 +607,7 @@ internal sealed partial class SidebarComposer
         bool expanded = filtering || !_collapsedNodes.Contains(key);
         bool locked = _groups.IsLocked(group);
         lines ??= RootTreeLines;
-        _sceneSection.Rows.Add(new ShellSidebarRow
+        _vm.SidebarRows.Add(new ShellSidebarRow
         {
             Label = group.Name,
             Icon = TablerIcon.Folder,
@@ -631,18 +634,18 @@ internal sealed partial class SidebarComposer
         // descend one level (index 0 is the root and draws nothing), or
         // every trunk below sits one level too far left.
         var childLines = Descend(lines, isLast);
-        int memberStart = _sceneSection.Rows.Count;
+        int memberStart = _vm.SidebarRows.Count;
         for (int m = 0; m < group.Members.Count; m++)
             AddGroupMemberRow(
                 group.Members[m], snapshot, filter, filtering,
                 isLast: m == group.Members.Count - 1 && group.Children.Count == 0,
                 depth: depth + 1,
                 lines: childLines);
-        for (int r = memberStart; r < _sceneSection.Rows.Count; r++)
+        for (int r = memberStart; r < _vm.SidebarRows.Count; r++)
         {
-            _sceneSection.Rows[r].GroupMember = true;
+            _vm.SidebarRows[r].GroupMember = true;
             if (locked)
-                _sceneSection.Rows[r].Draggable = false;
+                _vm.SidebarRows[r].Draggable = false;
         }
         for (int c = 0; c < group.Children.Count; c++)
             if (_groups.Find(group.Children[c]) is { } child)
@@ -668,7 +671,7 @@ internal sealed partial class SidebarComposer
                     if (actor.Id.Equals(actorId))
                     {
                         AddActorRows(
-                            _sceneSection, actor, snapshot, filter,
+                            actor, snapshot, filter,
                             filtering, depth, lines, isLast);
                         return;
                     }
@@ -680,7 +683,7 @@ internal sealed partial class SidebarComposer
                         var row = PropRow(prop, depth);
                         row.IsLastChild = isLast;
                         row.TreeLines = lines;
-                        _sceneSection.Rows.Add(row);
+                        _vm.SidebarRows.Add(row);
                         return;
                     }
                 return;
@@ -691,7 +694,7 @@ internal sealed partial class SidebarComposer
                         var row = WorldObjectRow(worldObject, depth);
                         row.IsLastChild = isLast;
                         row.TreeLines = lines;
-                        _sceneSection.Rows.Add(row);
+                        _vm.SidebarRows.Add(row);
                         return;
                     }
                 return;
@@ -702,7 +705,7 @@ internal sealed partial class SidebarComposer
                         var row = LightRow(light, depth);
                         row.IsLastChild = isLast;
                         row.TreeLines = lines;
-                        _sceneSection.Rows.Add(row);
+                        _vm.SidebarRows.Add(row);
                         return;
                     }
                 return;
@@ -713,7 +716,7 @@ internal sealed partial class SidebarComposer
                         var row = CameraRow(camera, depth);
                         row.IsLastChild = isLast;
                         row.TreeLines = lines;
-                        _sceneSection.Rows.Add(row);
+                        _vm.SidebarRows.Add(row);
                         return;
                     }
                 return;
@@ -724,7 +727,7 @@ internal sealed partial class SidebarComposer
                         var row = OverlayRow(overlay, depth);
                         row.IsLastChild = isLast;
                         row.TreeLines = lines;
-                        _sceneSection.Rows.Add(row);
+                        _vm.SidebarRows.Add(row);
                         return;
                     }
                 return;
@@ -733,7 +736,6 @@ internal sealed partial class SidebarComposer
 
 
     private void AddActorRows(
-        ShellSidebarSection section,
         ActorDescriptor actor,
         IReadOnlyList<ActorDescriptor> snapshot,
         string filter,
@@ -819,7 +821,7 @@ internal sealed partial class SidebarComposer
             // Attached companion rows cannot be dragged independently of their owner.
             Draggable = actor.OwnerActor == null,
         };
-        section.Rows.Add(actorRow);
+        _vm.SidebarRows.Add(actorRow);
         // Selection, visibility, pause and the display name are stated by
         // the flag refresh — including for this frame.
         _actorRows.Add(new ActorRowState(
@@ -831,14 +833,14 @@ internal sealed partial class SidebarComposer
 
         // A fixed-position gaze anchor is an actor child and is shown only
         // while its actor binding resolves.
-        if (_gazeService.Read(actor.Id) is { Settings.Mode: GazeTargetMode.Position })
+        if (_gazeService.Read(actor.Id) is { Settings: { Mode: GazeTargetMode.Position, TargetType: var enabledParts } })
         {
             bool gazeLast = !companionsFollow && !categoriesFollow && !auxFollows;
             // Gaze rows start expanded; explicit disclosure clicks persist in
             // the same collapsed-node set as other hierarchy rows.
             var gazeKey = actorKey + "/gaze";
             bool gazeExpanded = filtering || !_collapsedNodes.Contains(gazeKey);
-            section.Rows.Add(new ShellSidebarRow
+            _vm.SidebarRows.Add(new ShellSidebarRow
             {
                 Label = "Gaze control",
                 Count = "",
@@ -848,7 +850,7 @@ internal sealed partial class SidebarComposer
                 // Like a merged category/bone row: the body still selects
                 // the shared anchor (Tag) while the chevron toggles the
                 // string key (ExpandKey).
-                HasChildren = true,
+                HasChildren = enabledParts != GazeTargetType.None,
                 Expanded = gazeExpanded,
                 IsLastChild = gazeLast,
                 TreeLines = childLines,
@@ -861,11 +863,14 @@ internal sealed partial class SidebarComposer
             if (gazeExpanded)
             {
                 var partLines = Descend(childLines, gazeLast);
-                for (int p = 0; p < GazeParts.Length; p++)
+                int last = GazeParts.Length - 1;
+                while (last >= 0 && !enabledParts.Includes(GazeParts[last].Part)) last--;
+                for (int p = 0; p <= last; p++)
                 {
                     var (partLabel, partIcon, part) = GazeParts[p];
+                    if (!enabledParts.Includes(part)) continue;
                     var partId = SelectionId.ForGazeTarget(actor.Id, part);
-                    section.Rows.Add(new ShellSidebarRow
+                    _vm.SidebarRows.Add(new ShellSidebarRow
                     {
                         Label = partLabel,
                         Count = "",
@@ -873,7 +878,7 @@ internal sealed partial class SidebarComposer
                         IconName = partIcon,
                         ForceIcon = true,
                         HasChildren = false,
-                        IsLastChild = p == GazeParts.Length - 1,
+                        IsLastChild = p == last,
                         TreeLines = partLines,
                         Active = _selection.IsSelected(partId),
                         Tag = partId,
@@ -888,7 +893,7 @@ internal sealed partial class SidebarComposer
         {
             for (int c = 0; c < shownCompanions.Count; c++)
                 AddActorRows(
-                    section, shownCompanions[c], snapshot, filter, filtering,
+                    shownCompanions[c], snapshot, filter, filtering,
                     depth + 1, childLines,
                     c == shownCompanions.Count - 1
                         && !categoriesFollow && !auxFollows);
@@ -939,7 +944,7 @@ internal sealed partial class SidebarComposer
                 int i = 0;
                 foreach (var (bone, _) in byName.Values)
                     allBoneIds[i++] = bone.Id;
-                section.Rows.Add(new ShellSidebarRow
+                _vm.SidebarRows.Add(new ShellSidebarRow
                 {
                     Label = "Skeleton",
                     Count = "",
@@ -966,7 +971,7 @@ internal sealed partial class SidebarComposer
                     var categoryLines = Descend(childLines, skeletonLast);
                     for (int g = 0; g < built.Count; g++)
                         EmitKtisisCategory(
-                            section, built[g], skeletonKey, depth + 2,
+                            built[g], skeletonKey, depth + 2,
                             categoryLines,
                             g == built.Count - 1, filtering);
                 }
@@ -975,7 +980,7 @@ internal sealed partial class SidebarComposer
 
         if (!filtering || hasMatchingAux)
             AddAuxiliarySlotGroups(
-                section, actorKey, auxSkeletons, filter, filtering,
+                actorKey, auxSkeletons, filter, filtering,
                 depth + 1, childLines);
     }
 
@@ -1033,7 +1038,6 @@ internal sealed partial class SidebarComposer
     /// lists matching bones flat without persisting disclosure.
     /// </summary>
     private void AddAuxiliarySlotGroups(
-        ShellSidebarSection section,
         string actorKey,
         List<SkeletonDescriptor> auxSkeletons,
         string filter,
@@ -1066,7 +1070,7 @@ internal sealed partial class SidebarComposer
             SeedTreeNode(slotKey, _knownCategoryNodes);
             bool slotExpanded = filtering || !_collapsedNodes.Contains(slotKey);
             bool groupLast = a == shown.Count - 1;
-            section.Rows.Add(new ShellSidebarRow
+            _vm.SidebarRows.Add(new ShellSidebarRow
             {
                 Label = slotLabel,
                 Count = "",
@@ -1088,7 +1092,7 @@ internal sealed partial class SidebarComposer
             {
                 // Temporary filtered reveal: matching bones flat.
                 for (int b = 0; b < matching.Count; b++)
-                    section.Rows.Add(BoneRow(
+                    _vm.SidebarRows.Add(BoneRow(
                         matching[b], depth + 1, b == matching.Count - 1,
                         slotLines, hasChildren: false,
                         expanded: false, expandKey: null));
@@ -1122,7 +1126,7 @@ internal sealed partial class SidebarComposer
                 if (hasKids)
                     SeedTreeNode(boneKey, _knownCategoryNodes);
                 bool boneExpanded = !_collapsedNodes.Contains(boneKey);
-                section.Rows.Add(BoneRow(
+                _vm.SidebarRows.Add(BoneRow(
                     bone, boneDepth, isLast, boneLines,
                     hasKids, boneExpanded, hasKids ? boneKey : null));
                 if (!hasKids || !boneExpanded)
