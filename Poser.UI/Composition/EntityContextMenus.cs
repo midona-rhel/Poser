@@ -25,10 +25,9 @@ namespace Poser.UI;
 /// <summary>Entity menu targets, composition and disclosure; invokes shared application controls.</summary>
 internal sealed partial class EntityContextMenus
 {
-    private readonly Application.Posing.IActorColliderCapture _actorColliderCapture;
+    private readonly Application.Posing.ActorColliderCommand _colliders;
     private readonly IActorSceneControl _actorControl;
     private readonly IAnimationPlayback _animation;
-    private readonly BoneVisibilityPresetService _bonePresets;
     private readonly Application.Presentation.ICameraControl _cameraControl;
     private readonly CameraPane _cameraPane;
     private readonly Application.Posing.IPoseCommands _cleanPose;
@@ -38,7 +37,6 @@ internal sealed partial class EntityContextMenus
     private readonly global::Poser.Application.Scene.SceneGroups _groups;
     private readonly Application.Presentation.ILightControl _lightControl;
     private readonly LightPane _lightPane;
-    private readonly Dalamud.Plugin.Services.IPluginLog _log;
     private readonly UserNotices _notices;
     private readonly Application.Presentation.ISceneObjectControl _objectControl;
     private readonly Application.Presentation.IOverlayControl _overlayControl;
@@ -49,7 +47,7 @@ internal sealed partial class EntityContextMenus
     private readonly CurrentSelection _selection;
     private readonly SidebarComposer _sidebar;
     private readonly PoseFileInspectorSection _poseFileSection;
-    private readonly ISceneDuplication _duplication;
+    private readonly IPendingSceneCreation _duplication;
     private readonly Application.Selection.ISelectedEntityActions _selectedEntities;
     private readonly EntityActions _entityActions;
     private readonly IScenePlaybackControl _playback;
@@ -82,14 +80,12 @@ internal sealed partial class EntityContextMenus
 
     private string _presetNameValue = "";
 
-    private string? _presetSaveNote;
 
 
     public EntityContextMenus(
-        Application.Posing.IActorColliderCapture actorColliderCapture,
+        Application.Posing.ActorColliderCommand colliders,
         IActorSceneControl actorControl,
         IAnimationPlayback animation,
-        BoneVisibilityPresetService bonePresets,
         Application.Presentation.ICameraControl cameraControl,
         CameraPane cameraPane,
         Application.Posing.IPoseCommands cleanPose,
@@ -99,7 +95,6 @@ internal sealed partial class EntityContextMenus
         global::Poser.Application.Scene.SceneGroups groups,
         Application.Presentation.ILightControl lightControl,
         LightPane lightPane,
-        Dalamud.Plugin.Services.IPluginLog log,
         UserNotices notices,
         Application.Presentation.ISceneObjectControl objectControl,
         Application.Presentation.IOverlayControl overlayControl,
@@ -110,7 +105,7 @@ internal sealed partial class EntityContextMenus
         CurrentSelection selection,
         SidebarComposer sidebar,
         PoseFileInspectorSection poseFileSection,
-        ISceneDuplication duplication,
+        IPendingSceneCreation duplication,
         Application.Selection.ISelectedEntityActions selectedEntities,
         EntityActions entityActions,
         IScenePlaybackControl playback,
@@ -119,10 +114,9 @@ internal sealed partial class EntityContextMenus
         Action openSkeletonSettings, EntityRemovalDialog removalDialog,
         Application.Transforms.ISelectionPlacement placement, ITransformEditing transforms, GraphicalBonePane boneMap)
     {
-        _actorColliderCapture = actorColliderCapture;
+        _colliders = colliders;
         _actorControl = actorControl;
         _animation = animation;
-        _bonePresets = bonePresets;
         _cameraControl = cameraControl;
         _cameraPane = cameraPane;
         _cleanPose = cleanPose;
@@ -132,7 +126,6 @@ internal sealed partial class EntityContextMenus
         _groups = groups;
         _lightControl = lightControl;
         _lightPane = lightPane;
-        _log = log;
         _notices = notices;
         _objectControl = objectControl;
         _overlayControl = overlayControl;
@@ -149,7 +142,6 @@ internal sealed partial class EntityContextMenus
         _playback = playback;
         _cameraTargets = cameraTargets;
         _names = names;
-        _librarySave = new LibrarySavePrompt(scenePane, names);
         _openSkeletonSettings = openSkeletonSettings;
         _removalDialog = removalDialog;
         _placement = placement;

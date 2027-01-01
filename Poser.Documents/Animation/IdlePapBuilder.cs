@@ -4,21 +4,23 @@ namespace Poser.Documents.Animation;
 
 internal static class IdlePapBuilder
 {
-    public static IReadOnlyList<IdleModFile> Files(string race, string face,
-        PapAnimationDocument start, PapAnimationDocument loop, PapAnimationDocument expression,
-        byte[] bodyEntry, byte[] bodyHold, byte[] faceEntry, byte[] faceHold,
-        int slot = 1, int entryFrames = 45, int holdFrames = 70)
+    private static string Library(int slot, string part) => $"emot/poser_pose{slot:00}_{part}";
+
+    public static IdleModFile[] BodyFiles(string race, int slot, PapAnimationDocument start, PapAnimationDocument loop,
+        string expression, byte[] entry, byte[] hold, int entryFrames, int holdFrames)
     {
         if (slot is < 1 or > 6) throw new ArgumentOutOfRangeException(nameof(slot));
-        string bodyPrefix = $"chara/human/{race}/animation/a0001/bt_common/emote/pose{slot:00}_";
-        string facePrefix = $"chara/human/{race}/animation/{face}/nonresident/";
-        string entryLibrary = $"emot/poser_pose{slot:00}_start";
-        string holdLibrary = $"emot/poser_pose{slot:00}_loop";
-        var facial = expression.FaceClip;
-        return [new(bodyPrefix + "start.pap", BuildClip(start, bodyEntry, entryFrames, entryLibrary, start.BodyClip, facial.Name)),
-            new(bodyPrefix + "loop.pap", BuildClip(loop, bodyHold, holdFrames, holdLibrary, loop.BodyClip, facial.Name)),
-            new(facePrefix + entryLibrary + ".pap", BuildClip(expression, faceEntry, entryFrames, selected: facial)),
-            new(facePrefix + holdLibrary + ".pap", BuildClip(expression, faceHold, holdFrames, selected: facial))];
+        string prefix = $"chara/human/{race}/animation/a0001/bt_common/emote/pose{slot:00}_";
+        return [new(prefix + "start.pap", BuildClip(start, entry, entryFrames, Library(slot, "start"), start.BodyClip, expression)),
+            new(prefix + "loop.pap", BuildClip(loop, hold, holdFrames, Library(slot, "loop"), loop.BodyClip, expression))];
+    }
+
+    public static IdleModFile[] FaceFiles(string race, int slot, string face, PapAnimationDocument template,
+        byte[] entry, byte[] hold, int entryFrames, int holdFrames)
+    {
+        string prefix = $"chara/human/{race}/animation/{face}/nonresident/";
+        return [new(prefix + Library(slot, "start") + ".pap", BuildClip(template, entry, entryFrames, selected: template.FaceClip)),
+            new(prefix + Library(slot, "loop") + ".pap", BuildClip(template, hold, holdFrames, selected: template.FaceClip))];
     }
 
     public static byte[] BuildClip(PapAnimationDocument source, byte[] havok, int frames, string? faceLibrary = null,

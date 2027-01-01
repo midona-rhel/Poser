@@ -1,3 +1,4 @@
+using Poser.Domain;
 using System.Numerics;
 using Poser.Domain.Identity;
 using Poser.Domain.Scene;
@@ -9,7 +10,13 @@ namespace Poser.Application.Presentation;
 public static class LightProperties
 {
     public static readonly EntityProperty<LightId, string> Name = new("Name", "Rename light");
-    public static readonly EntityProperty<LightId, LightKind> Kind = new("Kind", "Set light type");
+    // Undoing a switch to a point or directional light must restore its texture too.
+    public static readonly EntityProperty<LightId, (LightKind Type, string? Gobo)> Kind = new("Kind", "Set light type");
+    public static bool SupportsGobo(LightKind kind) => kind is LightKind.Spot or LightKind.Area;
+
+    public static Outcome SetKind(this ILightControl lights, LightId id, LightKind kind) =>
+        lights.Update(id, Kind, previous => (kind, SupportsGobo(kind) ? previous.Gobo : null));
+
     public static readonly EntityProperty<LightId, bool> IsOn = new("IsOn", on => on ? "Switch light on" : "Switch light off");
     public static readonly EntityProperty<LightId, Vector3> Color = new("Color", "Set light colour");
     public static readonly EntityProperty<LightId, float> Intensity = new("Intensity", "Set light intensity");

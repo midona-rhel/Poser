@@ -125,8 +125,7 @@ public sealed record TimelineEntry(
 /// <summary>
 /// Saved state of an animation layer. Applied is the animation Poser started;
 /// Live says whether it is still playing. HeldSeconds records a paused position.
-/// PlayedSeconds records how far a running animation had got; only scene saves
-/// set it, so undo still restarts a running animation from its start.
+/// PlayedSeconds stores a running position for scene loading or undoing a scrub.
 /// </summary>
 public readonly record struct LayerSnapshot(
     ushort? Applied, bool Live, bool Loop, float? Speed, float Weight, float? HeldSeconds, float? EndedSeconds,
@@ -139,18 +138,16 @@ public readonly record struct LayerSnapshot(
 /// </summary>
 public sealed record AnimationSnapshot(
     LayerSnapshot Base, LayerSnapshot UpperBody, LayerSnapshot Facial, LayerSnapshot Additive,
-    ushort? Lips, float? OverallSpeed, ushort? HeldExpression,
+    LayerSnapshot Lips, float? OverallSpeed, ushort? HeldExpression,
     AnimationStance Stance, int Pose, bool WeaponDrawn, bool PositionLock, bool Advanced)
 {
-    public static readonly AnimationSlot[] Layers =
-        [AnimationSlot.Base, AnimationSlot.UpperBody, AnimationSlot.Facial, AnimationSlot.Additive];
-
     public LayerSnapshot For(AnimationSlot slot) => slot switch
     {
         AnimationSlot.Base => Base,
         AnimationSlot.UpperBody => UpperBody,
         AnimationSlot.Facial => Facial,
         AnimationSlot.Additive => Additive,
+        AnimationSlot.Lips => Lips,
         _ => default,
     };
 }
@@ -198,15 +195,11 @@ public sealed record ActorAnimationReading(
     bool WeaponDrawn,
     AnimationStance Stance,
     int Pose,
-    IReadOnlyList<AnimationSlotReading> Slots,
-    IReadOnlyList<ScrubControlReading> Controls,
-    ulong SkeletonToken)
+    IReadOnlyList<AnimationSlotReading> Slots)
 {
     public static ActorAnimationReading Empty { get; } = new(
         0, 1f, 0, false, AnimationStance.Idle, 0,
-        Array.Empty<AnimationSlotReading>(),
-        Array.Empty<ScrubControlReading>(),
-        0);
+        Array.Empty<AnimationSlotReading>());
 
     public ushort TimelineFor(AnimationSlot slot)
     {
@@ -230,6 +223,9 @@ public sealed record ActorAnimationReading(
 /// </summary>
 public readonly record struct StanceCapture(AnimationStance Stance, int Pose);
 
+/// <summary>Reset restores Original. Play restores Resume after a pause.</summary>
+public readonly record struct LayerSpeed(float Current, float Original, float Resume);
+
 public sealed record AnimationOverrides
 {
     public ushort? BaseTimeline { get; init; }
@@ -250,19 +246,23 @@ public sealed record AnimationOverrides
     /// <summary>Original non-base timelines.</summary>
     public IReadOnlyDictionary<AnimationSlot, ushort> SlotCaptures { get; init; } =
         new Dictionary<AnimationSlot, ushort>();
-    public IReadOnlyDictionary<AnimationSlot, float> SlotSpeeds { get; init; } =
-        new Dictionary<AnimationSlot, float>();
-    /// <summary>Native speed before Poser's first override per slot.</summary>
-    public IReadOnlyDictionary<AnimationSlot, float> SlotSpeedCaptures { get; init; } =
-        new Dictionary<AnimationSlot, float>();
+    public IReadOnlyDictionary<AnimationSlot, LayerSpeed> SlotSpeeds { get; init; } =
+        new Dictionary<AnimationSlot, LayerSpeed>();
+
+    public float? SpeedFor(AnimationSlot slot) =>
+        SlotSpeeds.TryGetValue(slot, out var speed) ? speed.Current : null;
+
+    public float WeightFor(AnimationSlot slot) => SlotWeights.GetValueOrDefault(slot, 1f);
+
     /// <summary>Per-layer blend weight in [0, 1]; absent means the game's 1.</summary>
     public IReadOnlyDictionary<AnimationSlot, float> SlotWeights { get; init; } =
         new Dictionary<AnimationSlot, float>();
-    /// <summary>Last nonzero speed restored by the layer Play action.</summary>
-    public IReadOnlyDictionary<AnimationSlot, float> SlotResumeSpeeds { get; init; } =
-        new Dictionary<AnimationSlot, float>();
     public ushort? Lips { get; init; }
     public bool PositionLock { get; init; }
+    public Transforms.Transform? LockedPlacement { get; init; }
+
+    public bool OwnsPlacement(Transforms.Transform? current) =>
+        LockedPlacement is { } held && current is { } value && held.Equals(value);
 
     /// <summary>Original base animation state.</summary>
     public BaseAnimationCapture? BaseCapture { get; init; }
@@ -289,8 +289,6 @@ public sealed record AnimationOverrides
     public AnimationOverrides WithoutSlotSpeed(AnimationSlot slot) => this with
     {
         SlotSpeeds = SlotSpeeds.Without(slot),
-        SlotSpeedCaptures = SlotSpeedCaptures.Without(slot),
-        SlotResumeSpeeds = SlotResumeSpeeds.Without(slot),
     };
 
     /// <summary>True when Poser owns anything that must be restored.</summary>
@@ -298,7 +296,7 @@ public sealed record AnimationOverrides
         BaseCapture != null || LipsCapture != null || OverallSpeed != null ||
         PositionLock || SlotSpeeds.Count > 0 || SlotWeights.Count > 0 || HeldExpression != null ||
         SelectedSlots.Count > 0 || AppliedSlots.Count > 0 ||
-        SlotSpeedCaptures.Count > 0 || LoopedSlots.Count > 0 ||
+        LoopedSlots.Count > 0 ||
         LoopWantedSlots.Count > 0 || SlotCaptures.Count > 0 ||
         StanceCaptureValue != null || WeaponCapture != null;
 

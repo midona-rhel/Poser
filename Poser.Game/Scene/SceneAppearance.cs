@@ -36,7 +36,6 @@ internal sealed class SceneAppearance : IDisposable
     private readonly SessionAppearanceFiles _historyAppearanceFiles = new(DeleteQuietly);
     private readonly SceneRuntimeHandles _handles;
     private readonly IFramework _framework;
-    private readonly ISceneDocumentStore _documents;
     private readonly ISessionGenerationSource _sessions;
     private readonly IActorSpawnService _spawns;
     private readonly StableBindingRegistry _bindings;
@@ -53,7 +52,6 @@ internal sealed class SceneAppearance : IDisposable
     public SceneAppearance(
         SceneRuntimeHandles handles,
         IFramework framework,
-        ISceneDocumentStore documents,
         ISessionGenerationSource sessions,
         IActorSpawnService spawns,
         StableBindingRegistry bindings,
@@ -65,7 +63,6 @@ internal sealed class SceneAppearance : IDisposable
     {
         _handles = handles;
         _framework = framework;
-        _documents = documents;
         _sessions = sessions;
         _spawns = spawns;
         _bindings = bindings;
@@ -98,40 +95,6 @@ internal sealed class SceneAppearance : IDisposable
         _framework.Update -= SweepHistoryAppearance;
         _historyAppearanceFiles.Dispose();
     }
-
-    /// <summary>Works out a checksum for every MCDF the scene names and writes it
-    /// into the scene, so a later load can tell whether the file has changed.
-    /// Returns a note for each file that could not be read. Runs on the save's
-    /// background task.</summary>
-    public IReadOnlyList<string> StampMcdfHashes(SceneFile scene)
-    {
-        var notes = new List<string>();
-        foreach (var actor in scene.Actors)
-        {
-            if (actor.Mcdf is not { } mcdf)
-                continue;
-            // An appearance saved in the scene already has the hash of the copy inside the
-            // scene file. Hashing the original path would record a file the
-            // scene no longer uses.
-            if (mcdf.IsPortable)
-                continue;
-            var hashed = FileDigest.TryHashFile(mcdf.Path);
-            if (hashed is null)
-            {
-                // Still save the path: a load can follow it, it just cannot
-                // check that the file is the same.
-                notes.Add(
-                    $"Actor '{actor.Name}''s character file '{mcdf.FileName}' " +
-                    "could not be read while saving; the scene records where it " +
-                    "was but cannot check it has not changed.");
-                continue;
-            }
-            mcdf.ContentHash = hashed;
-        }
-        return notes;
-    }
-
-    // ── portable appearance ──────────────────────────────────────────────
 
     /// <summary>Builds the appearance package each saved actor needs: an MCDF the
     /// actor was loaded from is reused, otherwise the actor's current look is
@@ -319,7 +282,7 @@ internal sealed class SceneAppearance : IDisposable
         var refusal = await BeginMcdfChild(() =>
         {
             var started = _mcdf.BeginExport(
-                id, destination, $"Scene appearance: {name}");
+                id, destination, $"Scene appearance: {name}", createOnly: true);
             if (!started.Success)
                 return started.Detail ?? "the appearance could not be packaged.";
             admitted = _mcdf.Receipt!.OperationId;
@@ -353,35 +316,6 @@ internal sealed class SceneAppearance : IDisposable
             _ => waited.Receipt?.Detail
                 ?? $"the appearance export ended {waited.Receipt?.State.ToString() ?? "replaced"}.",
         }, false);
-    }
-
-    /// <summary>The total size of the MCDFs applied to the actors in the scene
-    /// now. A save with appearance files packs these as they are. Actors whose
-    /// look would be exported instead are not counted.</summary>
-    public long EstimateAppearanceBytes()
-    {
-        long total = 0;
-        foreach (var actor in _actors.Actors)
-        {
-            if (_bindings.GetActorId(actor) is not { } id)
-                continue;
-            if (_integration.OverridesFor(id).Mcdf is not { } worn)
-                continue;
-            if (string.IsNullOrWhiteSpace(worn.SourcePath))
-                continue;
-            try
-            {
-                var info = new System.IO.FileInfo(worn.SourcePath);
-                if (info.Exists)
-                    total += info.Length;
-            }
-            catch (Exception)
-            {
-                // A file whose size cannot be read adds nothing to the
-                // estimate. The save names it if it cannot read it either.
-            }
-        }
-        return total;
     }
 
     /// <summary>Deletes a temporary appearance package once the save has ended.</summary>
@@ -451,7 +385,7 @@ internal sealed class SceneAppearance : IDisposable
     /// checked against its saved hash. A referenced one is looked up in the library by its
     /// content first, then at its saved path. <c>Changed</c> is a message when the MCDF
     /// differs from what the scene saved. The caller deletes <c>Staged</c> when done.</summary>
-    private async Task<(string? Source, string? Staged, string? Changed, string? Refusal)> LocatePackage(
+    private (string? Source, string? Staged, string? Changed, string? Refusal) LocatePackage(
         string scenePath, SceneActorMcdf saved, System.Threading.CancellationToken cancellation)
     {
         string? changed = null;
@@ -467,26 +401,11 @@ internal sealed class SceneAppearance : IDisposable
                 // real one can be hundreds of megabytes, and hash it on the
                 // way. Only the saved hash shows the copy is intact, so an
                 // MCDF that does not match it is not applied.
-                var opened = _documents.OpenAppearance(scenePath, saved.PackageEntry!);
+                var opened = SceneFileStore.OpenAppearance(scenePath, saved.PackageEntry!);
                 using var payload = opened.Stream
                     ?? throw new System.IO.IOException(opened.Error ?? "the payload could not be opened.");
-                using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(
-                    System.Security.Cryptography.HashAlgorithmName.SHA256);
-                using (var staging = System.IO.File.Create(staged))
-                {
-                    var buffer = new byte[81920];
-                    int read;
-                    while ((read = await payload.ReadAsync(buffer, cancellation)) > 0)
-                    {
-                        hash.AppendData(buffer, 0, read);
-                        await staging.WriteAsync(buffer.AsMemory(0, read), cancellation);
-                    }
-                }
-                if (!string.Equals(Convert.ToHexString(hash.GetHashAndReset()),
-                        saved.ContentHash, StringComparison.OrdinalIgnoreCase))
-                    return Refused(
-                        $"The appearance package '{saved.FileName}' does not match the " +
-                        "digest the scene recorded for it, so it was not imported.");
+                using var staging = System.IO.File.Create(staged);
+                SceneFileStore.CopyAppearance(saved, payload, staging, cancellation);
             }
             catch (Exception ex)
             {
@@ -548,7 +467,7 @@ internal sealed class SceneAppearance : IDisposable
         string? staged = null;
         try
         {
-            var located = await LocatePackage(scenePath, saved, cancellation);
+            var located = LocatePackage(scenePath, saved, cancellation);
             staged = located.Staged;
             if (located.Refusal is { } missing)
                 return SceneMcdfOutcome.Refused(missing);
@@ -622,7 +541,7 @@ internal sealed class SceneAppearance : IDisposable
             // Find the file first, in the background. If it is missing, the
             // actor is never touched, and a changed file is reported before
             // anything is applied.
-            var located = await LocatePackage(scenePath, saved, cancellation);
+            var located = LocatePackage(scenePath, saved, cancellation);
             staged = located.Staged;
             if (located.Refusal is { } missing)
                 return SceneMcdfOutcome.Refused(missing);

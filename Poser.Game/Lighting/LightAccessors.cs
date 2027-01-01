@@ -21,7 +21,17 @@ public static class LightAccessors
             .Assign(LightProperties.Name, l => l.Name, (l, v) => l.Name = v)
             // The getter reads visibility the native update derives later.
             .Assign(LightProperties.IsOn, l => l.IsOn, (l, v) => l.IsOn = v)
-            .Assign(LightProperties.Kind, l => l.Kind, (l, v) => l.Kind = v, verify: true)
+            .Map(LightProperties.Kind, l => (l.Kind, l.GoboPath), (l, value) =>
+            {
+                var previous = l.Kind;
+                l.Kind = value.Item1;
+                if (l.Kind != value.Item1)
+                    return new Outcome(false, NotApplied);
+                var result = lighting.ApplyGobo(l, value.Item2);
+                if (!result.Success)
+                    l.Kind = previous;
+                return result;
+            })
             .Assign(LightProperties.Color, l => l.Color, (l, v) => l.Color = v, verify: true)
             .Assign(LightProperties.Intensity, l => l.Intensity, (l, v) => l.Intensity = v, verify: true)
             .Assign(LightProperties.Range, l => l.Range, (l, v) => l.Range = v, verify: true)
@@ -42,18 +52,6 @@ public static class LightAccessors
             .Assign(LightProperties.CharacterShadowRange, l => l.CharacterShadowRange, (l, v) => l.CharacterShadowRange = v, verify: true)
             .Assign(LightProperties.ShadowPlaneNear, l => l.ShadowPlaneNear, (l, v) => l.ShadowPlaneNear = v, verify: true)
             .Assign(LightProperties.ShadowPlaneFar, l => l.ShadowPlaneFar, (l, v) => l.ShadowPlaneFar = v, verify: true)
-            .Map(LightProperties.Gobo, l => l.GoboPath, (l, path) => ApplyGobo(lighting, l, path))
+            .Map(LightProperties.Gobo, l => l.GoboPath, (l, path) => lighting.ApplyGobo(l, path))
             .Complete(LightProperties.All);
-
-    private static Outcome ApplyGobo(ILightingService lighting, ILight light, string? path)
-    {
-        if (path is null)
-        {
-            lighting.ClearGobo(light);
-            return Outcome.Ok();
-        }
-        var gobo = lighting.Gobos.FirstOrDefault(entry => string.Equals(entry.Path, path, StringComparison.OrdinalIgnoreCase))
-            ?? new GoboEntry(path, path);
-        return lighting.ApplyGobo(light, gobo) ? Outcome.Ok() : new(false, "The texture could not be applied.");
-    }
 }

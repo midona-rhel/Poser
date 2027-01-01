@@ -26,7 +26,7 @@ public sealed unsafe class LayerPlayback : IDisposable
     private readonly IPluginLog _log;
     private readonly AnimationNativeState _native;
     private readonly SceneSession _scene;
-    private readonly TimelineSeekService _seek;
+    internal readonly TimelineSeekService Seek;
 
     public LayerPlayback(
         IFramework framework,
@@ -37,8 +37,7 @@ public sealed unsafe class LayerPlayback : IDisposable
         AnimationOverrideStore store)
     {
         _store = store;
-        _seek = seek;
-        _seek.LayerEnded += (actor, slot, duration) => LayerEnded?.Invoke(actor, slot, duration);
+        Seek = seek;
         _framework = framework;
         _log = log;
         _native = native;
@@ -86,7 +85,6 @@ public sealed unsafe class LayerPlayback : IDisposable
                 character->Timeline.TimelineSequencer.TimelineSpeeds[index]));
         }
 
-        var controls = AnimationNativeState.CollectControls(character, out var token);
         // Sitting and sleeping are the game's posture (from the mode); the pose kind
         // (+0x20) is cleared with the pose, so it only tells the standing families apart.
         var stance = _native.Posture(character) switch
@@ -110,9 +108,7 @@ public sealed unsafe class LayerPlayback : IDisposable
             character->Timeline.IsWeaponDrawn,
             stance,
             character->EmoteController.CPoseState,
-            slots,
-            controls,
-            token);
+            slots);
     }
 
 #if DEBUG
@@ -127,7 +123,7 @@ public sealed unsafe class LayerPlayback : IDisposable
     private void PrepareSwap(Character* character, ushort timeline)
     {
         if (TimelineSlot(timeline) is { } slot)
-            _seek.PrepareInstantSwap(character, (int)slot);
+            Seek.PrepareInstantSwap(character, (int)slot);
     }
 
     /// <summary>Plays a timeline through the native route.</summary>
@@ -140,10 +136,10 @@ public sealed unsafe class LayerPlayback : IDisposable
             return Outcome.Fail(detail!);
 
         if (existing == null)
-            captured = CaptureBase(character);
+            captured = AnimationNativeState.CaptureBase(character);
 
         PrepareSwap(character, timeline);
-        return _native.PlayTimeline(character, timeline);
+        return _native.PlayTimeline(actor, character, timeline);
     }
 
     /// <summary>The slot the sheet's Stance column routes a timeline
@@ -171,14 +167,8 @@ public sealed unsafe class LayerPlayback : IDisposable
         var character = _native.Resolve(actor, out _);
         if (character == null)
             return null;
-        return CaptureBase(character);
+        return AnimationNativeState.CaptureBase(character);
     }
-
-    private static BaseAnimationCapture CaptureBase(Character* character) => new(
-        (byte)character->Mode,
-        character->ModeParam,
-        character->Timeline.BaseOverride,
-        character->Timeline.TimelineSequencer.TimelineIds[0]);
 
     /// <summary>The Full body back to what the game played before Poser's first write:
     /// its mode and BaseOverride, the slot cleared for the game's own pick.</summary>
@@ -187,8 +177,10 @@ public sealed unsafe class LayerPlayback : IDisposable
         var character = _native.Resolve(actor, out var detail);
         if (character == null)
             return Outcome.Fail(detail!);
-        return _native.RestoreFullBody(character, (CharacterModes)capture.Mode, capture.ModeParam,
-            capture.BaseTimeline, capture.BaseSlotTimeline);
+        var restored = _native.RestoreFullBody(character, capture);
+        if (restored.Success)
+            _native.Motion.GiveBack(actor, character, capture);
+        return restored;
     }
 
     public ushort? EmotePostureRow(ActorId actor, uint emoteId)
@@ -199,26 +191,16 @@ public sealed unsafe class LayerPlayback : IDisposable
 
     // ── Loops (the seek service plays a layer again when it ends) ─────
 
-    public bool LoopsSuspended
-    {
-        get => _seek.LoopsSuspended;
-        set => _seek.LoopsSuspended = value;
-    }
-
     /// <summary>Starts or stops watching a layer Poser played for its end. Either
     /// way the layer is no longer marked as ended: a new play began, or Poser let
     /// go of it.</summary>
     public void SetLayerOwned(ActorId actor, AnimationSlot slot, bool owned)
     {
-        _seek.SetOwned(actor, slot, owned);
+        Seek.SetOwned(actor, slot, owned);
         _store.Mutate(actor, o => o.EndedSlots.ContainsKey(slot)
             ? o with { EndedSlots = o.EndedSlots.Without(slot) }
             : o);
     }
-
-    public event Action<ActorId, AnimationSlot, float>? LayerEnded;
-
-    public void ClearLoops(ActorId actor) => _seek.ClearLoops(actor);
 
     /// <summary>
     /// Full body repeat is the game's own: BaseOverride names the row, so the base-idle
@@ -234,9 +216,9 @@ public sealed unsafe class LayerPlayback : IDisposable
             return Outcome.Fail(detail!);
         character->Timeline.BaseOverride = timeline;
         if (timeline == 0)
-            _seek.ClearLoop(actor, AnimationSlot.Base);
+            Seek.ClearLoop(actor, AnimationSlot.Base);
         else
-            _seek.SetLoop(actor, AnimationSlot.Base, timeline);
+            Seek.SetLoop(actor, AnimationSlot.Base, timeline);
         return Outcome.Ok();
     }
 
@@ -296,7 +278,7 @@ public sealed unsafe class LayerPlayback : IDisposable
         var result = Blend(actor, timeline, before.BaseCapture, out var captured);
         if (!result.Success)
             return result;
-        _seek.ClearLoop(actor, AnimationSlot.Base);
+        Seek.ClearLoop(actor, AnimationSlot.Base);
         // The game only repeats animations that belong to the Full body. One
         // that it will not repeat keeps playing, and the refusal is returned.
         var repeat = loopWanted ? SetForceLoop(actor, timeline) : Outcome.Ok();
@@ -380,7 +362,7 @@ public sealed unsafe class LayerPlayback : IDisposable
         if (!on && current.LoopedSlots.ContainsKey(slot))
         {
             if (slot != AnimationSlot.Base)
-                _seek.ClearLoop(actor, slot);
+                Seek.ClearLoop(actor, slot);
             else if (SetForceLoop(actor, 0) is { Success: false } actorGone)
                 return actorGone;
         }
@@ -404,7 +386,7 @@ public sealed unsafe class LayerPlayback : IDisposable
                 return Outcome.Ok();
             // The seek service wraps the layer before it ends, and plays it again if
             // wrapping misses the end or the layer cannot be seeked.
-            _seek.SetLoop(actor, slot, layerTarget);
+            Seek.SetLoop(actor, slot, layerTarget);
             _store.Mutate(actor, o => o with { LoopedSlots = o.LoopedSlots.With(slot, layerTarget) });
             return Outcome.Ok();
         }
@@ -456,7 +438,7 @@ public sealed unsafe class LayerPlayback : IDisposable
         if (!_store.For(actor).LoopWantedSlots.Contains(slot))
             return Outcome.Ok();
 
-        _seek.SetLoop(actor, slot, selected);
+        Seek.SetLoop(actor, slot, selected);
         _store.Mutate(actor, o => o with { LoopedSlots = o.LoopedSlots.With(slot, selected) });
         return Outcome.Ok();
     }
@@ -469,9 +451,9 @@ public sealed unsafe class LayerPlayback : IDisposable
         var character = _native.Resolve(actor, out var detail);
         if (character == null)
             return Outcome.Fail(detail!);
-        var firstCapture = before.BaseCapture ?? CaptureBase(character);
+        var firstCapture = before.BaseCapture ?? AnimationNativeState.CaptureBase(character);
         // If the emote can't start from its intro, play its animation directly.
-        if (!_native.PlayEmoteFromStart(character, entry.EmoteId, timeline))
+        if (!_native.PlayEmoteFromStart(actor, character, entry.EmoteId, timeline))
         {
             _log.Information($"Animation: emote {entry.EmoteId} did not start from its intro for actor={actor}.");
             return PlayBaseCore(actor, timeline, before, armRepeat);
@@ -545,7 +527,7 @@ public sealed unsafe class LayerPlayback : IDisposable
         }
 
         if (current.LoopedSlots.ContainsKey(slot))
-            _seek.ClearLoop(actor, slot);
+            Seek.ClearLoop(actor, slot);
 
         bool preserveRepeat = current.LoopedSlots.TryGetValue(
             AnimationSlot.Base, out var repeated);

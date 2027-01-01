@@ -3,29 +3,6 @@ using Poser.Domain.Identity;
 
 namespace Poser.Application.Transforms;
 
-/// <summary>The result of running one undo or redo step. Attempted is false when
-/// the step never ran, for example because a drag is still in progress. A step that
-/// never ran does not count toward discarding it.</summary>
-public readonly record struct HistoryRunResult(GestureResult Result, bool Attempted);
-
-/// <summary>Runs undo and redo steps for the journal. This is the transform
-/// gesture service, so a step never runs in the middle of a drag.</summary>
-public interface IUndoRunner
-{
-    /// <summary>Retries bones that an earlier cancelled drag or undo could not
-    /// restore (usually because the actor was being redrawn). Returns null when
-    /// nothing was waiting; otherwise that retry is this press's whole result.</summary>
-    GestureResult? RecoverPending();
-
-    /// <summary>Runs a step that finishes at once, and moves it to the other
-    /// list (only within <paramref name="entity"/>'s steps when given) if it worked.</summary>
-    HistoryRunResult Run(HistoryEntry entry, bool undo, SelectionId? entity);
-
-    /// <summary>Starts a step that takes several frames, such as restoring an
-    /// actor after a redraw. The journal moves it once it has finished.</summary>
-    HistoryRunResult Replay(JournalStep step, bool before, SelectionId? entity);
-}
-
 /// <summary>
 /// Undo and redo. Each press picks the newest step (or the newest step for the
 /// selected entity), asks the code that recorded it to reverse it, and decides what
@@ -39,7 +16,7 @@ public sealed class UndoJournal
     public const string TargetsPending = "Waiting for the actor's skeleton to become available.";
 
     private readonly EditHistory _history;
-    private readonly IUndoRunner _runner;
+    private readonly TransformGestureService _gestures;
     private readonly Func<string, bool> _assetExists;
     private readonly Presentation.IUserNotices _notices;
     private HistoryEntry? _restoring;
@@ -47,13 +24,12 @@ public sealed class UndoJournal
     private ulong _historyRevision;
 
     public UndoJournal(
-        EditHistory history,
-        IUndoRunner runner,
+        TransformGestureService gestures,
         Func<string, bool> assetExists,
         Presentation.IUserNotices notices)
     {
-        _history = history;
-        _runner = runner;
+        _history = gestures.History;
+        _gestures = gestures;
         _assetExists = assetExists;
         _notices = notices;
         _history.Appended += _ =>
@@ -89,33 +65,13 @@ public sealed class UndoJournal
     /// settling, such as a camera move, is recorded now, so this undo takes it back.</summary>
     public event Action? Undoing;
 
-    public GestureResult Undo() => UndoCore(null);
-    public GestureResult Undo(SelectionId entity) => UndoCore(entity);
-
-    private GestureResult UndoCore(SelectionId? entity)
-    {
-        if (_runner.RecoverPending() is { } recovered)
-            return recovered;
-        if (entity is null) Undoing?.Invoke();
-        var entry = _history.PeekUndo(entity);
-        if (entry == null)
-            return GestureResult.Fail(entity is null ? "Nothing to undo." : "No independent undo step for this entity. Creation, removal, shared or scene-wide steps require global undo.");
-        if (entry is TransformPatch { AwaitingTargets: true })
-            return GestureResult.Fail(TargetsPending);
-        if (entry is JournalStep { CompleteReplay: not null } pendingStep)
-            return ReplayUntilComplete(pendingStep, true, entity);
-        return GiveUpOnRepeat(entry, _runner.Run(entry, true, entity));
-    }
-
     /// <summary>The last step that failed and is meant to be dropped if it fails
     /// again (DropOnRepeat). A second failure of the same step discards it. Steps
     /// marked Keep can always be tried again.</summary>
     private HistoryEntry? _refused;
 
-    private GestureResult GiveUpOnRepeat(HistoryEntry entry, HistoryRunResult run)
+    private GestureResult GiveUpOnRepeat(HistoryEntry entry, GestureResult result)
     {
-        var result = run.Result;
-        if (!run.Attempted) return result;
         if (result.Success)
         {
             _refused = null;
@@ -124,21 +80,18 @@ public sealed class UndoJournal
         switch (RefusalPolicy.Decide(entry))
         {
             case RefusalAction.DropNow:
-                // Only steps with their own undo and redo (never a bone or
-                // object move) ask for this, and the runner has already put
-                // the step's own reason in the result.
                 _refused = null;
                 _history.Drop(entry);
                 _notices.Note(result.Detail!);
                 return result;
             case RefusalAction.Keep:
                 _refused = null;
-                return result;
+                return Refuse(result.Detail ?? RestoreFailed);
         }
         if (!ReferenceEquals(_refused, entry))
         {
             _refused = entry;
-            return result;
+            return Refuse(result.Detail ?? RestoreFailed);
         }
         _refused = null;
         _history.Drop(entry);
@@ -146,31 +99,58 @@ public sealed class UndoJournal
         return result;
     }
 
-    public GestureResult Redo() => RedoCore(null);
-    public GestureResult Redo(SelectionId entity) => RedoCore(entity);
+    public GestureResult Undo(SelectionId? entity = null) => Replay(true, entity);
+    public GestureResult Redo(SelectionId? entity = null) => Replay(false, entity);
 
-    private GestureResult RedoCore(SelectionId? entity)
+    private GestureResult Replay(bool undo, SelectionId? entity)
     {
-        if (_runner.RecoverPending() is { } recovered)
-            return recovered;
-        var entry = _history.PeekRedo(entity);
+        if (_gestures.RecoverPending() is { } recovered)
+            return recovered.Success ? recovered : Refuse(recovered.Detail ?? RestoreFailed);
+        var verb = undo ? "undo" : "redo";
+        if (_gestures.ActiveGesture != null)
+            return GestureResult.Fail($"Cancel the active gesture before {verb}.");
+        if (undo && entity is null) Undoing?.Invoke();
+        var entry = undo ? _history.PeekUndo(entity) : _history.PeekRedo(entity);
         if (entry == null)
-            return GestureResult.Fail(entity is null ? "Nothing to redo." : "No independent redo step for this entity. Creation, removal, shared or scene-wide steps require global redo.");
-        if (entry is TransformPatch { AwaitingTargets: true })
-            return GestureResult.Fail(TargetsPending);
-        if (entry.RequiredAsset is { } asset && !_assetExists(asset))
-            return Refuse(AssetGone);
-        if (entry is JournalStep { CompleteReplay: not null } pendingStep)
-            return ReplayUntilComplete(pendingStep, false, entity);
-        return GiveUpOnRepeat(entry, _runner.Run(entry, false, entity));
+            return entity is null ? GestureResult.Fail($"Nothing to {verb}.")
+                : Refuse($"No independent {verb} step for this entity. Creation, removal, shared or scene-wide steps require global {verb}.");
+        if (entry is TransformPatch { AwaitingTargets: true }) return Refuse(TargetsPending);
+        if (!undo && entry.RequiredAsset is { } asset && !_assetExists(asset)) return Refuse(AssetGone);
+
+        // Bone recovery can finish on a later press. Move the step only when the write lands.
+        void Commit()
+        {
+            if (undo) _history.CommitUndo(entry, entity);
+            else _history.CommitRedo(entry, entity);
+        }
+        if (entry is TransformPatch patch)
+            return GiveUpOnRepeat(entry, _gestures.RestorePatch(patch, undo, Commit));
+
+        var inverse = (InverseEntry)entry;
+        var revision = _historyRevision;
+        bool landed;
+        string? reason;
+        try
+        {
+            landed = undo ? inverse.Undo() : inverse.Redo();
+            reason = landed ? null : inverse.FailureDetail?.Invoke();
+        }
+        catch (Exception exception)
+        {
+            landed = false;
+            reason = exception.Message;
+        }
+        if (!landed)
+            return GiveUpOnRepeat(entry, GestureResult.Fail(reason ?? $"Could not {verb} {entry.Description.ToLowerInvariant()}."));
+        _refused = null;
+        if (entry is JournalStep { CompleteReplay: not null } step)
+            return ReplayUntilComplete(step, undo, entity, revision);
+        Commit();
+        return GestureResult.Ok();
     }
 
-    private GestureResult ReplayUntilComplete(JournalStep step, bool before, SelectionId? entity)
+    private GestureResult ReplayUntilComplete(JournalStep step, bool before, SelectionId? entity, ulong revision)
     {
-        var revision = _historyRevision;
-        var started = _runner.Replay(step, before, entity);
-        if (!started.Attempted || !started.Result.Success) return GiveUpOnRepeat(step, started);
-        _refused = null;
         if (revision != _historyRevision) return Refuse(Dropped);
         _restoring = step;
         var cancellation = new CancellationTokenSource();
@@ -195,7 +175,7 @@ public sealed class UndoJournal
         return completed ?? GestureResult.Ok();
     }
 
-    private GestureResult Refuse(string why)
+    internal GestureResult Refuse(string why)
     {
         _notices.Note(why);
         return GestureResult.Fail(why);

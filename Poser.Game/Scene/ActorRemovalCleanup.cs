@@ -33,7 +33,7 @@ internal static class ActorRemovalCleanup
     public static void Prepare(
         IActor actor,
         GazeService gaze,
-        IntegrationReset integration,
+        IntegrationSelectors integration,
         StableBindingRegistry bindings,
         Action<string> refuse)
     {

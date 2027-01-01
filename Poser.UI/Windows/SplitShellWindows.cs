@@ -13,24 +13,12 @@ using static Poser.UI.Widgets.WindowMovement;
 
 namespace Poser.UI;
 
-/// <summary>
-/// Detached mode's SCENE window: the sidebar exactly as it lives attached —
-/// search, tree, status bar — under a modal-height bar carrying undo/redo,
-/// the spawn plus and close. Draws from <see cref="MainWindow"/>'s
-/// per-frame view model, so the window set registers it AFTER the main
-/// window; the file dialog's glass chassis, verbatim.
-/// </summary>
+/// <summary>The floating Scene window shares the main window's sidebar and selection.</summary>
 public sealed class SidebarPartWindow : Window
 {
     private readonly Controls.DetachedPlacementMemory _placement;
     private readonly MainWindow _main;
-    private Vector2? _pendingPos;
-    private Vector2? _pendingSize;
-    // Collapse-to-titlebar, the shell contract every window keeps.
-    private bool _collapsed;
-    private bool? _pendingCollapsed;
-    private Vector2 _lastLogicalSize = new(300f, 520f);
-    private float _savedHeight = 520f;
+    private readonly PanelSize _panel = new(new(SidebarStyle.Width, SidebarStyle.Height));
 
     public SidebarPartWindow(MainWindow main, Application.Settings.ConfigurationService configuration)
         : base($"Sidebar###{PluginConstants.PluginName}_split_sidebar",
@@ -40,14 +28,8 @@ public sealed class SidebarPartWindow : Window
     {
         _main = main;
         _placement = new(configuration, "sidebar");
-        if (_placement.Saved is { } saved) PlaceAt(saved.Position, saved.Size);
-        Size = new Vector2(300f, 520f);
-        SizeCondition = ImGuiCond.FirstUseEver;
-        SizeConstraints = new WindowSizeConstraints
-        {
-            MinimumSize = new Vector2(240f, 320f),
-            MaximumSize = new Vector2(420f, float.MaxValue),
-        };
+        Size = _panel.Expanded;
+        if (_placement.Saved is { } saved) _panel.Place(saved.Position, saved.Size);
         RespectCloseHotkey = false;
     }
 
@@ -56,82 +38,19 @@ public sealed class SidebarPartWindow : Window
     public void RestorePlacement(Vector2 firstPosition, Vector2 firstSize)
     {
         var saved = _placement.Saved;
-        PlaceAt(saved?.Position ?? firstPosition, saved?.Size ?? firstSize);
-    }
-
-    private void PlaceAt(Vector2 position, Vector2 sizeLogical)
-    {
-        _pendingPos = position;
-        _pendingSize = sizeLogical;
+        _panel.Place(saved?.Position ?? firstPosition, saved?.Size ?? firstSize);
     }
 
     public override void PreDraw()
     {
         base.PreDraw();
-        float barHeight = ActiveTheme.Floating.ModalBarHeight;
-        if (_pendingCollapsed is { } next)
-        {
-            if (next)
-                _savedHeight = _lastLogicalSize.Y;
-            _collapsed = next;
-            _pendingCollapsed = null;
-            _pendingSize = new Vector2(
-                _lastLogicalSize.X, next ? barHeight : _savedHeight);
-        }
-        SizeConstraints = new WindowSizeConstraints
-        {
-            MinimumSize = new Vector2(240f, _collapsed ? barHeight : 320f),
-            MaximumSize = new Vector2(
-                420f, _collapsed ? barHeight : float.MaxValue),
-        };
-        if (_pendingPos is { } pos)
-        {
-            Position = pos;
-            PositionCondition = ImGuiCond.Always;
-            _pendingPos = null;
-        }
-        else
-        {
-            Position = null;
-        }
-        if (_pendingSize is { } size)
-        {
-            Size = size;
-            SizeCondition = ImGuiCond.Always;
-            _pendingSize = null;
-        }
-        else
-        {
-            SizeCondition = ImGuiCond.FirstUseEver;
-        }
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, Vector4.Zero);
-        ImGui.PushStyleColor(ImGuiCol.Text, ActiveTheme.Text);
-        ImGui.PushStyleColor(ImGuiCol.TextDisabled, ActiveTheme.TextDim);
-        ImGui.PushStyleColor(ImGuiCol.Border, ActiveTheme.Border);
-        // Resize feedback — the grip and the lit border edge — is the
-        // theme's accent, never Dalamud's global highlight.
-        ImGui.PushStyleColor(ImGuiCol.ResizeGripHovered, ActiveTheme.Accent);
-        ImGui.PushStyleColor(ImGuiCol.ResizeGripActive, ActiveTheme.Accent);
-        ImGui.PushStyleColor(ImGuiCol.SeparatorHovered, ActiveTheme.Accent);
-        ImGui.PushStyleColor(ImGuiCol.SeparatorActive, ActiveTheme.Accent);
-        ImGui.PushStyleColor(ImGuiCol.Button, ActiveTheme.SurfaceRaised);
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, ActiveTheme.AccentHover);
-        ImGui.PushStyleColor(ImGuiCol.ButtonActive, ActiveTheme.AccentActive);
-        ImGui.PushStyleColor(ImGuiCol.FrameBg, ActiveTheme.SurfaceSunken);
-        ImGui.PushStyleColor(ImGuiCol.Header, ActiveTheme.Accent);
-        ImGui.PushStyleColor(ImGuiCol.HeaderHovered, ActiveTheme.AccentHover);
-        ImGui.PushStyleColor(ImGuiCol.HeaderActive, ActiveTheme.AccentActive);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
-        ImGui.PushStyleVar(
-            ImGuiStyleVar.WindowRounding,
-            ActiveTheme.Radii.Window * ImGuiHelpers.GlobalScale);
+        _panel.Prepare(this, 240f, 420f, 320f);
+        FloatingSurface.PushPanelStyle();
     }
 
     public override void PostDraw()
     {
-        ImGui.PopStyleVar(3);
-        ImGui.PopStyleColor(15);
+        FloatingSurface.PopPanelStyle();
         base.PostDraw();
     }
 
@@ -141,24 +60,22 @@ public sealed class SidebarPartWindow : Window
             || (_main.Manipulation.Hidden && !_main.Manipulation.ShellDragHeld))
             return;
         using var manipulationFade = _main.Manipulation.FadeScope();
-        float s = ImGuiHelpers.GlobalScale;
-        var theme = ActiveTheme;
+        using var sidebar = UseInspectorLayout();
         var min = ImGui.GetWindowPos();
         var max = min + ImGui.GetWindowSize();
-        _lastLogicalSize = (max - min) / s;
-        _placement.Remember(min, _collapsed
-            ? new Vector2(_lastLogicalSize.X, _savedHeight) : _lastLogicalSize);
-        var dl = ImGui.GetWindowDrawList();
+        _placement.Remember(min, _panel.Observe());
         var owner = Interactive.BeginOwner(
             "poser-part-sidebar", InteractionLayer.Window, min, max);
         try
         {
-            FloatingSurface.DrawChrome(
-                dl, min, max, theme.Radii.Window);
-            float headerBottom = DrawBar(min, max, s, dl);
-            if (!_collapsed)
-                AppShellView.DrawSidebarContent(
-                    _main.ShellVm, new Vector2(min.X, headerBottom), max);
+            var body = WindowFrameWidgets.WindowHeader("sidebar", min, max, new WindowFrameProps
+            {
+                TitleContent = bar => AppShellView.DrawSceneHeading(_main.ShellVm, bar, _panel.Collapsed),
+                OnClose = () => IsOpen = false,
+                CloseHelp = "Close the sidebar",
+            }, _panel.Toggle, _panel.Collapsed);
+            if (!_panel.Collapsed)
+                AppShellView.DrawSidebarContent(_main.ShellVm, body, max);
         }
         finally
         {
@@ -166,111 +83,19 @@ public sealed class SidebarPartWindow : Window
         }
     }
 
-    /// <summary>The sidebar title bar; closing leaves the detached layout intact.</summary>
-    private float DrawBar(Vector2 min, Vector2 max, float s, ImDrawListPtr dl)
+    internal void FocusPanel()
     {
-        var theme = ActiveTheme;
-        var vm = _main.ShellVm;
-        float height = theme.Floating.ModalBarHeight * s;
-        // The label stands on the content column's inset — the search pill's
-        // own left edge — so the window's left side reads as one line.
-        float inset = theme.Page.Inset * s;
-        float side = theme.Controls.ShellIconAction;
-        float y = min.Y + (height - side * s) * 0.5f;
-
-        TextInBand(
-            new Vector2(min.X + inset, min.Y),
-            new Vector2(max.X - min.X - inset * 2f, height),
-            "Sidebar",
-            new TextStyle
-            {
-                Size = theme.Typography.BodySize,
-                Weight = FontWeight.SemiBold,
-                Color = theme.Chrome.Text,
-            });
-
-        float closeSide = theme.Floating.CloseActionSize;
-        // The shell's own order: collapse stands far right, close to
-        // its LEFT.
-        float chevronX = max.X - theme.Floating.CloseInset * s - closeSide * s;
-        ImGui.SetCursorScreenPos(new Vector2(
-            chevronX,
-            min.Y + (height - closeSide * s) * 0.5f));
-        IconButton(
-            _collapsed ? "chevron-down" : "chevron-up",
-            ToggleCollapse,
-            ControlStyle.Square(closeSide),
-            help: _collapsed
-                ? "Expand the window"
-                : "Collapse to the title bar",
-            id: "##part-collapse-sidebar");
-        float closeX = chevronX - theme.Page.ActionGap * s - closeSide * s;
-        ImGui.SetCursorScreenPos(new Vector2(
-            closeX,
-            min.Y + (height - closeSide * s) * 0.5f));
-        IconButton(
-            "x",
-            () => IsOpen = false,
-            ControlStyle.Square(closeSide),
-            help: "Close the sidebar",
-            id: "##part-close-sidebar");
-        // The library button is the sidebar titlebar's — this window IS
-        // the sidebar's titlebar while the shell is split. TWO sidebars,
-        // ONE contract: the same TEXT button the merged cell carries.
-        if (vm.OnLibrary is { } onLibrary)
-        {
-            var labelStyle = new TextStyle
-            { Size = theme.Typography.LabelSize };
-            float labelWidth = MeasureText(
-                "Library", labelStyle).X;
-            float buttonWidth = labelWidth / s + theme.Spacing.Six * 2f;
-            ImGui.SetCursorScreenPos(new Vector2(
-                closeX - theme.Spacing.Two * s - buttonWidth * s,
-                min.Y + (height - closeSide * s) * 0.5f));
-            Button(
-                "Library",
-                onLibrary,
-                style: ControlStyle.Square(closeSide) with
-                { Width = UiWidth.Fixed(buttonWidth) },
-                help: "Open the library",
-                id: "##part-library-sidebar");
-        }
-
-        float rule = MathF.Max(1f, s);
-        dl.AddRectFilled(
-            new Vector2(min.X, MathF.Round(min.Y + height - rule)),
-            new Vector2(max.X, MathF.Round(min.Y + height)),
-            ImGui.ColorConvertFloat4ToU32(
-                ColorEx.ApplyAlpha(theme.FormSeparator)));
-
-        // Double-clicking the bar's open band collapses — the chevron's
-        // gesture twin, every shell window's rule.
-        if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left)
-            && !WindowTitleControlHovered())
-        {
-            var barMouse = ImGui.GetMousePos();
-            if (barMouse.X >= min.X && barMouse.X < max.X
-                && barMouse.Y >= min.Y && barMouse.Y < min.Y + height)
-                ToggleCollapse();
-        }
-        WindowTitleDrag(min, new Vector2(max.X, min.Y + height));
-        return min.Y + height;
+        _panel.Expand();
+        BringToFront();
     }
-
-    /// <summary>Deferred to PreDraw: the state and the size must land in
-    /// the SAME frame, or the body draws one frame inside a bar-height
-    /// window — the one-frame settle the standard forbids.</summary>
-    private void ToggleCollapse() => _pendingCollapsed = !_collapsed;
 }
 
-/// <summary>Detached mode's TOOLBAR strip: the brand and its GPose pill,
-/// the command menu and the four segment groups, self-sized.
-/// The file dialog's glass chassis, verbatim.</summary>
+/// <summary>The floating toolbar keeps related controls together when it wraps.</summary>
 public sealed class ToolbarPartWindow : Window
 {
     private readonly MainWindow _main;
-    private Vector2? _pendingPos;
     private bool _compact;
+    private void ToggleCompact() => _compact = !_compact;
 
     public ToolbarPartWindow(MainWindow main)
         : base($"Toolbar###{PluginConstants.PluginName}_split_toolbar",
@@ -282,44 +107,21 @@ public sealed class ToolbarPartWindow : Window
         RespectCloseHotkey = false;
     }
 
-    /// <summary>Seats the strip at the detach moment (screen px).</summary>
-    public void PlaceAt(Vector2 position) => _pendingPos = position;
-
     public override void PreDraw()
     {
         base.PreDraw();
-        if (_pendingPos is { } pos)
-        {
-            Position = pos;
-            PositionCondition = ImGuiCond.Always;
-            _pendingPos = null;
-        }
-        else
-        {
-            Position = null;
-        }
+        Position = null;
         float s = ImGuiHelpers.GlobalScale;
         var theme = ActiveTheme;
-        float inset = theme.Floating.HeaderInset;
-        float side = theme.Floating.CloseActionSize;
-        // Self-sized: content and insets. The toolbar is permanently its
-        // own window, so it carries no reattach square.
-        _ = side;
-        Size = new Vector2(
-            AppShellView.MeasureToolbar(_main.ShellVm, _compact) / s
-                + inset * 2f,
-            AppShellView.CollapsedBarHeight);
+        var extent = AppShellView.Toolbar(_main.ShellVm, _compact);
+        Size = extent / s;
         SizeCondition = ImGuiCond.Always;
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
-        ImGui.PushStyleVar(
-            ImGuiStyleVar.WindowRounding,
-            theme.Radii.Window * ImGuiHelpers.GlobalScale);
+        FloatingSurface.PushPanelStyle();
     }
 
     public override void PostDraw()
     {
-        ImGui.PopStyleVar(3);
+        FloatingSurface.PopPanelStyle();
         base.PostDraw();
     }
 
@@ -331,30 +133,23 @@ public sealed class ToolbarPartWindow : Window
         using var manipulationFade = _main.Manipulation.FadeScope();
         float s = ImGuiHelpers.GlobalScale;
         var theme = ActiveTheme;
-        var min = ImGui.GetWindowPos();
+        var viewport = ImGui.GetMainViewport();
         var size = ImGui.GetWindowSize();
+        var min = Vector2.Clamp(ImGui.GetWindowPos(), viewport.WorkPos,
+            Vector2.Max(viewport.WorkPos, viewport.WorkPos + viewport.WorkSize - size));
+        if (min != ImGui.GetWindowPos()) ImGui.SetWindowPos(min);
         var max = min + size;
         var dl = ImGui.GetWindowDrawList();
         var owner = Interactive.BeginOwner(
             "poser-part-toolbar", InteractionLayer.Window, min, max);
         try
         {
-            FloatingSurface.DrawChrome(
-                dl, min, max, theme.Radii.Window);
-            float inset = theme.Floating.HeaderInset * s;
-            AppShellView.DrawToolbarContent(
-                _main.ShellVm, new Vector2(min.X + inset, min.Y), size.Y, _compact);
-            // The brand/status region stays a window drag surface on single
-            // press. Only a double-click changes width; no hidden buttons draw.
-            var mouse = ImGui.GetMousePos();
-            float brandRight = min.X + inset
-                + AppShellView.MeasureToolbar(_main.ShellVm, compact: true);
-            bool overBrand = ImGui.IsWindowHovered()
-                && mouse.X >= min.X && mouse.X < brandRight
-                && mouse.Y >= min.Y && mouse.Y < max.Y;
-            if (overBrand && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
-                _compact = !_compact;
-            WindowTitleDrag(min, max);
+            FloatingSurface.DrawTitleGlass(dl, min, max, max, collapsed: true);
+            FloatingSurface.DrawBorder(min, max, theme.Radii.Window);
+            AppShellView.Toolbar(_main.ShellVm, _compact, min);
+            var grip = AppShellView.Toolbar(_main.ShellVm, compact: true);
+            grip.X -= theme.Floating.HeaderInset * s;
+            WindowTitleDrag(min, min + grip, ToggleCompact);
         }
         finally
         {
@@ -370,12 +165,7 @@ public sealed class InspectorPartWindow : Window
 {
     private readonly Controls.DetachedPlacementMemory _placement;
     private readonly MainWindow _main;
-    private Vector2? _pendingPos;
-    private Vector2? _pendingSize;
-    private bool _collapsed;
-    private bool? _pendingCollapsed;
-    private Vector2 _lastLogicalSize = new(282f, 560f);
-    private float _savedHeight = 560f;
+    private readonly PanelSize _panel = new(new(AppShellView.RailWidth + 2f, 560f));
 
     public InspectorPartWindow(MainWindow main, Application.Settings.ConfigurationService configuration)
         : base($"Inspector###{PluginConstants.PluginName}_split_inspector",
@@ -385,17 +175,8 @@ public sealed class InspectorPartWindow : Window
     {
         _main = main;
         _placement = new(configuration, "inspector");
-        if (_placement.Saved is { } saved) PlaceAt(saved.Position, saved.Size);
-        float width = AppShellView.RailWidth + 2f;
-        Size = new Vector2(width, 560f);
-        SizeCondition = ImGuiCond.FirstUseEver;
-        // The rail's width is a design constant: the window resizes in
-        // HEIGHT only, exactly as the attached rail does.
-        SizeConstraints = new WindowSizeConstraints
-        {
-            MinimumSize = new Vector2(width, 320f),
-            MaximumSize = new Vector2(width, float.MaxValue),
-        };
+        Size = _panel.Expanded;
+        if (_placement.Saved is { } saved) _panel.Place(saved.Position, saved.Size);
         RespectCloseHotkey = false;
     }
 
@@ -404,66 +185,20 @@ public sealed class InspectorPartWindow : Window
     public void RestorePlacement(Vector2 firstPosition, Vector2 firstSize)
     {
         var saved = _placement.Saved;
-        PlaceAt(saved?.Position ?? firstPosition, saved?.Size ?? firstSize);
-    }
-
-    private void PlaceAt(Vector2 position, Vector2 sizeLogical)
-    {
-        _pendingPos = position;
-        _pendingSize = sizeLogical;
+        _panel.Place(saved?.Position ?? firstPosition, saved?.Size ?? firstSize);
     }
 
     public override void PreDraw()
     {
         base.PreDraw();
-        ResizeAccent.Push();
         float width = AppShellView.RailWidth + 2f;
-        float barHeight = ActiveTheme.Floating.ModalBarHeight;
-        if (_pendingCollapsed is { } next)
-        {
-            if (next)
-                _savedHeight = _lastLogicalSize.Y;
-            _collapsed = next;
-            _pendingCollapsed = null;
-            _pendingSize = new Vector2(width, next ? barHeight : _savedHeight);
-        }
-        SizeConstraints = new WindowSizeConstraints
-        {
-            MinimumSize = new Vector2(width, _collapsed ? barHeight : 320f),
-            MaximumSize = new Vector2(
-                width, _collapsed ? barHeight : float.MaxValue),
-        };
-        if (_pendingPos is { } pos)
-        {
-            Position = pos;
-            PositionCondition = ImGuiCond.Always;
-            _pendingPos = null;
-        }
-        else
-        {
-            Position = null;
-        }
-        if (_pendingSize is { } size)
-        {
-            Size = size;
-            SizeCondition = ImGuiCond.Always;
-            _pendingSize = null;
-        }
-        else
-        {
-            SizeCondition = ImGuiCond.FirstUseEver;
-        }
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
-        ImGui.PushStyleVar(
-            ImGuiStyleVar.WindowRounding,
-            ActiveTheme.Radii.Window * ImGuiHelpers.GlobalScale);
+        _panel.Prepare(this, width, width, 320f);
+        FloatingSurface.PushPanelStyle();
     }
 
     public override void PostDraw()
     {
-        ImGui.PopStyleVar(3);
-        ResizeAccent.Pop();
+        FloatingSurface.PopPanelStyle();
         base.PostDraw();
     }
 
@@ -473,24 +208,36 @@ public sealed class InspectorPartWindow : Window
             || (_main.Manipulation.Hidden && !_main.Manipulation.ShellDragHeld))
             return;
         using var manipulationFade = _main.Manipulation.FadeScope();
-        float s = ImGuiHelpers.GlobalScale;
-        var theme = ActiveTheme;
+        using var inspector = UseInspectorLayout();
         var min = ImGui.GetWindowPos();
         var max = min + ImGui.GetWindowSize();
-        _lastLogicalSize = (max - min) / s;
-        _placement.Remember(min, _collapsed
-            ? new Vector2(_lastLogicalSize.X, _savedHeight) : _lastLogicalSize);
-        var dl = ImGui.GetWindowDrawList();
+        _placement.Remember(min, _panel.Observe());
+        DrawPanel(_main.ShellVm, min, max, _panel.Collapsed, _panel.Toggle, () => IsOpen = false, _main.PopOutInspector);
+    }
+
+    internal static void DrawPanel(AppShellViewModel vm, Vector2 min, Vector2 max, bool collapsed,
+        Action collapse, Action close, Action? popOut = null)
+    {
+        var theme = ActiveTheme;
         var owner = Interactive.BeginOwner(
-            "poser-part-inspector", InteractionLayer.Window, min, max);
+            popOut == null ? vm.OwnerId : "poser-part-inspector", InteractionLayer.Window, min, max);
         try
         {
-            FloatingSurface.DrawChrome(
-                dl, min, max, theme.Radii.Window);
-            float headerBottom = DrawBar(min, max, s, dl);
-            if (!_collapsed)
-                AppShellView.DrawRailContent(
-                    _main.ShellVm, new Vector2(min.X, headerBottom), max);
+            var body = WindowFrameWidgets.WindowHeader("inspector", min, max, new WindowFrameProps
+            {
+                TitleContent = bar => AppShellView.DrawInspectorTitle(vm, bar.Min, bar.Size.X, bar.Size.Y),
+                HeaderRight = popOut != null && vm.CanPopOut
+                    ? actions => actions.Icon(TablerIcon.ExternalLink, popOut, "Pop out the Inspector for this selection")
+                    : null,
+                OnClose = close,
+                CloseHelp = "Close the inspector",
+            }, collapse, collapsed, customBody: true);
+            if (!collapsed)
+            {
+                AppShellView.DrawRailContent(vm, body, max);
+                vm.InspectorGlass.Draw(body, max, FloatingSurface.FillColor, ImDrawFlags.RoundCornersBottom);
+            }
+            FloatingSurface.DrawBorder(min, max, theme.Radii.Window);
         }
         finally
         {
@@ -498,72 +245,9 @@ public sealed class InspectorPartWindow : Window
         }
     }
 
-    private float DrawBar(Vector2 min, Vector2 max, float s, ImDrawListPtr dl)
+    internal void FocusPanel()
     {
-        var theme = ActiveTheme;
-        float height = theme.Floating.ModalBarHeight * s;
-        float inset = theme.Page.Inset * s;
-
-        TextInBand(
-            new Vector2(min.X + inset, min.Y),
-            new Vector2(max.X - min.X - inset * 2f, height),
-            "Inspector",
-            new TextStyle
-            {
-                Size = theme.Typography.BodySize,
-                Weight = FontWeight.SemiBold,
-                Color = theme.Chrome.Text,
-            });
-
-        float closeSide = theme.Floating.CloseActionSize;
-        // The shell's own order: collapse stands far right, close to
-        // its LEFT.
-        float chevronX = max.X - theme.Floating.CloseInset * s - closeSide * s;
-        ImGui.SetCursorScreenPos(new Vector2(
-            chevronX,
-            min.Y + (height - closeSide * s) * 0.5f));
-        IconButton(
-            _collapsed ? "chevron-down" : "chevron-up",
-            ToggleCollapse,
-            ControlStyle.Square(closeSide),
-            help: _collapsed
-                ? "Expand the window"
-                : "Collapse to the title bar",
-            id: "##part-collapse-inspector");
-        float closeX = chevronX - theme.Page.ActionGap * s - closeSide * s;
-        ImGui.SetCursorScreenPos(new Vector2(
-            closeX,
-            min.Y + (height - closeSide * s) * 0.5f));
-        IconButton(
-            "x",
-            () => IsOpen = false,
-            ControlStyle.Square(closeSide),
-            help: "Close the inspector",
-            id: "##part-close-inspector");
-
-        float rule = MathF.Max(1f, s);
-        dl.AddRectFilled(
-            new Vector2(min.X, MathF.Round(min.Y + height - rule)),
-            new Vector2(max.X, MathF.Round(min.Y + height)),
-            ImGui.ColorConvertFloat4ToU32(
-                ColorEx.ApplyAlpha(theme.FormSeparator)));
-
-        // Double-clicking the bar's open band collapses — the chevron's
-        // gesture twin, every shell window's rule.
-        if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left)
-            && !WindowTitleControlHovered())
-        {
-            var barMouse = ImGui.GetMousePos();
-            if (barMouse.X >= min.X && barMouse.X < max.X
-                && barMouse.Y >= min.Y && barMouse.Y < min.Y + height)
-                ToggleCollapse();
-        }
-        WindowTitleDrag(min, new Vector2(max.X, min.Y + height));
-        return min.Y + height;
+        _panel.Expand();
+        BringToFront();
     }
-
-    /// <summary>Deferred to PreDraw: the state and the size must land in
-    /// the SAME frame, or the body draws one frame inside a bar-height
-    /// window — the one-frame settle the standard forbids.</summary>
-    private void ToggleCollapse() => _pendingCollapsed = !_collapsed;
 }

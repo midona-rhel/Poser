@@ -177,6 +177,7 @@ public sealed class CameraTargetControl(
 
     public Outcome Recenter(CameraId id, SelectionId? selection) => Edit(id, camera =>
     {
+        if (!camera.IsLive) return Refused("Recenter: look through this camera first.");
         var reconciled = Reconcile(id);
         if (!reconciled.Success) return reconciled;
         if (camera.TargetActorId is { } target) return CenterOnActor(target);

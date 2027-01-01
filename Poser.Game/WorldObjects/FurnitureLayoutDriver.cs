@@ -34,10 +34,8 @@ internal sealed unsafe class FurnitureLayoutDriver
         public byte Stain;
         public Vector3? Tint;
         public bool Dirty = true;
-        public readonly Dictionary<string, nint> LightNodes = new();
         public readonly Dictionary<string, bool> LightSettings = new();
         public FurnitureLightState[] Lights = [];
-        public bool LightsDiscovered;
     }
 
     internal FurnitureLayoutDriver(ISigScanner scanner, IDataManager data, IPluginLog log)
@@ -148,31 +146,31 @@ internal sealed unsafe class FurnitureLayoutDriver
         Apply(address);
     }
 
-    private static void DiscoverLights(ChildNodeContainer* children, string parent, State state)
+    private static void VisitLights(ChildNodeContainer* children, string parent, State state, List<FurnitureLightState>? applied)
     {
         int index = 0;
         foreach (var child in children->Instances)
         {
             // Child-vector paths belong to the SGB, not the allocation; they
             // survive duplicate/scene respawns, including nested shared groups.
-            string key = parent + "/" + (index++).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            index++;
             if (child.Value == null || child.Value->Instance == null) continue;
             var instance = child.Value->Instance;
+            if (instance->Id.Type is not (InstanceType.Light or InstanceType.SharedGroup)) continue;
+            string key = parent + "/" + (index - 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
             if (instance->Id.Type == InstanceType.Light)
             {
-                state.LightNodes[key] = (nint)instance;
-                state.LightSettings.TryAdd(key, instance->IsActive);
+                if (applied == null)
+                    state.LightSettings.TryAdd(key, instance->IsActive);
+                else if (state.LightSettings.TryGetValue(key, out var enabled))
+                {
+                    instance->SetActive(state.Visible && enabled);
+                    applied.Add(new FurnitureLightState(key, enabled));
+                }
             }
-            else if (instance->Id.Type == InstanceType.SharedGroup)
-                DiscoverLights(&((SharedGroupLayoutInstance*)instance)->Instances, key, state);
+            else
+                VisitLights(&((SharedGroupLayoutInstance*)instance)->Instances, key, state, applied);
         }
-    }
-
-    private static void ApplyLights(State state)
-    {
-        foreach (var (key, node) in state.LightNodes)
-            ((ILayoutInstance*)node)->SetActive(state.Visible && state.LightSettings[key]);
-        state.Lights = state.LightNodes.Keys.Select(key => new FurnitureLightState(key, state.LightSettings[key])).ToArray();
     }
 
     internal void Write(nint address, Transform transform)
@@ -221,11 +219,9 @@ internal sealed unsafe class FurnitureLayoutDriver
         if (!Ready(address)) return false;
         var state = _owned[address];
         var layout = (SharedGroupLayoutInstance*)address;
-        if (!state.LightsDiscovered)
-        {
-            DiscoverLights(&layout->Instances, string.Empty, state);
-            state.LightsDiscovered = true;
-        }
+        // Preserve the authored state before changing visibility. Children may be
+        // rebuilt during the update, so keep only their paths between traversals.
+        VisitLights(&layout->Instances, string.Empty, state, null);
         layout->Instances.ApplyTransforms();
         layout->SetActive(state.Visible);
         ByteColor color;
@@ -245,7 +241,12 @@ internal sealed unsafe class FurnitureLayoutDriver
             }
         }
         ApplyChildren(&layout->Instances, 1f - state.Opacity, useColor ? &color : null, state.Night);
-        ApplyLights(state);
+        if (state.LightSettings.Count > 0)
+        {
+            var lights = new List<FurnitureLightState>(state.LightSettings.Count);
+            VisitLights(&layout->Instances, string.Empty, state, lights);
+            state.Lights = lights.ToArray();
+        }
         state.Dirty = false;
         return true;
     }

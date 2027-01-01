@@ -15,18 +15,20 @@ Each tab also has **from library** and **from file** entries, for objects you sa
 
 ## Borrowing objects from the map
 
-The third and fourth of the small buttons at the bottom of the sidebar, the plant and the flame, mark the map's own objects and the effects playing around you in the game view. Click a marker to borrow that object into your scene, where you can move, hide or change it. **Release**, on its tab, gives it back to the map where it stood.
+In the Scene sidebar, open **World markers** and turn on **Objects** or **Effects** to mark scenery or effects in the game view. Click a marker to borrow that object into your scene, where you can move, hide or change it. **Release**, on its tab, gives it back to the map where it stood.
 
 A saved scene finds a borrowed object again by its model and where it stood. For objects that move by themselves, such as the pieces circling an aetheryte, it takes the nearest one with the same model.
 
 ## Props
 
-Selecting a prop shows its **Object** tab in the middle of the main window:
+Select a prop in the Scene sidebar to edit it in the Inspector.
 
 - **Name** is the name the prop has in the sidebar, and **Visible** hides it without removing it.
 - **Dye** and **Dye 2** colour the model's two dye channels, like dyeing gear. Choosing a dye rebuilds the prop in place, keeping its name, position and tint.
 - **Tint** colours the whole model. White leaves it unchanged.
 - **Pose variant** picks another variant of the model's animation, for props that have more than one.
+
+When you change a dye or pose variant, Poser keeps the original model until the replacement is ready. If the game cannot create the replacement, the prop stays unchanged. If you see a warning about removing the previous model, the change took effect and you can undo it.
 
 ## Scenery, furniture and effects
 

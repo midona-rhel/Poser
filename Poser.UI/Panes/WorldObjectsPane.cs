@@ -23,7 +23,7 @@ namespace Poser.UI;
 public sealed class WorldObjectsPane
 {
     private readonly SceneSession _scene;
-    private readonly SelectionScope _selection;
+    private readonly CurrentSelection _selection;
     private readonly IWorldAssetCatalog _assets;
     private readonly IWardrobeCatalog _wardrobe;
     private readonly Controls.DyePicker _stainPicker = new("furniture-stain");
@@ -53,20 +53,19 @@ public sealed class WorldObjectsPane
     private Task<Outcome>? _respawn;
     private WorldObjectId? _respawnTarget;
 
-    private readonly LibrarySavePrompt _librarySave;
+    private readonly ScenePane _scenePane;
 
     public WorldObjectsPane(
         SceneSession scene,
         PropertiesContext properties,
         EntityActions entityActions,
         ScenePane scenePane,
-        global::Poser.UI.Controls.EntityNameModal names,
         IWorldAssetCatalog assets,
         IWardrobeCatalog wardrobe,
         ISceneObjectControl values)
     {
         _values = values;
-        _librarySave = new LibrarySavePrompt(scenePane, names);
+        _scenePane = scenePane;
         _scene = scene;
         _selection = properties.Selection;
         _entityActions = entityActions;
@@ -327,9 +326,10 @@ public sealed class WorldObjectsPane
                 "Loop",
                 cell => cell.Switch(
                     "##vfx-loop",
-                    worldObject.LoopVfx,
+                    worldObject.Spawned && worldObject.LoopVfx,
                     next => _values.Set(worldObject.Id, WorldObjectProperties.LoopVfx, next),
-                    help: "Replay the effect when it runs out"),
+                    disabled: !worldObject.Spawned,
+                    help: worldObject.Spawned ? "Replay the effect when it runs out" : "The game controls replay for this effect"),
                 "Speed",
                 cell => cell.Slider(
                     "##vfx-speed",
@@ -357,7 +357,7 @@ public sealed class WorldObjectsPane
                     onBegin: _values.Seal));
         }
         form.Actions(string.Empty, actions => actions.Button("Save to library",
-                () => _librarySave.Ask(SelectionId.ForWorldObject(worldObject.Id),
+                () => _scenePane.AskSaveEntry(SelectionId.ForWorldObject(worldObject.Id),
                     worldObject.IsFurniture ? "furniture" : "object", worldObject.Name),
                 help: "Save a spawnable copy of this entity"));
         form.Actions(worldObject.Spawned ? "Lifetime" : "Claim", actions =>

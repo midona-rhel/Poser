@@ -23,7 +23,7 @@ public interface IPoseFileService : IDisposable
     /// <summary>
     /// Exports the current pose of every supplied slot skeleton to a file.
     /// </summary>
-    bool ExportPose(IReadOnlyList<ISkeleton> slots, string path);
+    bool ExportPose(IReadOnlyList<ISkeleton> slots, string path, bool createOnly = false);
 
     /// <summary>
     /// Creates a PoseFile from the slot set's current pose (in-memory).

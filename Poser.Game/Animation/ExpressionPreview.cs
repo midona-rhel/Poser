@@ -20,7 +20,7 @@ public sealed class ExpressionPreview : IExpressionPreview, IDisposable
     private readonly ISessionGenerationSource _sessions;
     private readonly SceneSession _scene;
     private readonly AnimationSession _animation;
-    private readonly IFacialPoseCapture _capture;
+    private readonly FacialPoseCapture _capture;
     private readonly TimeProvider _clock;
     private readonly Dictionary<ActorId, TimelineEntry> _choices = new();
     private PendingRetry? _pending;
@@ -33,7 +33,7 @@ public sealed class ExpressionPreview : IExpressionPreview, IDisposable
     public ExpressionPreview(
         IFramework framework, IEntityBindings bindings,
         ISessionGenerationSource sessions, SceneSession scene,
-        AnimationSession animation, IFacialPoseCapture capture,
+        AnimationSession animation, FacialPoseCapture capture,
         TimeProvider? clock = null)
     {
         _framework = framework;
@@ -42,6 +42,7 @@ public sealed class ExpressionPreview : IExpressionPreview, IDisposable
         _scene = scene;
         _animation = animation;
         _capture = capture;
+        _capture.Failed += OnCaptureFailed;
         _clock = clock ?? TimeProvider.System;
         _framework.Update += OnUpdate;
         _scene.SceneChanged += OnSceneChanged;
@@ -156,11 +157,14 @@ public sealed class ExpressionPreview : IExpressionPreview, IDisposable
             Failed?.Invoke($"Expression retry: {replayed.Detail}");
     }
 
+    private void OnCaptureFailed(string detail) => Failed?.Invoke(detail);
+
     public void Dispose()
     {
         if (_disposed)
             return;
         _disposed = true;
+        _capture.Failed -= OnCaptureFailed;
         _pending = null;
         _choices.Clear();
         _framework.Update -= OnUpdate;

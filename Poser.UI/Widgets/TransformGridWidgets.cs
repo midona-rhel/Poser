@@ -4,29 +4,18 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
 using static Poser.UI.Widgets.AxisWellWidgets;
 using static Poser.UI.Widgets.TablerIconWidgets;
-using static Poser.UI.Widgets.TextWidgets;
 using static Poser.UI.Widgets.Themes;
 
 namespace Poser.UI.Widgets;
 
 public static class TransformGridWidgets
 {
-    private const float TransformLegendRise = 12f;
-    private const float TransformBoxPad = 6f;
     private const float TransformRowGap = 6f;
-    private const float TransformBottomMargin = 8f;
 
-    /// <summary>Returns the grid height in logical units for the requested number of rows.</summary>
     public static float TransformGridHeightFor(int rowCount) =>
-        TransformLegendRise + TransformBoxPad * 2f
-        + ActiveTheme.Controls.WorkspaceHeight * rowCount
-        + TransformRowGap * MathF.Max(0, rowCount - 1)
-        + TransformBottomMargin;
+        InspectorStyle.FieldHeight * rowCount + TransformRowGap * MathF.Max(0, rowCount - 1);
 
-    /// <summary>
-    /// Draws transform values with one icon per row and one colour-coded
-    /// column per axis. Axis letters appear in gaps in the column borders.
-    /// </summary>
+    /// <summary>Each row has one operation icon and three fields with inline axis labels.</summary>
     public static void TransformGrid(
         string id,
         Vector2 origin,
@@ -43,26 +32,16 @@ public static class TransformGridWidgets
     {
         var theme = ActiveTheme;
         float s = ImGuiHelpers.GlobalScale;
-        float rowH = theme.Controls.WorkspaceHeight * s;
+        float rowH = InspectorStyle.FieldHeight * s;
         float rowGap = TransformRowGap * s;
-        float pad = TransformBoxPad * s;
-        float rise = TransformLegendRise * s;
         float iconSide = 18f * s;
         float margin = theme.Spacing.Three * s;
         float boxGap = theme.Spacing.Three * s;
         float boxW = MathF.Max(
             1f, (width - iconSide - margin - boxGap * 2f) / 3f);
-        float boxH = rise + pad * 2f + rowH * rows.Length
-            + rowGap * MathF.Max(0, rows.Length - 1);
-        bool allDisabled = true;
-        for (int r = 0; r < rows.Length; r++)
-            if (!disabled(r))
-                allDisabled = false;
-        float gridTop = origin.Y + rise;
-
         for (int r = 0; r < rows.Length; r++)
         {
-            float y = gridTop + pad + r * (rowH + rowGap);
+            float y = origin.Y + r * (rowH + rowGap);
             IconIn(
                 new Vector2(origin.X, y),
                 new Vector2(origin.X + iconSide, y + rowH),
@@ -90,22 +69,15 @@ public static class TransformGridWidgets
         for (int a = 0; a < 3; a++)
         {
             float x = origin.X + iconSide + margin + a * (boxW + boxGap);
-            DrawAxisFieldset(
-                new Vector2(x, origin.Y),
-                new Vector2(boxW, boxH),
-                letters[a],
-                accents[a],
-                s,
-                allDisabled);
             for (int r = 0; r < rows.Length; r++)
             {
-                float y = gridTop + pad + r * (rowH + rowGap);
-                ImGui.SetCursorScreenPos(new Vector2(x + pad, y));
+                float y = origin.Y + r * (rowH + rowGap);
+                ImGui.SetCursorScreenPos(new Vector2(x, y));
                 int row = r;
                 int axis = a;
                 AxisWell(
                     Ids.Join(Ids.Join(id, "-r", row), "-a", axis),
-                    string.Empty,
+                    letters[a],
                     value(row, axis),
                     next => onChange(row, axis, next),
                     () => onCommit(row),
@@ -114,81 +86,22 @@ public static class TransformGridWidgets
                     format(row),
                     ControlStyle.Workspace with
                     {
-                        Width = UiWidth.Fixed((boxW - pad * 2f) / s),
+                        Width = UiWidth.Fixed(boxW / s),
+                        Height = UiHeight.Fixed(rowH / s),
                     },
                     disabled(row),
                     altReset: altReset?.Invoke(row));
                 // Explain disabled values on hover without changing the grid layout.
                 if (disabled(row) && disabledHelp?.Invoke(row) is { } why &&
                     ImGui.IsMouseHoveringRect(
-                        new Vector2(x + pad, y),
-                        new Vector2(x + boxW - pad, y + rowH)))
+                        new Vector2(x, y),
+                        new Vector2(x + boxW, y + rowH)))
                     HoverHelp.Explain(
                         Ids.Join(Ids.Join(id, "-why", row), "-", axis),
-                        new Vector2(x + pad, y),
-                        new Vector2(x + boxW - pad, y + rowH),
+                        new Vector2(x, y),
+                        new Vector2(x + boxW, y + rowH),
                         why);
             }
         }
-    }
-
-    /// <summary>One axis column's box: a single open border path running
-    /// clockwise from one side of the legend cutout to the other, with the
-    /// larger radius on the raised top corners, and the axis letter seated
-    /// in the gap.</summary>
-    private static void DrawAxisFieldset(
-        Vector2 min,
-        Vector2 size,
-        string letter,
-        Vector4 accent,
-        float s,
-        bool disabled)
-    {
-        var theme = ActiveTheme;
-        var dl = ImGui.GetWindowDrawList();
-        var max = min + size;
-        float radiusTop = 9f * s;
-        float radiusBottom = 5f * s;
-        var line = disabled
-            ? accent.Fade(theme.Chrome.DisabledOpacity)
-            : accent with { W = 0.55f };
-        uint packed = ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(line));
-
-        var letterStyle = new TextStyle
-        {
-            Size = theme.Typography.CaptionSize,
-            Family = FontFamily.Mono,
-            Weight = FontWeight.SemiBold,
-            Color = disabled
-                ? accent.Fade(theme.Chrome.DisabledOpacity)
-                : accent,
-        };
-        float letterWidth = MeasureText(letter, letterStyle).X;
-        float cx = min.X + size.X * 0.5f;
-        float gap = letterWidth * 0.5f + 4f * s;
-
-        dl.PathClear();
-        dl.PathLineTo(new Vector2(cx + gap, min.Y));
-        dl.PathArcTo(
-            new Vector2(max.X - radiusTop, min.Y + radiusTop),
-            radiusTop, -MathF.PI * 0.5f, 0f);
-        dl.PathArcTo(
-            new Vector2(max.X - radiusBottom, max.Y - radiusBottom),
-            radiusBottom, 0f, MathF.PI * 0.5f);
-        dl.PathArcTo(
-            new Vector2(min.X + radiusBottom, max.Y - radiusBottom),
-            radiusBottom, MathF.PI * 0.5f, MathF.PI);
-        dl.PathArcTo(
-            new Vector2(min.X + radiusTop, min.Y + radiusTop),
-            radiusTop, MathF.PI, MathF.PI * 1.5f);
-        dl.PathLineTo(new Vector2(cx - gap, min.Y));
-        dl.PathStroke(packed, ImDrawFlags.None, 1f * s);
-
-        float band = theme.Controls.WorkspaceHeight * s;
-        TextInBand(
-            new Vector2(cx - letterWidth * 0.5f, min.Y - band * 0.5f),
-            new Vector2(letterWidth, band),
-            letter,
-            letterStyle);
     }
 }

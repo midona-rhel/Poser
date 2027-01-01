@@ -41,7 +41,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
     private readonly Application.Scene.SceneGroups _groups;
 
     // Configuration from settings
-    private SkeletonConfiguration Config => _configuration.Config.Skeleton;
+    private SkeletonConfiguration Config => _configuration.Visual.Skeleton;
 
     private float DotRadius => Config.BoneDotRadius;
     private float LineThickness => Config.BoneLineThickness;
@@ -172,29 +172,51 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
     /// wide record struct, and building and hashing one per bone per frame
     /// was the overlay's second cost (traced 2026-09-02).</summary>
     private bool[] _selectedScratch = Array.Empty<bool>();
-    /// <summary>Which descriptor indices the presentation shows, per
-    /// skeleton, rebuilt only when the presentation's version or the
-    /// descriptors change.</summary>
-    private readonly Dictionary<Domain.Identity.SkeletonId,
-        (IReadOnlyList<BoneDescriptor> Source, int Version, bool[] Mask)> _visibleMasks = new();
-
-    private bool[] VisibleMaskFor(SkeletonDescriptor skeleton)
+    private sealed class BoneCache(IReadOnlyList<BoneDescriptor> source)
     {
-        int version = _presentation.Version;
-        if (_visibleMasks.TryGetValue(skeleton.Id, out var cached)
-            && cached.Version == version
-            && ReferenceEquals(cached.Source, skeleton.Bones))
-            return cached.Mask;
-        var mask = cached.Mask is { } old && old.Length == skeleton.Bones.Count
-            ? old
-            : new bool[skeleton.Bones.Count];
-        for (int b = 0; b < skeleton.Bones.Count; b++)
-            mask[b] = _presentation.IsVisible(skeleton.Bones[b].Id);
-        _visibleMasks[skeleton.Id] = (skeleton.Bones, version, mask);
-        return mask;
+        public readonly IReadOnlyList<BoneDescriptor> Source = source;
+        public readonly Dictionary<BoneId, int> Index = new(source.Count);
+        public readonly int[] Parents = new int[source.Count];
+        public readonly bool[] Visible = new bool[source.Count];
+        public int? Version;
     }
-    private readonly Dictionary<SkeletonId,
-        (IReadOnlyList<BoneDescriptor> Source, Dictionary<BoneId, int> Map, int[] Parents)> _indexMaps = new();
+
+    private readonly Dictionary<SkeletonId, BoneCache> _boneCaches = [];
+
+    private BoneCache CacheFor(SkeletonDescriptor skeleton)
+    {
+        var bones = skeleton.Bones;
+        if (!_boneCaches.TryGetValue(skeleton.Id, out var cache) || !ReferenceEquals(cache.Source, bones))
+        {
+            cache = new BoneCache(bones);
+            for (int i = 0; i < bones.Count; i++)
+                cache.Index[bones[i].Id] = i;
+            for (int i = 0; i < bones.Count; i++)
+                cache.Parents[i] = bones[i].Parent is { } parent && cache.Index.TryGetValue(parent, out var at) ? at : -1;
+            _boneCaches[skeleton.Id] = cache;
+        }
+        if (cache.Version != _presentation.Version)
+        {
+            for (int i = 0; i < bones.Count; i++)
+                cache.Visible[i] = _presentation.IsVisible(bones[i].Id);
+            cache.Version = _presentation.Version;
+        }
+        return cache;
+    }
+
+    private void OnSceneChanged(SceneSnapshot scene)
+    {
+        foreach (var (id, cache) in _boneCaches)
+        {
+            var current = scene.FindActor(id.Actor)?.GetSkeleton(id.Slot);
+            if (current == null || current.Id != id || !ReferenceEquals(cache.Source, current.Bones))
+                _boneCaches.Remove(id);
+        }
+        _clusterLocked = false;
+        _popupOpen = false;
+        if (_bonePick.OnlyActor is { } actor && scene.FindActor(actor) == null)
+            _bonePick.Cancel();
+    }
 
     private readonly Dalamud.Plugin.Services.ITextureProvider _textures;
 
@@ -218,6 +240,8 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
 
     public void Dispose()
     {
+        _scene.SceneChanged -= OnSceneChanged;
+        EndSession();
         _primitiveOverlays.Clear();
         _drawnColliders.Clear();
         _expiredColliderOverlays.Clear();
@@ -344,22 +368,12 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
     private float? _listWidth;
     private float _popupWidth;
     private SelectionId? _pressedWorldTarget;
-    private PendingSelection? _pendingSelection;
     private WorldAdoptionCandidate? _pressedAdoptTarget;
     private PendingAdoption? _pendingAdoption;
     private Guid? _pressedGroupTarget;
     private const string HoverListOwnerId = "##skeleton-overlay-bones";
 
-    private readonly record struct PendingSelection(
-        SelectionId Id,
-        Vector2 ReleasePoint,
-        bool Additive,
-        InteractionOwner Owner);
-
-    /// <summary>An adoption a release asked for, committed on the NEXT frame
-    /// against a freshly read listing — the selection path's rule, for the
-    /// same reason: a release over something that has since gone must do
-    /// nothing rather than adopt whatever took its place.</summary>
+    // Check the candidate again on the next frame before adopting it.
     private readonly record struct PendingAdoption(
         WorldAdoptionCandidate Candidate,
         Vector2 ReleasePoint);
@@ -395,6 +409,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
     {
         _configuration = configuration;
         _scene = scene;
+        scene.SceneChanged += OnSceneChanged;
         _selection = scene.Selection;
         _viewport = viewport;
         _cameraService = cameraService;
@@ -467,16 +482,39 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         }
     }
 
+    internal void PumpInteraction(bool hidden)
+    {
+        _bonePick.Pump(IsOpen && !hidden);
+        if (!_bonePick.Active)
+            _pressedWorldTarget = null;
+    }
+
+    internal void EndSession()
+    {
+        _boneCaches.Clear();
+        _bonePick.Cancel();
+        _pressedWorldTarget = null;
+        _pressedGroupTarget = null;
+        _pressedAdoptTarget = null;
+        _pendingAdoption = null;
+        _popupOpen = _clusterLocked = false;
+    }
+
     private void DrawCore()
     {
         var drawList = ImGui.GetBackgroundDrawList();
         var viewportPos = ImGui.GetMainViewport().Pos;
         var io = ImGui.GetIO();
         var mousePos = io.MousePos;
-        bool brio = Config.BonePickBehavior == BonePickBehavior.Brio;
-        // The lists are painted on the foreground and never sit under
-        // the pointer, so nothing travels into them.
-        bool listTravel = false;
+        bool picking = _bonePick.Active;
+        bool brio = !picking && Config.BonePickBehavior == BonePickBehavior.Brio;
+        if (picking)
+        {
+            _popupOpen = false;
+            _pressedAdoptTarget = null;
+            _pressedGroupTarget = null;
+            _pendingAdoption = null;
+        }
         // BOTH halves of "a window swallows the clicks it receives"
         // (#79): the Interactive registry knows Poser's own surfaces, and
         // the ImGui hover test knows every real window — each catches
@@ -500,6 +538,8 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         // view; the window stays open and interaction resumes on release.
         if (io.KeyAlt)
         {
+            if (picking)
+                UpdateBonePick(null, pointerBlocked: true);
             _pressedAdoptTarget = null;
             _pressedGroupTarget = null;
             return;
@@ -507,7 +547,6 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
 
         // The master switch controls bones. Entity handles use their own
         // visibility settings; the bone picker also reveals filtered bones.
-        bool picking = _bonePick.Active;
         bool drawArmature =
             (UserVisible && _presentation.AnyVisible) || AnySelectionAnchor()
             || picking || _presentation.MapHoveredBone != null;
@@ -782,9 +821,10 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
 
             var armedIkBones = CollectArmedIkBones(slotSkeleton.Id);
             bool showNsfw = ShowNsfwBones;
-            var index = IndexMapFor(slotSkeleton);
-            var parents = _indexMaps[slotSkeleton.Id].Parents;
-            var visibleMask = VisibleMaskFor(slotSkeleton);
+            var cache = CacheFor(slotSkeleton);
+            var index = cache.Index;
+            var parents = cache.Parents;
+            var visibleMask = cache.Visible;
             int count = descriptors.Count;
             EnsureScratch(count);
             var selectedMask = _selectedScratch;
@@ -905,22 +945,22 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         var actorRadius = 8f * ImGuiHelpers.GlobalScale;
         foreach (ref var actor in CollectionsMarshal.AsSpan(actors))
             actor.IsHovered = !pointerBlocked
-                && !listTravel
+                && !picking
                 && IsHoveringDot(actor.ScreenPos, actorRadius);
         foreach (ref var light in CollectionsMarshal.AsSpan(lights))
             light.IsHovered = !pointerBlocked
-                && !listTravel
+                && !picking
                 && IsHoveringDot(light.ScreenPos, actorRadius);
         foreach (ref var adopt in CollectionsMarshal.AsSpan(adopts))
             adopt.IsHovered = !pointerBlocked
-                && !listTravel
+                && !picking
                 && IsHoveringDot(adopt.ScreenPos, adopt.Radius);
         // Handles are NORMALIZED (2026-08-31): every kind, the group
         // dot included, wears the actor handle's exact size and look.
         float groupRadius = actorRadius;
         foreach (ref var groupDot in CollectionsMarshal.AsSpan(groupDots))
             groupDot.IsHovered = !pointerBlocked
-                && !listTravel
+                && !picking
                 && IsHoveringDot(groupDot.ScreenPos, groupRadius);
 
         // The overlap popup suppresses bone hover and world selection until it closes.
@@ -936,13 +976,12 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
             UpdateHoverState(bones, mousePos);
         }
 
-        CommitPendingSelection(bones, actors, lights);
         CommitPendingAdoption();
 
         // Only-selected keeps every IMPLICATED bone too: symmetry and
         // link partners and armed IK chains still move with the
         // selection, so they stay visible (ruled 2026-09-01).
-        if (_editorState.ShowSelectedBonesOnly)
+        if (Config.ShowSelectedBonesOnly)
             bones.RemoveAll(bone =>
                 !bone.IsHovered && !IsPriorityBone(bone) && bone.Id.Bone != _presentation.MapHoveredBone);
 
@@ -962,7 +1001,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         DrawAdoptionHandles(drawList, adopts);
 
         if (paintArmature)
-        switch (_editorState.SkeletonViewMode)
+        switch (Config.SkeletonViewMode)
         {
             case SkeletonViewMode.Default:
                 // Octahedra/Joints have no connector lines to suppress: their
@@ -1109,7 +1148,8 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         // the highlight index survives a changing cluster (Ktisis).
         UpdateHoveredBones(bones);
         bool hasWorldBone = AnyHovered(bones);
-        // THE WHEEL. Ktisis: the notch moves the highlight and nothing
+        // A pick always cycles the highlight without selecting. Outside a pick,
+        // Ktisis moves the highlight and nothing
         // else (SelectableGui.DrawSelectList). Brio: over a cluster the
         // notch opens the popup on the frozen cluster and selects its
         // first entry; over one dot it selects that dot
@@ -1152,7 +1192,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         var adoptTarget = hasHoveredAdopt
             ? candidates[adopts[hoveredAdoptIndex].Candidate]
             : (WorldAdoptionCandidate?)null;
-        if (worldTarget != null || _pressedWorldTarget != null
+        if ((picking && !pointerBlocked) || worldTarget != null || _pressedWorldTarget != null
             || adoptTarget != null || _pressedAdoptTarget != null
             || hasHoveredGroup || _pressedGroupTarget != null)
         {
@@ -1160,14 +1200,15 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
             ImGui.SetNextFrameWantCaptureMouse(true);
         }
 
-        UpdateWorldPress(
-            worldTarget,
-            pointerBlocked || dotsSuppressed
-                || (listTravel && !hasWorldBone));
-        UpdateGroupPress(
-            hasHoveredGroup ? groupDots[hoveredGroupIndex].Id : (Guid?)null,
-            pointerBlocked || dotsSuppressed || listTravel);
-        UpdateAdoptPress(adoptTarget, pointerBlocked || listTravel);
+        if (picking)
+            UpdateBonePick(worldTarget, pointerBlocked);
+        else
+        {
+            bool blocked = pointerBlocked || dotsSuppressed;
+            UpdateWorldPress(worldTarget, blocked);
+            UpdateGroupPress(hasHoveredGroup && !hasHoveredLight ? groupDots[hoveredGroupIndex].Id : null, blocked);
+            UpdateAdoptPress(worldTarget == null ? adoptTarget : null, blocked);
+        }
         DrawHoverList(mousePos, brio);
     }
 
@@ -1315,7 +1356,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         // The hit box is at least the reference dot plus its padding,
         // whatever size the dot is drawn at.
         var radius = MathF.Max(DotRadius, ReferenceDotRadius) * ImGuiHelpers.GlobalScale;
-        var isOctahedraMode = _editorState.SkeletonViewMode == SkeletonViewMode.Octahedra;
+        var isOctahedraMode = Config.SkeletonViewMode == SkeletonViewMode.Octahedra;
         // The pointer and the window rect once, then plain arithmetic per
         // bone: the rect test was an interop call per bone per frame.
         float reach = radius + HoverPadding;
@@ -1427,7 +1468,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
     {
         if (!bone.IsHovered || _hoveredBones.Count == 0)
             return false;
-        if (Config.BonePickBehavior == BonePickBehavior.Brio)
+        if (!_bonePick.Active && Config.BonePickBehavior == BonePickBehavior.Brio)
             return true;
         return _hoveredBones[_hoverIndex].Id.Equals(bone.Id);
     }
@@ -1568,12 +1609,6 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         SelectionId? target,
         bool pointerBlocked)
     {
-        if (_bonePick.Active)
-        {
-            UpdateBonePick(target, pointerBlocked);
-            return;
-        }
-        _pressedWorldTarget = null;
         if (pointerBlocked || _manipulation.PointerOwned)
             return;
         // The PRESS selects, as both references do — nothing waits for the
@@ -1833,24 +1868,6 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
             _selection.Select(id);
     }
 
-    private Dictionary<BoneId, int> IndexMapFor(SkeletonDescriptor skeleton)
-    {
-        if (_indexMaps.TryGetValue(skeleton.Id, out var cached)
-            && ReferenceEquals(cached.Source, skeleton.Bones))
-            return cached.Map;
-        var map = new Dictionary<BoneId, int>(skeleton.Bones.Count);
-        for (int b = 0; b < skeleton.Bones.Count; b++)
-            map[skeleton.Bones[b].Id] = b;
-        // The parent's index per bone, resolved once with the map: the
-        // per-bone lookup by id was 0.11 ms a frame on a thousand bones.
-        var parents = new int[skeleton.Bones.Count];
-        for (int b = 0; b < skeleton.Bones.Count; b++)
-            parents[b] = skeleton.Bones[b].Parent is { } parentId
-                && map.TryGetValue(parentId, out int at) ? at : -1;
-        _indexMaps[skeleton.Id] = (skeleton.Bones, map, parents);
-        return map;
-    }
-
     private void EnsureScratch(int count)
     {
         if (_screenScratch.Length >= count)
@@ -1860,35 +1877,6 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         _worldScratch = new Vector3[size];
         _placedScratch = new bool[size];
         _selectedScratch = new bool[size];
-    }
-
-    private void CommitPendingSelection(
-        IReadOnlyList<BoneDisplayData> bones,
-        IReadOnlyList<ActorDisplayData> actors,
-        IReadOnlyList<LightDisplayData> lights)
-    {
-        if (_pendingSelection is not { } pending)
-            return;
-        _pendingSelection = null;
-        bool stillPresent = false;
-        for (int i = 0; !stillPresent && i < bones.Count; i++)
-            stillPresent = bones[i].Id.Equals(pending.Id);
-        for (int i = 0; !stillPresent && i < actors.Count; i++)
-            stillPresent = actors[i].Id.Equals(pending.Id);
-        for (int i = 0; !stillPresent && i < lights.Count; i++)
-            stillPresent = lights[i].Id.Equals(pending.Id);
-        bool releaseOccluded = Interactive.PointerOccluded(
-            pending.Owner,
-            pending.ReleasePoint);
-        _log.Debug(
-            $"[Overlay] commit {pending.Id} present={stillPresent} "
-            + $"occluded={releaseOccluded}");
-        if (!stillPresent || releaseOccluded)
-            return;
-        if (pending.Additive)
-            _selection.Toggle(pending.Id);
-        else
-            _selection.Select(pending.Id);
     }
 
     /// <summary>Canonical names of every member of an ARMED IK chain on this
@@ -2015,12 +2003,17 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         bool toCircle = LineToCircle;
         float radius = DotRadius;
         float thickness = priority ? LineThickness * 1.75f : LineThickness;
+        float diameterSquared = 4f * radius * radius;
+        bool Connects(in BoneDisplayData bone) =>
+            bone.ParentScreenPos is { } parent && IsPriorityBone(bone) == priority
+            && (!toCircle || Vector2.DistanceSquared(parent, bone.ScreenPos) >= diameterSquared);
+
         bool sprite = EnsureLineSprite();
         int count = 0;
         if (sprite)
         {
             foreach (ref readonly var bone in CollectionsMarshal.AsSpan(bones))
-                if (bone.ParentScreenPos != null && IsPriorityBone(bone) == priority)
+                if (Connects(bone))
                     count++;
             if (count == 0)
                 return;
@@ -2033,26 +2026,14 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
 
         foreach (var bone in bones)
         {
-            if (bone.ParentScreenPos == null) continue;
-            if (IsPriorityBone(bone) != priority) continue;
-            // Ktisis style: the BONE'S resolved color with opacity, times
-            // the owning actor's inactive fade — lines carry the IK-chain
-            // and mirror colors exactly as the dots do (#98 bullet 3: the
-            // plain bone color left the settings swatches dead on lines).
+            if (!Connects(bone)) continue;
             var color = SetAlpha(
                 ResolveBoneColor(bone, useHover: false, BoneColor),
                 opacity * bone.Opacity);
-            var from = bone.ParentScreenPos.Value;
+            var from = bone.ParentScreenPos.GetValueOrDefault();
             var to = bone.ScreenPos;
             if (toCircle)
             {
-                // Brio's SkeletonLineToCircle, its guard included: two dots
-                // closer together than their combined diameter get NO
-                // connector, because pulling both ends back past each other
-                // would draw the segment inside out.
-                float diameter = radius * 2f;
-                if (Vector2.DistanceSquared(from, to) < diameter * diameter)
-                    continue;
                 var shortened = ShrinkToCircles(from, to, radius - 1f);
                 from = shortened.From;
                 to = shortened.To;

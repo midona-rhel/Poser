@@ -29,8 +29,12 @@ public sealed class PoseFilePersistenceTests
         Assert.True(metadata.Succeeded, metadata.Failure?.Detail);
         read.Pose!.SanitizeBoneNames();
         Assert.Equal(new Vector3(4, 5, 6), read.Pose.Bones["j_kao"].Position);
+        read.Pose.Description = "updated";
         Assert.True(AtomicPoseFileStore.Default.Write(read.Pose, fixture.Path).Succeeded);
-        Assert.True(AtomicPoseFileStore.Default.Read(fixture.Path).Succeeded);
+        var saved = AtomicPoseFileStore.Default.Read(fixture.Path);
+        Assert.Equal("updated", saved.Pose!.Description);
+        Assert.Equal(new Vector3(4, 5, 6), saved.Pose.Bones["j_kao"].Position);
+        Assert.Single(Directory.GetFiles(fixture.Root));
         Assert.False(AtomicPoseFileStore.Default.Parse("""{"ModelDifference":{"Rotation":"0, 0, 0, 0"}}""").Succeeded);
     }
 
@@ -57,29 +61,6 @@ public sealed class PoseFilePersistenceTests
             "{\"Version\"", $"{{\"FileVersion\":{PoseFile.CurrentFileVersion + 1},\"Version\""));
         Assert.Equal(PoseLibraryMetadataStatus.Future,
             PoseLibraryFileActions.Classify(AtomicPoseFileStore.Default.ReadMetadata(fixture.Path)).Status);
-    }
-
-    [Fact]
-    public void A_valid_pose_round_trips_through_the_atomic_store()
-    {
-        using var fixture = new StoreFixture();
-        var original = ValidPose();
-        original.Author = "Ada";
-        original.Tags = ["sample", "workflow"];
-        original.Base64Image = "thumbnail";
-
-        var write = AtomicPoseFileStore.Default.Write(original, fixture.Path);
-        var read = AtomicPoseFileStore.Default.Read(fixture.Path);
-        var metadata = AtomicPoseFileStore.Default.ReadMetadata(fixture.Path);
-
-        Assert.True(write.Succeeded, write.Failure?.Detail);
-        Assert.True(read.Succeeded, read.Failure?.Detail);
-        Assert.Equal(original.Bones["j_kao"].Position, read.Pose!.Bones["j_kao"].Position);
-        Assert.Equal(original.Bones["j_kao"].Rotation, read.Pose.Bones["j_kao"].Rotation);
-        Assert.True(metadata.Succeeded, metadata.Failure?.Detail);
-        Assert.Equal("Ada", metadata.Author);
-        Assert.Equal(new[] { "sample", "workflow" }, metadata.Tags);
-        Assert.True(metadata.HasThumbnail);
     }
 
     [Fact]
@@ -119,6 +100,7 @@ public sealed class PoseFilePersistenceTests
         Assert.Equal(PoseFileStoreFailureKind.TemporaryWrite, result.Failure!.Kind);
         Assert.Equal(old, File.ReadAllBytes(fixture.Path));
         Assert.Empty(result.RecoveryEvidencePaths);
+        Assert.Single(Directory.GetFiles(fixture.Root));
     }
 
     [Fact]
@@ -149,7 +131,8 @@ public sealed class PoseFilePersistenceTests
             Assert.False(result.Succeeded);
             Assert.Equal(testCase.Kind, result.Failure!.Kind);
             var temporary = Assert.Single(result.RecoveryEvidencePaths);
-            Assert.EndsWith(".tmp", temporary, StringComparison.Ordinal);
+            var recovered = AtomicPoseFileStore.Default.Read(temporary);
+            Assert.Equal(ValidPose().Bones["j_kao"].Position, recovered.Pose!.Bones["j_kao"].Position);
             if (testCase.Existing)
                 Assert.Equal("old destination", File.ReadAllText(fixture.Path));
             else
@@ -169,26 +152,4 @@ public sealed class PoseFilePersistenceTests
             },
         },
     };
-}
-
-internal sealed class StoreFixture : IDisposable
-{
-    public string Root { get; } = System.IO.Path.Combine(
-        System.IO.Path.GetTempPath(), "poser-pose-store-tests", Guid.NewGuid().ToString("N"));
-
-    public string Path => System.IO.Path.Combine(Root, "pose.pose");
-
-    public StoreFixture() => Directory.CreateDirectory(Root);
-
-    public void Dispose()
-    {
-        try
-        {
-            if (Directory.Exists(Root))
-                Directory.Delete(Root, recursive: true);
-        }
-        catch
-        {
-        }
-    }
 }

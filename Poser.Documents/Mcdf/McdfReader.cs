@@ -6,7 +6,7 @@ using Poser.Domain.Integration;
 namespace Poser.Documents.Mcdf;
 
 /// <summary>Reads MCDF version 1 files. It can read just the opening of a file
-/// for a quick summary, or check and unpack all of it into a folder the
+/// for the saved appearance, or check and unpack all of it into a folder the
 /// caller made for this one import.</summary>
 internal static class McdfReader
 {
@@ -15,7 +15,7 @@ internal static class McdfReader
         McdfLimits limits,
         McdfOperationDirectory operationDirectory,
         Action<McdfProgressStep> progress,
-        CancellationToken cancellation)
+        CancellationToken cancellation, Action<string>? captureDigest = null)
     {
         // The caller made and recorded the folder before calling. If this
         // fails halfway, the files already unpacked stay there, and the
@@ -109,6 +109,13 @@ internal static class McdfReader
                     swaps[McdfFormat.NormalizeGamePath(gamePath)] =
                         McdfFormat.NormalizeGamePath(swap.FileSwapPath);
 
+            // Hash only an opted-in import, while the same file is still open for reading.
+            if (captureDigest != null)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                file.Position = 0;
+                captureDigest(Files.FileDigest.Sha256Hex(file));
+            }
             return IntegrationValue<McdfPackage>.Ok(new McdfPackage(
                 Path.GetFileName(path),
                 data.Description,
@@ -152,50 +159,9 @@ internal static class McdfReader
         }
     }
 
-    public static IntegrationValue<McdfSummary> ReadSummary(string path)
-    {
-        try
-        {
-            using var file = new FileStream(
-                path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            using var lz4 = LZ4Legacy.Decode(file, leaveOpen: true);
-            using var reader = new BinaryReader(lz4, Encoding.UTF8, leaveOpen: true);
-            var data = ReadHeader(lz4, reader, out string? failure);
-            if (data == null)
-                return IntegrationValue<McdfSummary>.Fail(failure!);
-
-            // This is the size the file claims for its contents, not a
-            // measured size, because nothing after the opening is read. The
-            // import checks the real contents against the size limits.
-            long declared = 0;
-            foreach (var entry in data.Files)
-                declared += Math.Max(0, entry.Length);
-            return IntegrationValue<McdfSummary>.Ok(new McdfSummary(
-                Path.GetFileName(path),
-                data.Description,
-                data.Files.Count,
-                declared,
-                data.FileSwaps.Count,
-                data.GlamourerData.Length > 0,
-                data.CustomizePlusData.Length > 0,
-                data.ManipulationData.Length > 0));
-        }
-        catch (EndOfStreamException)
-        {
-            return IntegrationValue<McdfSummary>.Fail("The package is truncated.");
-        }
-        catch (Exception ex)
-        {
-            return IntegrationValue<McdfSummary>.Fail(
-                $"Reading the package header failed: {ex.Message}");
-        }
-    }
-
     /// <summary>
-    /// Reads the opening of an MCDF: the "MCDF" mark, the version, and the
-    /// list of contents. The full import and the quick summary both use this,
-    /// so a file the summary accepts is never turned down by the import for
-    /// its opening. Afterwards the stream is at the first packed file.
+    /// The full import and the appearance reader check the same MCDF header.
+    /// After this read the stream points to the first packed file.
     /// </summary>
     private static McdfWireData? ReadHeader(
         Stream lz4, BinaryReader reader, out string? failure)

@@ -26,14 +26,13 @@ namespace Poser.UI;
 public sealed class AnimationPane : IDisposable
 {
     private readonly IAnimationPlayback _animation;
-    private readonly IAnimationActions _steps;
     private readonly AnimationCatalog _catalog;
 
     // The expression workspace may open before another catalog row.
     private readonly IAnimationCatalogLoader _catalogLoader;
     private readonly IExpressionPreview _expressions;
     private readonly SceneSession _scene;
-    private readonly SelectionScope _selection;
+    private readonly CurrentSelection _selection;
 
     // All picker rows share one open feed.
     private readonly SearchPicker<TimelineEntry> _picker =
@@ -53,9 +52,6 @@ public sealed class AnimationPane : IDisposable
         _layerSelections = new();
     // Both expression surfaces show the friendly row chosen from the catalog.
     private readonly Dictionary<ActorId, TimelineEntry> _expressionSelections = new();
-    // A Base scrub keeps one captured control identity until release.
-    private ActorId? _scrubActor;
-    private ScrubControlId? _scrubControl;
     private readonly Guid _scrubOwner = Guid.NewGuid();
 
     // Each row keeps one memoized catalog feed.
@@ -94,15 +90,6 @@ public sealed class AnimationPane : IDisposable
     // The lips catalog is built once after loading.
     private IReadOnlyList<TimelineEntry>? _lipsEntries;
 
-    private static readonly AnimationSlot[] PrimaryLayers =
-    [
-        AnimationSlot.Base,
-        AnimationSlot.UpperBody,
-        AnimationSlot.Facial,
-        AnimationSlot.Additive,
-        AnimationSlot.Lips,
-    ];
-
     private static readonly string[] StanceLabels =
         ["Idle", "Chair", "Ground", "Sleep"];
 
@@ -129,7 +116,6 @@ public sealed class AnimationPane : IDisposable
 
     public AnimationPane(
         IAnimationPlayback animation,
-        IAnimationActions steps,
         AnimationCatalog catalog,
         IAnimationCatalogLoader catalogLoader,
         IExpressionPreview expressions,
@@ -140,7 +126,6 @@ public sealed class AnimationPane : IDisposable
     {
         _notices = notices;
         _animation = animation;
-        _steps = steps;
         _catalog = catalog;
         _catalogLoader = catalogLoader;
         _expressions = expressions;
@@ -205,17 +190,30 @@ public sealed class AnimationPane : IDisposable
                 "General",
                 _openGeneral,
                 next => _openGeneral = next,
-                form => DrawGeneral(form, actor, reading, advanced),
+                form => DrawGeneral(form, actor, reading, owned, advanced),
                 divider: false);
             page.Section(
                 "Animation layers",
                 _openAnimationLayers,
                 next => _openAnimationLayers = next,
-                form => DrawAnimationLayers(
-                    form, actor, reading, owned, advanced));
+                form => DrawAnimationLayers(form, actor, reading, advanced));
         });
 
         DrawPicker();
+    }
+
+    private void DrawPlayback(FormScope form, ActorId actor)
+    {
+        if (!IsAttachedActor(actor))
+        {
+            var slot = _animation.IsAdvanced(actor) ? AnimationSlot.Base
+                : _animation.GeneralFor(actor)?.Played?.Slot ?? AnimationSlot.Base;
+            DrawLayerPlayback(form, actor, slot, false, AnimationSlots.DisplayName(slot));
+            return;
+        }
+        bool playing = _animation.AnyPlaying(actor);
+        DrawScrub(form, actor, AnimationSlot.Base, disabled: false, paused: !playing,
+            () => _animation.SetPlaying(actor, !playing), "Animation playback");
     }
 
     private bool IsAttachedActor(ActorId actor) =>
@@ -231,44 +229,12 @@ public sealed class AnimationPane : IDisposable
         ActorAnimationReading reading,
         AnimationOverrides owned)
     {
-        const AnimationSlot slot = AnimationSlot.Base;
-        ushort live = reading.TimelineFor(slot);
-        _layerSelections.TryGetValue((actor, slot), out var choice);
-        ushort selected = choice is { } exact ? (ushort)exact.TimelineId : (ushort)0;
-        if (choice != null && _animation.SelectedFor(actor, slot) != selected)
-        {
-            _layerSelections.Remove((actor, slot));
-            choice = null;
-            selected = 0;
-        }
+        DrawLayerActions(form, actor, reading, AnimationSlot.Base, "Animation", false, "anim-attached-base");
+        DrawSpeedAndPlayback(form, actor, reading, owned);
+    }
 
-        var actionStyle = FixedActionStyle();
-        form.ReadOnlyWithActions(
-            "Animation",
-            DisplayName(live, slot, choice, "None"),
-            actions =>
-            {
-                actions.Button(
-                    choice?.Name ?? "Choose animation",
-                    () => OpenPicker(_baseFeed, actor, choice),
-                    style: FixedSelectionStyle());
-                actions.Button(
-                    "Apply",
-                    () => _notices.Report(
-                        _steps.Play(
-                            actor, slot, choice, _playEmoteStart, resume: false),
-                        "Animation playback"),
-                    style: actionStyle,
-                    disabled: selected == 0);
-                actions.Button(
-                    "Reset",
-                    () => ResetLayer(actor, slot, "Animation"),
-                    style: actionStyle,
-                    disabled: !_animation.OwnsSlot(actor, slot));
-            },
-            id: "anim-attached-base");
-
-        bool playing = _animation.AnyPlaying(actor);
+    private void DrawSpeedAndPlayback(FormScope form, ActorId actor, ActorAnimationReading reading, AnimationOverrides owned)
+    {
         form.Slider(
             "Speed",
             owned.OverallSpeed ?? reading.OverallSpeed,
@@ -278,12 +244,9 @@ public sealed class AnimationPane : IDisposable
             format: "0.00",
             marks: UnitMarks,
             actions: actions => actions.IconSpace(),
-            id: "anim-attached-speed");
+            id: "anim-overall-speed");
 
-        // An attached actor has one layer: its icon is the whole actor's.
-        DrawScrub(form, actor, slot, disabled: false, paused: !playing,
-            () => playing ? _animation.Pause(actor) : _animation.Resume(actor),
-            "Animation playback");
+        DrawPlayback(form, actor);
     }
 
 
@@ -381,7 +344,7 @@ public sealed class AnimationPane : IDisposable
         var top = cell.Center(theme.Controls.WorkspaceHeight);
         ImGui.SetCursorScreenPos(top);
         Button(
-            "Previous",
+            "Prev",
             onPrevious,
             style: style,
             disabled: disabled,
@@ -398,35 +361,20 @@ public sealed class AnimationPane : IDisposable
             id: "##anim-pose-next");
     }
 
-    private void DrawLayer(
-        FormScope form,
-        ActorId actor,
-        ActorAnimationReading reading,
-        AnimationOverrides owned,
-        AnimationSlot slot,
-        string label,
-        bool disabled)
+    private bool DrawLayerActions(FormScope form, ActorId actor, ActorAnimationReading reading,
+        AnimationSlot slot, string label, bool disabled, string id)
     {
         ushort live = reading.TimelineFor(slot);
+        var selected = _animation.SelectedFor(actor, slot);
         _layerSelections.TryGetValue((actor, slot), out var choice);
-        ushort selected = choice is { } exact ? (ushort)exact.TimelineId : (ushort)0;
-        if (choice != null && _animation.SelectedFor(actor, slot) != selected)
+        if (choice != null && selected != choice.TimelineId)
         {
             _layerSelections.Remove((actor, slot));
             choice = null;
-            selected = 0;
         }
-        // Whole-actor pause affects every layer, so every row offers Play
-        // while it is active.
-        // A layer the game ended offers Play too: it plays it again.
-        bool paused = (owned.SlotSpeeds.TryGetValue(slot, out var ownedSpeed) &&
-            ownedSpeed == 0f) ||
-            _animation.IsPaused(actor) ||
-            _animation.EndedLength(actor, slot) != null;
         // "None" has no clock: with nothing live, staged, or selected,
         // the speed and play controls have nothing to drive.
-        bool hasAnimation = live != 0 || selected != 0
-            || _animation.SelectedFor(actor, slot) != null;
+        bool hasAnimation = live != 0 || selected != null;
         var feed = slot switch
         {
             AnimationSlot.Base => _baseFeed,
@@ -440,7 +388,7 @@ public sealed class AnimationPane : IDisposable
         // A layer the game ended still names its animation: its row replays it.
         ushort shown = live != 0 || _animation.EndedLength(actor, slot) == null
             ? live
-            : _animation.SelectedFor(actor, slot) ?? 0;
+            : selected ?? 0;
         form.ReadOnlyWithActions(
             "Animation",
             DisplayName(shown, slot, choice, "None"),
@@ -454,7 +402,7 @@ public sealed class AnimationPane : IDisposable
                 actions.Button(
                     "Apply",
                     () => _notices.Report(
-                        _steps.Play(
+                        _animation.PlaySelectedSlot(
                             actor,
                             slot,
                             choice,
@@ -462,18 +410,27 @@ public sealed class AnimationPane : IDisposable
                             resume: false),
                         $"{label} playback"),
                     style: actionStyle,
-                    disabled: disabled || selected == 0);
+                    disabled: disabled || choice == null || choice.TimelineId == 0);
                 actions.Button(
                     "Reset",
                     () => ResetLayer(actor, slot, label),
                     style: actionStyle,
                     disabled: disabled || !_animation.OwnsSlot(actor, slot));
             },
-            id: $"anim-{slot}-current");
+            id: id);
+        return hasAnimation;
+    }
 
-        float speed = owned.SlotSpeeds.TryGetValue(slot, out var overrideSpeed)
-            ? overrideSpeed
-            : reading.SpeedFor(slot);
+    private void DrawLayer(
+        FormScope form,
+        ActorId actor,
+        ActorAnimationReading reading,
+        AnimationSlot slot,
+        string label,
+        bool disabled)
+    {
+        bool hasAnimation = DrawLayerActions(form, actor, reading, slot, label, disabled, $"anim-{slot}-current");
+        float speed = _animation.OverridesFor(actor).SpeedFor(slot) ?? reading.SpeedFor(slot);
         form.Slider(
             "Speed",
             speed,
@@ -488,7 +445,7 @@ public sealed class AnimationPane : IDisposable
             actions: actions => actions.IconSpace(),
             id: $"anim-{slot}-speed");
 
-        float weight = _animation.WeightFor(actor, slot);
+        float weight = _animation.OverridesFor(actor).WeightFor(slot);
         form.Slider(
             "Weight",
             weight,
@@ -502,8 +459,17 @@ public sealed class AnimationPane : IDisposable
             actions: actions => actions.IconSpace(),
             id: $"anim-{slot}-weight");
 
-        // Base and Upper Body scrub their Havok control; the other layers their
-        // timeline clock (native seek). A layer the seek can't move shows it disabled.
+        DrawLayerPlayback(form, actor, slot, disabled, label);
+    }
+
+    private void DrawLayerPlayback(FormScope form, ActorId actor, AnimationSlot slot,
+        bool disabled, string label)
+    {
+        // Whole-actor pause affects every layer, so every row offers Play
+        // while it is active.
+        // A layer the game ended offers Play too: it plays it again.
+        var owned = _animation.OverridesFor(actor);
+        bool paused = owned.SpeedFor(slot) == 0f || owned.IsPaused || owned.EndedSlots.ContainsKey(slot);
         DrawScrub(form, actor, slot, disabled, paused,
             () => paused ? _animation.ResumeSlot(actor, slot) : _animation.PauseSlot(actor, slot),
             $"{label} playback");
@@ -513,7 +479,6 @@ public sealed class AnimationPane : IDisposable
         FormScope form,
         ActorId actor,
         ActorAnimationReading reading,
-        AnimationOverrides owned,
         bool advanced)
     {
         form.Switch(
@@ -523,14 +488,14 @@ public sealed class AnimationPane : IDisposable
 
         // Keep every layer visible while the shared scope makes it inert.
         ImGui.BeginDisabled(!advanced);
-        for (int index = 0; index < PrimaryLayers.Length; index++)
+        for (int index = 0; index < AnimationSlots.Selectable.Count; index++)
         {
-            var slot = PrimaryLayers[index];
+            var slot = AnimationSlots.Selectable[index];
             string label = AnimationSlots.DisplayName(slot);
             form.Subgroup(label, disabled: !advanced);
             // Facial here is a normal (looping) layer; the Pose tab's expression
             // row is the static hold.
-            DrawLayer(form, actor, reading, owned, slot, label, !advanced);
+            DrawLayer(form, actor, reading, slot, label, !advanced);
             if (slot != AnimationSlot.Lips)
             {
                 // The visible label is shared, so the slot scopes its ImGui identity.
@@ -539,7 +504,7 @@ public sealed class AnimationPane : IDisposable
                     "Loop",
                     _animation.LoopWantedFor(actor, slot),
                     next => _notices.Report(
-                        _steps.SetLoop(actor, slot, next),
+                        _animation.SetSlotLoop(actor, slot, 0, next),
                         $"{label} loop"),
                     disabled: !advanced);
                 ImGui.PopID();
@@ -554,7 +519,7 @@ public sealed class AnimationPane : IDisposable
         if (enabled == current)
             return;
 
-        var changed = _steps.SetAdvanced(actor, enabled);
+        var changed = _animation.SetAdvanced(actor, enabled, _expressions);
         if (!changed.Success)
         {
             _notices.Report(changed, "Animation mode");
@@ -572,6 +537,7 @@ public sealed class AnimationPane : IDisposable
         FormScope form,
         ActorId actor,
         ActorAnimationReading reading,
+        AnimationOverrides owned,
         bool advanced)
     {
         form.Pair(
@@ -585,7 +551,7 @@ public sealed class AnimationPane : IDisposable
                 "##anim-general-loop",
                 _animation.LoopWantedFor(actor, AnimationSlot.Base),
                 next => _notices.Report(
-                    _steps.SetLoop(actor, AnimationSlot.Base, next),
+                    _animation.SetSlotLoop(actor, AnimationSlot.Base, 0, next),
                     "Loop"),
                 disabled: advanced));
 
@@ -619,18 +585,24 @@ public sealed class AnimationPane : IDisposable
                 actions.Button(
                     "Apply",
                     () => _notices.Report(
-                        _steps.ApplyGeneral(actor, command!.Chosen, _playEmoteStart),
+                        _animation.ApplyGeneral(actor, command!.Chosen, _playEmoteStart),
                         "Animation"),
                     disabled: advanced || command == null);
                 actions.Button(
                     "Reset",
-                    () => _notices.Report(_steps.ResetGeneral(actor), "Animation reset"),
+                    () => _notices.Report(_animation.ResetGeneral(actor), "Animation reset"),
                     disabled: advanced || (command == null &&
                         !_animation.OwnsSlot(actor, AnimationSlot.Base) &&
                         !_animation.LoopWantedFor(actor, AnimationSlot.Base)));
             },
             id: "anim-general-command");
 
+        if (!advanced)
+        {
+            ImGui.PushID("general-playback");
+            DrawSpeedAndPlayback(form, actor, reading, owned);
+            ImGui.PopID();
+        }
         DrawStance(form, actor, reading);
     }
 
@@ -660,116 +632,39 @@ public sealed class AnimationPane : IDisposable
         Func<Outcome> toggle,
         string what)
     {
-        // A layer the game ended keeps its range (at its end); a drag plays it
-        // again and seeks it by its own clock until release, while it loads. Its
-        // slot's control is meanwhile whatever plays there (the idle).
-        var drag = _endedDrag is { } held && held.Actor.Equals(actor) && held.Slot == slot ? held : null;
-        float? ended = drag?.Duration ?? _animation.EndedLength(actor, slot);
-        var control = ended == null ? _animation.FindSlotControl(actor, slot) : null;
+        var control = _animation.ScrubReading(actor, slot, _scrubOwner);
         bool available = control is { Duration: > 0f };
-        bool endedScrub = ended is > 0f;
-        float time = available ? control!.Time : drag?.Time ?? ended ?? 0f;
-        float duration = available ? control!.Duration : endedScrub ? ended!.Value : 1f;
         form.Slider(
             "Scrub",
-            time,
+            control?.Time ?? 0f,
             0f,
-            duration,
+            available ? control!.Duration : 1f,
             next =>
             {
-                if (available)
-                    ScrubTo(actor, slot, control, next);
-                else if (endedScrub)
-                    ScrubEnded(actor, slot, next, duration);
+                if (_scrubBlocked) return;
+                var result = _animation.ScrubTo(actor, slot, _scrubOwner, next);
+                _scrubBlocked = !result.Success;
+                _notices.Report(result, "Animation scrub");
             },
             format: "0.00",
-            disabled: disabled || !(available || endedScrub),
+            disabled: disabled || !available,
             actions: actions => actions.IconButton(
                 paused ? TablerIcon.PlayerPlay : TablerIcon.PlayerPause,
                 () => _notices.Report(toggle(), what),
-                disabled: disabled || !(available || ended != null),
+                disabled: disabled || (!available && _animation.EndedLength(actor, slot) == null),
                 help: paused ? "Play this layer on from here" : "Hold this layer on this frame",
                 id: $"anim-{slot}-playpause"),
             id: $"anim-{slot}-scrub");
     }
 
-    private sealed record EndedDrag(ActorId Actor, AnimationSlot Slot, float Duration, float Time);
-    private EndedDrag? _endedDrag;
+    private bool _scrubBlocked;
 
-    private void ScrubEnded(ActorId actor, AnimationSlot slot, float time, float duration)
-    {
-        if (_scrubBlocked)
-            return;
-        if (_endedDrag is not { } drag || !drag.Actor.Equals(actor) || drag.Slot != slot)
-        {
-            var replayed = _animation.ReplayEndedForScrub(actor, slot);
-            if (!replayed.Success)
-            {
-                _notices.Report(replayed, "Animation scrub");
-                _scrubBlocked = true;
-                return;
-            }
-        }
-        _endedDrag = new EndedDrag(actor, slot, duration, time);
-        var sought = _animation.SeekLayer(actor, slot, time);
-        if (!sought.Success)
-        {
-            _notices.Report(sought, "Animation scrub");
-            _endedDrag = null;
-            _scrubBlocked = true;
-        }
-    }
-
-    // Called by the host frame pump even when its content is hidden.
+    // Release the gesture even when the pane is hidden during a drag.
     public void PumpInteraction(bool pointerHeld)
     {
         if (pointerHeld) return;
-        _endedDrag = null;
         _animation.EndScrub(_scrubOwner);
-        _scrubActor = null;
-        _scrubControl = null;
         _scrubBlocked = false;
-    }
-
-    private bool _scrubBlocked;
-
-    private void ScrubTo(
-        ActorId actor, AnimationSlot slot, ScrubControlReading? control, float time, bool finish = false)
-    {
-        if (control == null || _scrubBlocked)
-            return;
-        if (_scrubActor is not { } scrubActor || !scrubActor.Equals(actor) ||
-            _scrubControl != control.Id)
-        {
-            var begun = _animation.BeginScrub(actor, control.Id, _scrubOwner, slot);
-            if (!begun.Success)
-            {
-                _notices.Report(begun, "Animation scrub");
-                _scrubBlocked = true;
-                return;
-            }
-            _scrubActor = actor;
-            _scrubControl = control.Id;
-        }
-        var updated = _animation.UpdateScrub(actor, time, _scrubOwner);
-        if (!updated.Success)
-        {
-            // The session dropped the gesture (the control died mid-drag,
-            // the timeline ended): report ONCE, end the pane's gesture, and
-            // stay quiet until the next press.
-            _notices.Report(updated, "Animation scrub");
-            _animation.EndScrub(_scrubOwner);
-            _scrubActor = null;
-            _scrubControl = null;
-            _scrubBlocked = true;
-            return;
-        }
-        if (finish)
-        {
-            _animation.EndScrub(_scrubOwner);
-            _scrubActor = null;
-            _scrubControl = null;
-        }
     }
 
     /// <summary>Draws the expression controls for the face workspace.</summary>
@@ -802,8 +697,9 @@ public sealed class AnimationPane : IDisposable
         ushort selected = _animation.SelectedFor(actor, AnimationSlot.Facial) ?? 0;
         _expressionSelections.TryGetValue(actor, out var choice);
         bool pending = _expressions.IsPending(actor);
+        var button = InInspector ? ControlStyle.Workspace with { Width = UiWidth.Fill } : ControlStyle.Workspace;
         form.Picker(
-            "Expression",
+            "Preset",
             ExpressionNameFor(actor, selected, "Choose expression"),
             () => OpenPicker(_expressionFeed, actor, choice),
             actions =>
@@ -813,20 +709,20 @@ public sealed class AnimationPane : IDisposable
                     () => _notices.Report(
                         ApplyExpression(actor, selected),
                         "Expression"),
-                    disabled: selected == 0 || pending,
+                    style: button, disabled: selected == 0 || pending,
                     help: "Preview the expression");
+                actions.Button(
+                    "Bake",
+                    () => _notices.Report(
+                        _expressions.Bake(actor, selected), "Bake expression"),
+                    style: button, disabled: selected == 0 || pending ||
+                        _expressions.IsBaking,
+                    help: "Bake the face into the pose");
                 actions.Button(
                     "Reset",
                     () => ResetExpression(actor),
-                    disabled: held == 0 && selected == 0,
+                    style: button, disabled: held == 0 && selected == 0,
                     help: "Reset the face bones");
-                actions.Button(
-                    "Bake expression",
-                    () => _notices.Report(
-                        _expressions.Bake(actor, selected), "Bake expression"),
-                    disabled: selected == 0 || pending ||
-                        _expressions.IsBaking,
-                    help: "Bake the face into the pose");
             },
             help: "Choose a facial expression, then Preview to hold it");
     }
@@ -846,8 +742,7 @@ public sealed class AnimationPane : IDisposable
             TimelineName,
             _timelineKey,
             current == null ? null : RowKey(current),
-            feed.LoadError,
-            PickerOptionsFor(feed));
+            options: PickerOptionsFor(feed));
     }
 
     private void DrawPicker()
@@ -860,7 +755,8 @@ public sealed class AnimationPane : IDisposable
             return;
         // Refreshed every frame, so a picker opened while the list builds
         // shows the failure if the build fails.
-        _picker.SetLoadStatus(feed.LoadError);
+        _picker.SetLoadStatus(feed.Loading ? _catalogLoader.LastError : null,
+            feed.Loading ? "Building animation catalog" : null);
         _picker.Update(PickerOptionsFor(feed));
         if (_picker.Draw() is { } chosen && _pickActor is { } actor)
             Apply(actor, new AnimationPick(
@@ -967,10 +863,7 @@ public sealed class AnimationPane : IDisposable
                     WeaponLabels, _pane._weaponFilter, _pane._setWeaponFilter)
                 : null;
 
-        internal string? LoadError =>
-            _entries == null && !_pane._catalog.IsLoaded
-                ? _pane._catalogLoader.LastError ?? "Building animation catalog"
-                : null;
+        internal bool Loading => _entries == null && !_pane._catalog.IsLoaded;
 
         internal void ResetFilter() => _kindIndex = 0;
 
@@ -1168,7 +1061,7 @@ public sealed class AnimationPane : IDisposable
     {
         if (slot == AnimationSlot.Facial)
             _expressions.CancelRetry(actor);
-        var reset = _steps.ResetSlot(actor, slot);
+        var reset = _animation.ResetSlot(actor, slot);
         if (reset.Success)
         {
             _layerSelections.Remove((actor, slot));
@@ -1223,12 +1116,6 @@ public sealed class AnimationPane : IDisposable
         {
             _pickActor = null;
             _openFeed = null;
-        }
-        if (_scrubActor is { } scrubActor && !ActorPresent(scrubActor))
-        {
-            _animation.EndScrub(_scrubOwner);
-            _scrubActor = null;
-            _scrubControl = null;
         }
         foreach (var actor in _expressionSelections.Keys.ToArray())
             if (!ActorPresent(actor))

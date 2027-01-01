@@ -1,5 +1,6 @@
 using Poser.Application.Lifecycle;
 using Poser.Domain.Identity;
+using Poser.Domain.Transforms;
 using Poser.Domain.Operations;
 using Poser.Domain.Scene;
 using Poser.Documents.Files;
@@ -17,9 +18,6 @@ internal sealed class SceneOperation : SingleFlightOperation
     public required Guid SceneScopeId { get; init; }
     public required string FileName { get; init; }
     public required SceneOperationKind Kind { get; init; }
-    /// <summary>Cancel was pressed. From then on every step that can be
-    /// cancelled shows "Cancelling" until the final result is in.</summary>
-    public bool CancelRequested;
     /// <summary>Set when this load is a redo. A finished load adds an undo
     /// step, except a redo: its step is the one being redone.</summary>
     public SceneLoadReplay? Replay;
@@ -30,7 +28,7 @@ internal sealed class SceneOperation : SingleFlightOperation
     // What this load created, oldest first. Undoing the load removes them
     // newest first. They are handles, never game memory.
     public readonly List<SceneEntityHandle> SpawnedActors = new();
-    public readonly List<Action> ActorRestores = new();
+    public readonly List<Func<Task<string?>>> ActorRestores = new();
     public readonly List<SceneEntityHandle> SpawnedProps = new();
     public readonly List<SceneEntityHandle> StagedOverlays = new();
     public readonly List<SceneEntityHandle> SpawnedLights = new();
@@ -38,15 +36,13 @@ internal sealed class SceneOperation : SingleFlightOperation
 
     // Map objects the load borrowed or spawned. Undoing the load gives each
     // one back through SceneEntityLoader.ReleaseWorldObject.
-    public readonly List<SceneEntityHandle> BorrowedWorldObjects = new();
+    public readonly List<(SceneEntityHandle Token, WorldObjectState? Previous)> BorrowedWorldObjects = new();
     public readonly List<Guid> ImportedGroups = new();
     public IReadOnlyDictionary<Guid, Guid> HistoryGroups = new Dictionary<Guid, Guid>();
     public IReadOnlyDictionary<(string Kind, Guid Key), SceneEntityHandle> HistoryEntities =
         new Dictionary<(string Kind, Guid Key), SceneEntityHandle>();
     public SceneCameraBaseline? DefaultCameraBaseline;
-    /// <summary>Entities this load gave a parent. Taking the load back removes
-    /// those links before it removes the entities.</summary>
-    public readonly List<SelectionId> ImportedLinks = new();
+    public readonly List<(SelectionId Child, TransformParent? Previous)> ImportedLinks = new();
     /// <summary>The load finished and was kept, either complete or with some
     /// parts named as failed. It is in the scene and is one undo step.
     /// </summary>

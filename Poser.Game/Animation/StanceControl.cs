@@ -21,7 +21,6 @@ internal sealed unsafe class StanceControl
     private readonly LayerPlayback _playback;
     private readonly AnimationNativeState _native;
     private readonly PosingService _posing;
-    private readonly PositionLockOwnership _positionLocks = new();
 
     /// <summary>Emote-mode argument values.</summary>
     private const uint EmoteModeNormal = 0;
@@ -52,7 +51,7 @@ internal sealed unsafe class StanceControl
                 if (!cleared.Success)
                     return cleared;
             }
-            _playback.ClearLoops(actor);
+            _playback.Seek.ClearLoops(actor);
             _store.Mutate(actor, o => o with
             {
                 LoopedSlots = new Dictionary<AnimationSlot, ushort>(),
@@ -73,10 +72,14 @@ internal sealed unsafe class StanceControl
         // Poser played, such as Sit, changes the stance, and the release puts
         // the game's own back.
         var capture = _store.For(actor).StanceCaptureValue;
-        if (capture == null && _playback.Read(actor) is { } reading)
+        if (capture == null)
+        {
+            if (_playback.Read(actor) is not { } reading)
+                return Outcome.Fail("Cannot read the current stance for Reset.");
             capture = new StanceCapture(reading.Stance, reading.Pose);
+        }
 
-        var result = WriteStance(actor, stance, pose);
+        var result = WriteStance(actor, stance, pose, restoring: false);
         if (!result.Success)
             return result;
         _store.Mutate(actor, o => o with { StanceCaptureValue = o.StanceCaptureValue ?? capture });
@@ -93,15 +96,6 @@ internal sealed unsafe class StanceControl
         if (!result.Success)
             return result;
         _store.Mutate(actor, o => o with { WeaponCapture = o.WeaponCapture ?? capture });
-        return Outcome.Ok();
-    }
-
-    public Outcome SetPositionLock(ActorId actor, bool locked)
-    {
-        var result = WritePositionLock(actor, locked);
-        if (!result.Success)
-            return result;
-        _store.Mutate(actor, o => o with { PositionLock = locked });
         return Outcome.Ok();
     }
 
@@ -134,8 +128,7 @@ internal sealed unsafe class StanceControl
     /// sleeping use their emote modes. Standing poses use EmoteLoop so the game's
     /// normal idle selection does not replace them; pose zero returns to normal idle.
     /// </summary>
-    /// <summary>Writes the stance without remembering anything; Reset uses it to put the original back.</summary>
-    public Outcome WriteStance(ActorId actor, AnimationStance stance, int pose)
+    public Outcome WriteStance(ActorId actor, AnimationStance stance, int pose, bool restoring)
     {
         var character = _native.Resolve(actor, out var detail);
         if (character == null)
@@ -172,7 +165,7 @@ internal sealed unsafe class StanceControl
         var drawOffset = preserveOffsets ? character->DrawOffset : default;
         var cameraOffset = preserveOffsets ? character->CameraOffset : default;
 
-        _native.TakeOverGPoseMotion(character);
+        bool tookMotion = !restoring && _native.Motion.TakeOver(actor, character, stance: true);
         if (character->Mode == CharacterModes.AnimLock)
         {
             _native.SetCharacterMode(character, CharacterModes.Normal, 0);
@@ -192,10 +185,10 @@ internal sealed unsafe class StanceControl
             character->DrawOffset = drawOffset;
             character->CameraOffset = cameraOffset;
         }
-        return character->EmoteController.CPoseState == wrapped
-            ? Outcome.Ok()
-            : Outcome.Fail($"The game didn't change to pose {wrapped} for how the actor is now "
-                + "(an Upper body animation playing blocks pose changes, as in game).");
+        bool applied = character->EmoteController.CPoseState == wrapped;
+        if (applied ? restoring : tookMotion)
+            _native.Motion.GiveBack(actor, character);
+        return applied ? Outcome.Ok() : Outcome.Fail($"The game could not change to pose {wrapped}. An Upper body animation can block pose changes.");
     }
 
     private static string StanceName(AnimationStance stance) => stance switch
@@ -231,28 +224,23 @@ internal sealed unsafe class StanceControl
     /// created and nothing moved since, so a placement made while locked
     /// survives unlocking.
     /// </summary>
-    /// <summary>Writes the position lock without remembering anything.</summary>
-    public Outcome WritePositionLock(ActorId actor, bool locked)
+    public Outcome SetPositionLock(ActorId actor, bool locked)
     {
         if (_native.ResolveActor(actor) is not { } legacy)
             return Outcome.Fail($"Actor {actor} is no longer available.");
 
-        if (locked)
+        var owned = _store.For(actor);
+        var held = owned.LockedPlacement;
+        if (locked && !_posing.HasTransformOverride(legacy))
         {
-            if (_posing.HasTransformOverride(legacy))
-            {
-                // Already held in place by the user's own placement.
-                return Outcome.Ok();
-            }
-            var held = _posing.GetEffectiveTransform(legacy);
-            if (!_posing.SetTransformOverride(legacy, held))
+            held = _posing.GetEffectiveTransform(legacy);
+            if (!_posing.SetTransformOverride(legacy, held.Value))
                 return Outcome.Fail("The actor position could not be held.");
-            _positionLocks.Lock(actor, held);
-            return Outcome.Ok();
         }
-
-        if (_positionLocks.Release(actor, _posing.GetTransformOverride(legacy)))
+        else if (!locked && owned.OwnsPlacement(_posing.GetTransformOverride(legacy)))
             _posing.ClearTransformOverride(legacy);
+
+        _store.Mutate(actor, o => o with { PositionLock = locked, LockedPlacement = locked ? held : null });
         return Outcome.Ok();
     }
 }

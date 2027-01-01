@@ -25,7 +25,6 @@ internal sealed class LightLifecycleSlot
 /// pointed at the new one.</summary>
 internal sealed class LightUndoSteps
 {
-    private readonly EditHistory _history;
     private readonly ILightingService _lighting;
     private readonly Func<ILight, TransformTargetId?>? _lightTarget;
     private readonly LifecycleSlotOwner<ILight, LightLifecycleSlot> _slots;
@@ -35,28 +34,13 @@ internal sealed class LightUndoSteps
         ILightingService lighting,
         Func<ILight, TransformTargetId?>? lightTarget = null)
     {
-        _history = history;
         _lighting = lighting;
         _lightTarget = lightTarget;
         _slots = new(
             light => new LightLifecycleSlot { Live = light, Source = _lighting.GetWorldSource(light) },
             slot => slot.Live, (slot, live) => slot.Live = live,
-            CaptureAndRemoveCore, RestoreCore, retainAliases: true,
-            history: history, transformTarget: lightTarget);
+            CaptureAndRemoveCore, RestoreCore, history, lightTarget);
     }
-
-    public LightLifecycleSlot SlotFor(ILight light) => _slots.SlotFor(light);
-
-    public int Count => _slots.Count;
-
-    public bool TryGetSlot(ILight light, out LightLifecycleSlot slot) =>
-        _slots.TryGetSlot(light, out slot!);
-
-    public ILight? CurrentInstance(LightLifecycleSlot slot) => _slots.CurrentInstance(slot);
-
-    public bool CaptureAndRemove(LightLifecycleSlot slot) => _slots.CaptureAndRemove(slot);
-
-    public bool Restore(LightLifecycleSlot slot) => _slots.Restore(slot);
 
     public ILight? CurrentLight(ILight light) =>
         _slots.Resolve(light);
@@ -67,13 +51,18 @@ internal sealed class LightUndoSteps
         _slots.BindReplacement(original, replacement);
 
     public ILight? SpawnLight(LightKind kind) =>
-        RecordSpawn($"Add {KindName(kind)} light", () => _lighting.SpawnLight(kind));
+        RecordSpawnedLight($"Add {KindName(kind)} light", _lighting.SpawnLight(kind));
 
     public ILight? CloneLight(ILight source) =>
-        RecordSpawn($"Clone light '{source.Name}'", () => _lighting.CloneLight(source));
+        RecordSpawnedLight($"Clone light '{source.Name}'", _lighting.CloneLight(source));
 
-    public ILight? RecordSpawnedLight(string description, ILight? light) =>
-        AppendSpawn(description, light);
+    public ILight? RecordSpawnedLight(string description, ILight? light)
+    {
+        if (light == null) return null;
+        var slot = _slots.SlotFor(light);
+        _slots.RecordCreation(slot, description, () => Scope(slot, _lightTarget?.Invoke(light)?.ToSelectionId()));
+        return light;
+    }
 
     public void DestroyLight(ILight light)
     {
@@ -86,51 +75,9 @@ internal sealed class LightUndoSteps
         }
 
         string description = $"{(light.Ownership == LightOwnership.World ? "Release" : "Remove")} light '{light.Name}'";
-        var slot = SlotFor(light);
+        var slot = _slots.SlotFor(light);
         var affected = _lightTarget?.Invoke(light)?.ToSelectionId();
-        if (!CaptureAndRemove(slot))
-            return;
-        _history.Append(new SceneLifecyclePatch(
-            description,
-            () => Restore(slot),
-            () => CaptureAndRemove(slot))
-        {
-            ResolveAffectedEntities = () => Scope(slot, affected),
-        });
-    }
-
-    public bool CaptureAndRemove(IReadOnlyList<LightLifecycleSlot> slots)
-    {
-        bool landed = true;
-        foreach (var slot in slots)
-            landed &= CaptureAndRemove(slot);
-        return landed;
-    }
-
-    public bool Restore(IReadOnlyList<LightLifecycleSlot> slots)
-    {
-        bool landed = true;
-        foreach (var slot in slots)
-            landed &= Restore(slot);
-        return landed;
-    }
-
-    private ILight? RecordSpawn(string description, Func<ILight?> spawn) =>
-        AppendSpawn(description, spawn());
-
-    private ILight? AppendSpawn(string description, ILight? light)
-    {
-        if (light == null)
-            return null;
-        var slot = SlotFor(light);
-        _history.Append(new SceneLifecyclePatch(
-            description,
-            () => CaptureAndRemove(slot),
-            () => Restore(slot))
-        {
-            ResolveAffectedEntities = () => Scope(slot, _lightTarget?.Invoke(light)?.ToSelectionId()),
-        });
-        return light;
+        _slots.Remove(slot, description, () => Scope(slot, affected));
     }
 
     private IReadOnlyList<SelectionId>? Scope(LightLifecycleSlot slot, SelectionId? prior)
@@ -145,7 +92,7 @@ internal sealed class LightUndoSteps
 
     private bool CaptureAndRemoveCore(LightLifecycleSlot slot)
     {
-        if (CurrentInstance(slot) is not { } light)
+        if (_slots.CurrentInstance(slot) is not { } light)
             return false;
         if (light.IsValid)
         {
@@ -162,7 +109,7 @@ internal sealed class LightUndoSteps
 
     private bool RestoreCore(LightLifecycleSlot slot)
     {
-        if (CurrentInstance(slot) is { IsValid: true })
+        if (_slots.CurrentInstance(slot) is { IsValid: true })
             return true;
         if (!slot.HasDocument)
             return false;
@@ -171,28 +118,15 @@ internal sealed class LightUndoSteps
             : _lighting.SpawnLight(slot.Document.Kind);
         if (light == null)
             return false;
-        Lighting.LightDocument.Apply(slot.Document, light);
-        ApplyGobo(slot.Document.Gobo, light);
+        if (!Lighting.LightDocument.Apply(slot.Document, light, _lighting).Success)
+        {
+            _lighting.DestroyLight(light);
+            return false;
+        }
         if (slot.AttachedBone is { Skeleton.IsValid: true } bone)
             light.AttachedBone = bone;
         slot.Live = light;
         return true;
-    }
-
-    private void ApplyGobo(string? path, ILight light)
-    {
-        if (string.IsNullOrEmpty(path))
-        {
-            _lighting.ClearGobo(light);
-            return;
-        }
-        foreach (var gobo in _lighting.Gobos)
-            if (string.Equals(gobo.Path, path, StringComparison.OrdinalIgnoreCase))
-            {
-                _lighting.ApplyGobo(light, gobo);
-                return;
-            }
-        _lighting.ApplyGobo(light, new GoboEntry(path, path));
     }
 
     private static string KindName(LightKind kind) => kind switch

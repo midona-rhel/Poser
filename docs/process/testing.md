@@ -80,17 +80,16 @@ Run the script for an area before you open a pull request that changes that area
 | Appearance (opacity, tint, wetness, visibility) | `appearance.py` |
 | Time of day and light properties | `environment.py` |
 
-To run one, deploy the Debug build, enter GPose with your own character, and run:
+To run one, deploy the Debug build, enter a fresh, disposable GPose session with only Actor 1 standing, and run the check in a dedicated terminal. Close that terminal after testing.
 
 ```powershell
+$env:POSER_DISPOSABLE_GPOSE = "1"
 python tools/checks/speed.py
 ```
 
-The scripts need only Python 3.10 or newer, with nothing installed. They use the first actor in the actor list, start with Reset → All on it, and remove every other actor. They add and remove cameras, lights and copies of the actor as they go, so do not run them in a scene you want to keep. They use only the game's own emotes and expressions, chosen by name, and no mods or saved files. Only one script should run at a time, and only while nobody else is trying a build in the game.
+The scripts need only Python 3.10 or newer, with nothing installed. They stop before Reset → All unless the session has exactly one actor and the terminal has the setting shown above. Each later request checks the same GPose session and Actor 1. Redrawing that actor is allowed. Leaving and re-entering GPose stops the check. They add and remove cameras, lights and copies of the actor as they go, so do not run them in a scene you want to keep. They use the game's own emotes and expressions. The scene check saves a new file in a temporary folder. Only one script should run at a time, and only while nobody else is trying a build in the game.
 
 Each script expects actor 1 to stand after Reset → All, so enter GPose with the actor standing.
-
-Two steps fail on every build until their bugs are fixed: "redo removes it again" in `actors.py` (#840) and "undo lets the time run again" in `environment.py` (#841).
 
 `tools/checks/bridge.py` holds what the scripts share: calling the bridge, waiting until the game shows a change, and counting steps. A script waits for the state it expects instead of sleeping for a fixed time, reads the animation clocks from `/layers` and reads undo history from `/history`.
 
@@ -98,9 +97,11 @@ Two steps fail on every build until their bugs are fixed: "redo removes it again
 
 Debug builds start a small HTTP server on `127.0.0.1:47999` (`Poser/Bridge/DebugBridge.cs`). Release builds do not contain it. `tools/poser_mcp.py` offers its endpoints as MCP tools, and `.mcp.json` registers that script. The bridge can read the scene, undo and redo, load and save scenes, take a screenshot of the game, and send mouse and key input to Poser's own windows. It uses the same commands as the interface. `/help` lists every command.
 
+When given a path to load, `poser_scene` calls `/sceneadd`. It adds actors, props, lights and overlays without reusing any actor, including the local player. It skips cameras, map objects and the environment. The scene check uses `/scene` directly to exercise ordinary scene loading, which can reuse actors even with clearing off.
+
 A command changes something only when it is given a value to change. Without one it only reads: `/loop` without `on`, `/ik` and `/posefile` without an `action` that writes, `/physicsfreeze` and `/scrubfallback` without `on`. `/undo` and `/redo` refuse any parameter except `selected`. When `slot` is left out, the animation commands mean Upper body, not Full body.
 
-While an action such as Import pose or a scene load runs, commands that would change something answer with a message to wait, as the interface does. `/busy` names the action that is running, or answers `null` when none is.
+While an action such as Import pose or a scene load runs, the bridge refuses new editing commands. Diagnostics, simulated UI input, log reads and cancellation remain available. `/busy` names the action that is running, or answers `null` when none is.
 
 The bridge helps to investigate a problem and to try a change. It does not show how the interface looks.
 

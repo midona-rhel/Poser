@@ -1,20 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Globalization;
-using System.IO;
-using System.Linq;
-using System.Numerics;
-using System.Threading;
-using System.Threading.Tasks;
-using Dalamud.Bindings.ImGui;
-using Dalamud.Interface.Utility;
-using Poser.Application.Integration;
-using Poser.Domain.Operations;
-using Poser.Application.Posing;
-using Poser.Application.Selection;
-using Poser.Domain.Identity;
-using Poser.Domain.Integration;
-using Poser.UI.Views;
 using Poser.Documents.Files;
 
 namespace Poser.UI;
@@ -35,20 +19,8 @@ public sealed partial class PoseLibraryPane
         // and retain an explicit choice for the selected file.
         if (_type == LibraryType.Objects || IsSceneTile(_vm.Selected))
         {
-            BuildPlacementChoices();
-            _vm.PlacementOptions = _placementChoiceLabels.ToArray();
-            _vm.PlacementSelected =
-                _placementChoices.IndexOf(EffectiveMode());
-            _vm.OnPlacement = next =>
-            {
-                if (next >= 0 && next < _placementChoices.Count)
-                {
-                    if (IsSceneTile(_vm.Selected) && _vm.Selected >= 0)
-                        _scenePreferences.SetPlacement(_vm.Tiles[_vm.Selected].Id, _placementChoices[next]);
-                    _config.Config.DefaultSpawnPlacement = _placementChoices[next];
-                    _config.Save();
-                }
-            };
+            _vm.PlacementOptions = PlacementNames;
+            _vm.PlacementSelected = Array.IndexOf(PlacementChoices, EffectiveMode());
         }
         else
         {
@@ -71,7 +43,7 @@ public sealed partial class PoseLibraryPane
     {
         if (_files.CmpImportOverride(path, out _, out _) is { } cmp)
         {
-            cmp.ResetBeforeImport = true;
+            if (_type == LibraryType.AutoSaves) cmp.ResetBeforeImport = true;
             return cmp;
         }
 
@@ -105,7 +77,7 @@ public sealed partial class PoseLibraryPane
                 ApplyScale = true,
             }
             : _files.BuildImportOptions();
-        options.ResetBeforeImport = true;
+        if (_type == LibraryType.AutoSaves) options.ResetBeforeImport = true;
         // The bone filter is not applied again here. BuildImportOptions in
         // the Pose tab already applies it when neither Body nor Expression is
         // ticked, the only case where Brio uses it, and applying it twice
@@ -113,6 +85,4 @@ public sealed partial class PoseLibraryPane
         // never uses the filter.
         return options;
     }
-
-    // ── the grid's actions ───────────────────────────────────────────────
 }

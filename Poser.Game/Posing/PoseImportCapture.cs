@@ -105,7 +105,6 @@ public sealed class PoseImportCapture : IDisposable
         _log = log;
         _planner = new PoseImportPlanner(bindings, posing, runtime, poseFiles, skeletons, log);
         _terminal = new PoseImportTerminal(history, gestures, runtime, log);
-        _posing.TransitiveActionsEnded += OnTransitiveActionsEnded;
         _scene.SceneChanged += OnSceneChanged;
     }
 
@@ -277,16 +276,7 @@ public sealed class PoseImportCapture : IDisposable
             }
 
             foreach (var slot in import.Slots)
-            {
-                var scope = slot;
-                // The skeleton is the one looked up this frame, but the posing
-                // service files the batch by actor and slot, and the callback
-                // finds bones by name. So nothing here needs this skeleton
-                // object to last.
-                _posing.RegisterTransitiveAction(
-                    skeletons[scope.Slot],
-                    (bone, poseInfo) => _planner.ApplyBone(import, scope, bone, poseInfo));
-            }
+                Register(import, slot, skeletons[slot.Slot]);
 
             _framework.RunOnTick(
                 () => OnTimeout(import.Generation),
@@ -304,38 +294,19 @@ public sealed class PoseImportCapture : IDisposable
         }
     }
 
-    /// <summary>Called from inside the game's bone update when the update that
-    /// ran a batch ends. It only records what happened; the next step is queued
-    /// for Poser's normal per-frame update.</summary>
-    private void OnTransitiveActionsEnded(TransitiveActionOutcome outcome)
+    private void Register(PendingPoseImport import, PoseImportSlot slot, ISkeleton skeleton) =>
+        _posing.RegisterTransitiveAction(skeleton,
+            (bone, info) => _planner.ApplyBone(import, slot, bone, info),
+            executed => EndSlot(import, slot, executed), byName: true);
+
+    // The native hook can record results and defer work, but cannot resolve scene bindings.
+    private void EndSlot(PendingPoseImport import, PoseImportSlot slot, bool executed)
     {
-        // Code called from the game's bone update only records. In particular,
-        // do not read SceneSession, StableBindingRegistry or the session here.
-        if (Volatile.Read(ref _pending) is not { } import || !PoseImportPlanner.IsNativeLive(import))
+        if (!ReferenceEquals(Volatile.Read(ref _pending), import) || !PoseImportPlanner.IsNativeLive(import))
             return;
-        var complete = true;
-        var known = false;
-        foreach (var slot in import.Slots)
-        {
-            // The skeleton is only read here, for its actor and slot. A batch
-            // is filed by actor and slot, as in the posing service, so a
-            // skeleton replaced partway through still reports to the right
-            // batch.
-            if (!slot.Ended &&
-                outcome.Skeleton.Slot == slot.Slot &&
-                string.Equals(
-                    outcome.Skeleton.Actor.Id.Unique,
-                    import.ActorKey,
-                    StringComparison.Ordinal))
-            {
-                slot.Ended = true;
-                slot.Executed = outcome.Executed;
-                known = true;
-            }
-            if (!slot.Ended)
-                complete = false;
-        }
-        if (!known || !complete || import.Completing)
+        slot.Executed = executed;
+        slot.Ended = true;
+        if (import.Completing || import.Slots.Exists(other => !other.Ended))
             return;
         import.Completing = true;
         switch (import.Stage)
@@ -557,12 +528,7 @@ public sealed class PoseImportCapture : IDisposable
         import.Stage = PoseImportStage.Flatten;
         import.Completing = false;
         foreach (var slot in flattenSlots)
-        {
-            var scope = slot;
-            _posing.RegisterTransitiveAction(
-                skeletons[scope.Slot],
-                (bone, poseInfo) => _planner.ApplyBone(import, scope, bone, poseInfo));
-        }
+            Register(import, slot, skeletons[slot.Slot]);
         }
         catch (Exception exception)
         {
@@ -650,9 +616,7 @@ public sealed class PoseImportCapture : IDisposable
         import.Slots = new List<PoseImportSlot> { restore };
         import.Stage = PoseImportStage.HeadRestore;
         import.Completing = false;
-        _posing.RegisterTransitiveAction(
-            skeleton,
-            (bone, poseInfo) => _planner.ApplyBone(import, restore, bone, poseInfo));
+        Register(import, restore, skeleton);
         }
         catch (Exception exception)
         {
@@ -707,9 +671,7 @@ public sealed class PoseImportCapture : IDisposable
         import.Slots = new List<PoseImportSlot> { reconcile.Batch };
         import.Stage = PoseImportStage.Reconcile;
         import.Completing = false;
-        _posing.RegisterTransitiveAction(
-            reconcile.Skeleton,
-            (bone, poseInfo) => _planner.ApplyBone(import, reconcile.Batch, bone, poseInfo));
+        Register(import, reconcile.Batch, reconcile.Skeleton);
         }
         catch (Exception exception)
         {
@@ -919,7 +881,6 @@ public sealed class PoseImportCapture : IDisposable
                     "Pose import invalidated during off-thread disposal; recovery was not attempted.");
             _terminal.Notify(import, terminal);
         }
-        _posing.TransitiveActionsEnded -= OnTransitiveActionsEnded;
         _scene.SceneChanged -= OnSceneChanged;
         Volatile.Write(ref _pending, null);
     }

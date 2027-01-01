@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using Poser.Domain.Library;
 using Poser.Documents.Files;
+using Poser.Documents.Mcdf;
 
 namespace Poser.Documents.Library;
 
@@ -13,7 +14,6 @@ public enum PoseLibraryFileActionKind : byte
     Move,
     Delete,
     Quarantine,
-    Restore,
     Probe,
     EditMetadata,
 }
@@ -35,20 +35,17 @@ public readonly record struct PosePreviewImageEdit(bool Remove, string? Base64)
     public static PosePreviewImageEdit Set(string base64) => new(false, base64);
 }
 
-/// <summary>
-/// The typed answer of one library file action. Every action answers one of
-/// these — a refusal carries its reason in <see cref="Detail"/> and never a
-/// thrown exception, because the browser states the outcome on its own status
-/// line rather than tearing down the frame.
-/// </summary>
-public sealed class PoseLibraryFileActionResult
+/// <summary>A file change can succeed even when saving the updated favorites fails.</summary>
+public sealed record PoseLibraryFileActionResult
 {
     public required PoseLibraryFileActionKind Kind { get; init; }
+
+    public string? Warning { get; init; }
 
     public required bool Succeeded { get; init; }
 
     /// <summary>Where the file lives after a successful rename, move,
-    /// quarantine, or restore; null for the other kinds and for refusals.
+    /// or quarantine; null for the other kinds and for refusals.
     /// </summary>
     public string? ResultPath { get; init; }
 
@@ -60,21 +57,8 @@ public sealed class PoseLibraryFileActionResult
     public PoseLibraryMetadataStatus? ProbeStatus { get; init; }
 }
 
-/// <summary>
-/// Synchronous, stateless disk actions on individual library files: the
-/// recovery verbs (quarantine, restore, retry-probe, delete), the authoring
-/// verbs (rename, move, edit metadata), each with a typed result. Nothing here
-/// mutates a published snapshot — the immutable-complete-pass contract stays
-/// with the application library owner; a caller acts on disk and then
-/// requests a rescan.
-///
-/// <para>Metadata editing goes through the atomic pose store's own bounded
-/// read and same-directory atomic write, so a corrupt, future, or oversized
-/// file is REFUSED rather than being partially rewritten, a rewritten file
-/// keeps every root member Poser does not model, and a successful edit leaves
-/// a file the codec fully validated.</para>
-/// </summary>
-public sealed class PoseLibraryFileActions
+/// <summary>Reads or changes one file. LibraryFileOperations checks folder permissions and requests a rescan.</summary>
+public static class PoseLibraryFileActions
 {
     /// <summary>The per-directory folder quarantined files move into. The
     /// library scan skips folders of this name, which is what takes a
@@ -82,27 +66,10 @@ public sealed class PoseLibraryFileActions
     /// </summary>
     public const string QuarantineFolderName = ".quarantine";
 
-    /// <summary>Collision suffix attempts before a quarantine/restore gives
+    /// <summary>Collision suffix attempts before a quarantine gives
     /// up; matches the auto-save collision convention (" (2)", " (3)"…).
     /// </summary>
     private const int MaxCollisionSuffix = 100;
-
-    public static PoseLibraryFileActions Default { get; } = new();
-
-    private readonly AtomicPoseFileStore _store;
-    private readonly SceneFileStore _sceneStore;
-
-    public PoseLibraryFileActions()
-        : this(AtomicPoseFileStore.Default)
-    {
-    }
-
-    internal PoseLibraryFileActions(
-        AtomicPoseFileStore store, SceneFileStore? sceneStore = null)
-    {
-        _store = store;
-        _sceneStore = sceneStore ?? SceneFileStore.Default;
-    }
 
     /// <summary>Maps a metadata read to the library's typed entry status —
     /// the ONE mapping the scan and the retry probe both answer with.
@@ -150,7 +117,7 @@ public sealed class PoseLibraryFileActions
     /// <summary>Renames the file in place, keeping its extension. The new
     /// name must be a bare file name; an empty, invalid, or taken name is
     /// refused and the source stays untouched.</summary>
-    public PoseLibraryFileActionResult Rename(string path, string newName)
+    public static PoseLibraryFileActionResult Rename(string path, string newName)
     {
         const PoseLibraryFileActionKind kind = PoseLibraryFileActionKind.Rename;
         var trimmed = (newName ?? string.Empty).Trim();
@@ -186,7 +153,7 @@ public sealed class PoseLibraryFileActions
     /// <summary>Moves the file into another existing folder under its own
     /// name. A missing destination folder or a taken name is refused and the
     /// source stays untouched.</summary>
-    public PoseLibraryFileActionResult Move(string path, string destinationDirectory)
+    public static PoseLibraryFileActionResult Move(string path, string destinationDirectory)
     {
         const PoseLibraryFileActionKind kind = PoseLibraryFileActionKind.Move;
         try
@@ -212,14 +179,25 @@ public sealed class PoseLibraryFileActions
         }
     }
 
-    /// <summary>Deletes the file. A file already gone is success — the wanted
-    /// postcondition holds either way.</summary>
-    public PoseLibraryFileActionResult Delete(string path)
+    public static string? Revision(string path)
+    {
+        try
+        {
+            using var handle = File.OpenHandle(path);
+            return McdfPlatformFileOwnership.Revision(handle);
+        }
+        catch (Exception) { return null; }
+    }
+
+    public static PoseLibraryFileActionResult Delete(string path, string revision)
     {
         const PoseLibraryFileActionKind kind = PoseLibraryFileActionKind.Delete;
         try
         {
-            File.Delete(path);
+            using var handle = McdfPlatformFileOwnership.OpenDestinationForCommit(path);
+            if (McdfPlatformFileOwnership.Revision(handle) != revision)
+                return Refused(kind, "The file changed. Select it again.");
+            McdfPlatformFileOwnership.MarkDeleteOnClose(handle);
             return Succeeded(kind, resultPath: null);
         }
         catch (Exception ex)
@@ -234,7 +212,7 @@ public sealed class PoseLibraryFileActions
     /// collision takes a numeric suffix rather than overwriting what an
     /// earlier quarantine put there.
     /// </summary>
-    public PoseLibraryFileActionResult Quarantine(string path)
+    public static PoseLibraryFileActionResult Quarantine(string path)
     {
         const PoseLibraryFileActionKind kind = PoseLibraryFileActionKind.Quarantine;
         try
@@ -260,118 +238,31 @@ public sealed class PoseLibraryFileActions
         }
     }
 
-    /// <summary>
-    /// Moves a quarantined file back beside its quarantine folder. Only a
-    /// file inside a <see cref="QuarantineFolderName"/> folder qualifies; a
-    /// name the library has since re-taken gets a numeric suffix so the
-    /// restore never overwrites a live file.
-    /// </summary>
-    public PoseLibraryFileActionResult Restore(string quarantinedPath)
+    public static PoseLibraryFileActionResult Probe(string path)
     {
-        const PoseLibraryFileActionKind kind = PoseLibraryFileActionKind.Restore;
-        try
+        var details = LibraryScanner.ReadDetails(path, LibraryScanner.KindOf(path));
+        return new()
         {
-            var quarantine = Path.GetDirectoryName(quarantinedPath);
-            if (quarantine is null
-                || !string.Equals(
-                    Path.GetFileName(quarantine),
-                    QuarantineFolderName,
-                    StringComparison.OrdinalIgnoreCase))
-                return Refused(kind, "The file is not in a quarantine folder.");
-            var home = Path.GetDirectoryName(quarantine);
-            if (string.IsNullOrEmpty(home))
-                return Refused(kind, "The quarantine folder has no parent.");
-            if (!File.Exists(quarantinedPath))
-                return Refused(kind, "The quarantined file no longer exists.");
-
-            if (UniqueDestination(home, Path.GetFileName(quarantinedPath))
-                is not { } destination)
-                return Refused(kind, "The library folder is full of that name.");
-
-            File.Move(quarantinedPath, destination);
-            return Succeeded(kind, destination);
-        }
-        catch (Exception ex)
-        {
-            return Refused(kind, $"Restoring failed: {ex.Message}");
-        }
+            Kind = PoseLibraryFileActionKind.Probe,
+            Succeeded = true,
+            Detail = details.Detail,
+            ProbeStatus = details.Status,
+        };
     }
 
-    /// <summary>
-    /// Re-reads the file's metadata through the same bounded streaming seam
-    /// the scan uses and answers its CURRENT typed status — the "retry" of a
-    /// corrupt entry whose write may since have completed. The probe itself
-    /// succeeds whenever the file could be classified; the status says what
-    /// it is.
-    ///
-    /// <para>The retry answers exactly what the next SCAN would answer, which
-    /// means it must read each kind through that kind's own codec: a scene
-    /// re-read with the pose codec would answer Corrupt however healthy it is,
-    /// which is the one answer a retry must never invent.</para>
-    /// </summary>
-    public PoseLibraryFileActionResult Probe(string path)
-    {
-        const PoseLibraryFileActionKind kind = PoseLibraryFileActionKind.Probe;
-        try
-        {
-            // The scan's own kind answers which codec reads the file: every
-            // scene-container kind goes through the scene codec, and a
-            // character file is never opened by the scan at all.
-            var (status, detail) = LibraryScanner.KindOf(path) switch
-            {
-                PoseLibraryEntryKind.Pose => Classify(_store.ReadMetadata(path)),
-                PoseLibraryEntryKind.Mcdf or PoseLibraryEntryKind.Chara =>
-                    (PoseLibraryMetadataStatus.Valid, string.Empty),
-                _ => Classify(_sceneStore.ReadMetadata(path)),
-            };
-            return new PoseLibraryFileActionResult
-            {
-                Kind = kind,
-                Succeeded = true,
-                Detail = detail,
-                ProbeStatus = status,
-            };
-        }
-        catch (Exception ex)
-        {
-            return Refused(kind, $"Probing failed: {ex.Message}");
-        }
-    }
-
-    /// <summary>
-    /// Rewrites the file's author and tags through the atomic store: bounded
-    /// full read, mutate, validate, same-directory atomic replace. Tags are
-    /// trimmed, blanks dropped, and duplicates folded case-insensitively; an
-    /// empty author or tag set clears the member.
-    ///
-    /// <para>This is Poser's only read-modify-WRITE-IN-PLACE on a file it did
-    /// not author, so it is bound by two rules the other write paths never
-    /// need. Root members Poser does not model survive the rewrite verbatim
-    /// (<c>PoseFile.UnmappedMembers</c>) — a Brio document keeps everything
-    /// Brio consumes. And a document the codec cannot fully account for is
-    /// never rewritten: an oversized or malformed file is refused by the read,
-    /// and a <see cref="PoseLibraryMetadataStatus.Future"/> document — one
-    /// declaring a version Poser has already said it does not support — is
-    /// refused here even though it parses, because "parses" is not
-    /// "understood".</para>
-    /// </summary>
-    /// <param name="description">The pose's own description. NULL leaves the
-    /// stored value alone — a caller that does not show the field must not
-    /// clear it — and an empty string clears it, exactly like the author.
-    /// </param>
-    /// <param name="image">What to do with the stored preview image; the
-    /// default leaves it untouched.</param>
-    public PoseLibraryFileActionResult EditMetadata(
+    /// <summary>Preserves unknown fields and refuses to replace a pose that changed during editing.</summary>
+    public static PoseLibraryFileActionResult EditMetadata(
         string path,
+        string expectedHash,
         string? author,
-        IReadOnlyList<string> tags,
-        string? description = null,
-        PosePreviewImageEdit image = default)
+        string? tags,
+        string? description,
+        PosePreviewImageEdit image)
     {
         const PoseLibraryFileActionKind kind = PoseLibraryFileActionKind.EditMetadata;
         try
         {
-            var read = _store.Read(path);
+            var read = AtomicPoseFileStore.Default.Read(path);
             if (!read.Succeeded)
                 return Refused(
                     kind,
@@ -384,12 +275,13 @@ public sealed class PoseLibraryFileActions
                     $"The pose was saved in format version {pose.FileVersion}, " +
                     "newer than this build reads, so the file is not rewritten.");
 
-            var trimmedAuthor = author?.Trim();
-            pose.Author = string.IsNullOrEmpty(trimmedAuthor) ? null : trimmedAuthor;
-
-            var cleaned = NormalizeTags(tags);
-            pose.Tags = cleaned.Count == 0 ? null : cleaned;
-
+            if (author != null)
+                pose.Author = string.IsNullOrWhiteSpace(author) ? null : author.Trim();
+            if (tags != null)
+            {
+                var cleaned = NormalizeTags(tags.Split(','));
+                pose.Tags = cleaned.Count == 0 ? null : cleaned;
+            }
             if (description is not null)
             {
                 var trimmed = description.Trim();
@@ -402,7 +294,7 @@ public sealed class PoseLibraryFileActions
             else if (image.Base64 is { Length: > 0 } encoded)
                 pose.Base64Image = encoded;
 
-            var write = _store.Write(pose, path);
+            var write = AtomicPoseFileStore.Default.Write(pose, path, expectedHash);
             return write.Succeeded
                 ? Succeeded(kind, path)
                 : Refused(

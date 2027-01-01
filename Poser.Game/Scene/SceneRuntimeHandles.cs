@@ -19,7 +19,7 @@ internal sealed class SceneRuntimeHandles(Func<SessionGeneration?> activeSession
     private readonly ConditionalWeakTable<SceneEntityHandle, Entry> _entities = new();
     private SessionGeneration? _session;
 
-    public void Synchronize()
+    private void Synchronize()
     {
         var current = activeSession();
         if (current == _session) return;

@@ -116,15 +116,15 @@ internal sealed partial class ActorRemoveRestore
     }
 
     private void PrepareRuntime(IActor actor, ActorState state, int attempts,
-        Func<bool>? current, Action done)
+        Func<bool>? current, Action<string?> done)
     {
-        if (actor.Address == 0 || current?.Invoke() == false) { done(); return; }
-        if (attempts <= 0) { Note($"'{actor.Name}': its undo never became ready."); done(); return; }
+        if (actor.Address == 0 || current?.Invoke() == false) { done(Unavailable); return; }
+        if (attempts <= 0) { done($"'{actor.Name}': its undo never became ready."); return; }
         var runtime = state.Runtime!;
         void Next() => _framework.RunOnTick(() =>
         {
             try { PrepareRuntime(actor, state, attempts - 1, current, done); }
-            catch { done(); throw; }
+            catch (Exception ex) { done(ex.Message); }
         }, delayTicks: 1);
         if (_bindings.GetActorId(actor) is not { } id || !_poses.HasPosableSkeleton(id)
             || _poses.IsImportBusy || _mcdf.Busy)
@@ -136,7 +136,7 @@ internal sealed partial class ActorRemoveRestore
         if (runtime.InheritedCollection is { } collection)
         {
             var result = _collections.RestoreInheritedCollection(actor.Address, collection);
-            if (!result.Success) { Note($"'{actor.Name}': {result.Detail}"); done(); return; }
+            if (!result.Success) { done($"'{actor.Name}': {result.Detail}"); return; }
         }
         _ = PrepareAppearance();
 
@@ -148,8 +148,8 @@ internal sealed partial class ActorRemoveRestore
                 var ready = await _actorStates.RestoreAppearance(id, runtime.Properties, Current, CancellationToken.None);
                 await _framework.RunOnFrameworkThread(() =>
                 {
-                    if (!Current()) { done(); return; }
-                    if (!ready.Success) { Note($"'{actor.Name}': {ready.Detail}"); done(); return; }
+                    if (!Current()) { done(Unavailable); return; }
+                    if (!ready.Success) { done($"'{actor.Name}': {ready.Detail}"); return; }
                     if (state.RestoresPaused)
                     {
                         // A posed duplicate's deltas were captured against the
@@ -160,28 +160,28 @@ internal sealed partial class ActorRemoveRestore
                         Outcome paused;
                         using (_animation.Untracked())
                             paused = _animation.Pause(id);
-                        if (!paused.Success) { Note($"'{actor.Name}': {paused.Detail}"); done(); return; }
+                        if (!paused.Success) { done($"'{actor.Name}': {paused.Detail}"); return; }
                     }
                     if (!actor.IsCompanion && _spawns.GetCompanionInfo(actor) != runtime.Companion
                         && !_spawns.SetCompanion(actor, runtime.Companion))
-                    { Note($"'{actor.Name}': companion attachment could not be restored."); done(); return; }
+                    { done($"'{actor.Name}': companion attachment could not be restored."); return; }
                     // Same pause-settle-rewind ordering as PoseImportCoordinator.
                     Schedule(actor, state, ReadyAttempts, Current, done,
                         delayTicks: state.RestoresPaused ? 4 : 1);
                 });
             }
-            catch (Exception ex) { Note($"Putting the appearance back failed: {ex.Message}"); done(); }
+            catch (Exception ex) { done($"Putting the appearance back failed: {ex.Message}"); }
         }
     }
 
-    private void RestoreRuntime(IActor target, ActorRuntimeState? state, Func<bool>? current)
+    private void RestoreRuntime(IActor target, ActorRuntimeState state, Func<bool>? current, Action<string?> done)
     {
-        if (state is null || target.Address == 0 || _bindings.GetActorId(target) is not { } id) return;
+        if (target.Address == 0 || _bindings.GetActorId(target) is not { } id) { done(Unavailable); return; }
         var properties = state.Properties;
         if (properties.Gaze is { Target: { } gazeTarget } savedGaze && gazeTarget == state.OriginalId)
             properties = properties with { Gaze = savedGaze with { Target = id } };
         var restored = _actorStates.RestoreProperties(id, properties);
-        if (!restored.Success) Note($"'{target.Name}': {restored.Detail}");
+        string? failure = restored.Success ? null : restored.Detail ?? "The actor properties could not be restored.";
         IBone? LocalBone(PoseSlot slot, int partial, string name) => _skeletons.GetSkeletons(target)
             .Where(x => x.Slot == slot).SelectMany(x => x.Bones)
             .FirstOrDefault(x => x.PartialId == partial && x.BoneName == name);
@@ -211,7 +211,9 @@ internal sealed partial class ActorRemoveRestore
                     ? SelectionId.ForActor(id) : entity);
         }
         // Owner placement/pose comes first: mounting changes the child's reference frame.
-        if (state.CompanionState is { } childState && _spawns.GetCompanionActor(target) is { } child)
-            Restore(child, childState, current);
+        if (state.CompanionState is not { } childState) done(failure);
+        else if (_spawns.GetCompanionActor(target) is { } child)
+            Restore(child, childState, current, error => done(failure ?? error));
+        else done("The companion is unavailable.");
     }
 }

@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Runtime.InteropServices;
 using Dalamud.Plugin.Services;
 using Poser.Game.Cameras;
@@ -6,6 +5,8 @@ using System.Numerics;
 using Poser.Application.Events;
 using Poser.Application.Lifecycle;
 using Poser.Game.Services;
+using Poser.Game.Core;
+using NSubstitute;
 
 namespace Poser.Game.Tests.Cameras;
 
@@ -16,7 +17,7 @@ public sealed unsafe class VirtualCameraServiceTests : IDisposable
     [InlineData(MouseState.Right, true, false)]
     public void Free_camera_looks_only_on_unlocked_right_drag(MouseState buttons, bool locked, bool looks)
     {
-        var setup = NewService(new NativeGate(), true);
+        var setup = NewService();
         using var service = setup.Service;
         var camera = new VirtualCamera(service, Poser.Domain.Scene.CameraKind.Free, false)
         {
@@ -61,9 +62,9 @@ public sealed unsafe class VirtualCameraServiceTests : IDisposable
     [Fact]
     public void Property_reset_is_one_undoable_edit_and_respects_lock()
     {
-        var setup = NewService(new NativeGate { Value = _nativeBlock }, isAvailable: true);
+        var setup = NewService(_nativeBlock);
         using var service = setup.Service;
-        setup.GPose.IsGPosing = true;
+        setup.GPose.IsGPosing.Returns(true);
         setup.Bus.Publish(new GPoseStateChangedEvent(true));
         var camera = service.CreateCamera(Poser.Domain.Scene.CameraKind.Game)!;
         var history = new Poser.Application.Transforms.EditHistory();
@@ -101,8 +102,8 @@ public sealed unsafe class VirtualCameraServiceTests : IDisposable
     [Fact]
     public void Restored_orbit_translates_once_and_preserves_subsequent_native_zoom()
     {
-        var setup = NewService(new NativeGate(), false);
-        var camera = new VirtualCamera(setup.Service, Poser.Domain.Scene.CameraKind.Game, false)
+        using var service = NewService(isAvailable: false).Service;
+        var camera = new VirtualCamera(service, Poser.Domain.Scene.CameraKind.Game, false)
         {
             PendingOrbitPosition = new System.Numerics.Vector3(20, 5, 10),
             PositionOffset = System.Numerics.Vector3.One,
@@ -131,147 +132,33 @@ public sealed unsafe class VirtualCameraServiceTests : IDisposable
         public Poser.Game.Entities.IActor? Resolve(Poser.Game.Entities.IActor original) => original;
     }
 
-    private sealed record Setup(
+    internal sealed record Setup(
         VirtualCameraService Service,
-        FakeFramework Framework,
-        FakeGPoseService GPose,
-        FakeEventBus Bus);
+        IGPoseService GPose,
+        EventBus Bus);
 
-    private static Setup NewService(NativeGate gate, bool isAvailable)
+    internal static Setup NewService(nint native = 0, bool isAvailable = true)
     {
-        var framework = new FakeFramework();
-        var gPose = new FakeGPoseService();
-        var bus = new FakeEventBus();
+        var framework = Substitute.For<IFramework>();
+        var gPose = Substitute.For<IGPoseService>();
+        var bus = new EventBus(null!);
         var service = new VirtualCameraService(
             framework,
-            NewProxy<IPluginLog>(),
+            Substitute.For<IPluginLog>(),
             gPose,
             bus,
-            gate.Read,
+            () => native,
             isAvailable,
-            NewProxy<Dalamud.Plugin.Services.IObjectTable>(),
-            NewProxy<Dalamud.Plugin.Services.IKeyState>());
-        return new Setup(service, framework, gPose, bus);
-    }
-
-    private sealed class NativeGate
-    {
-        public nint Value { get; set; }
-
-        public nint Read() => Value;
+            Substitute.For<IObjectTable>(),
+            Substitute.For<IKeyState>());
+        return new Setup(service, gPose, bus);
     }
 
     private static IEntityBindings CameraBinding(Poser.Game.Entities.IVirtualCamera camera, Poser.Domain.Identity.CameraId id)
     {
-        var bindings = DispatchProxy.Create<IEntityBindings, CameraBindingProxy>();
-        ((CameraBindingProxy)(object)bindings).Bind(camera, id);
+        var bindings = Substitute.For<IEntityBindings>();
+        bindings.Resolve(id).Returns(new BindingResult<Poser.Game.Entities.IVirtualCamera>(BindingStatus.Success, camera));
+        bindings.GetCameraId(camera).Returns(id);
         return bindings;
-    }
-
-    public class CameraBindingProxy : DispatchProxy
-    {
-        private Poser.Game.Entities.IVirtualCamera _camera = null!;
-        private Poser.Domain.Identity.CameraId _id;
-
-        public void Bind(Poser.Game.Entities.IVirtualCamera camera, Poser.Domain.Identity.CameraId id) =>
-            (_camera, _id) = (camera, id);
-
-        protected override object? Invoke(MethodInfo? method, object?[]? args) =>
-            method!.Name switch
-            {
-                "Resolve" when args![0] is Poser.Domain.Identity.CameraId => new BindingResult<Poser.Game.Entities.IVirtualCamera>(BindingStatus.Success, _camera),
-                "GetCameraId" => _id,
-                _ => throw new InvalidOperationException(method.Name),
-            };
-    }
-
-    private static T NewProxy<T>() where T : class =>
-        DispatchProxy.Create<T, DefaultProxy>();
-
-    private class DefaultProxy : DispatchProxy
-    {
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
-        {
-            if (targetMethod?.ReturnType == typeof(void))
-                return null;
-            if (targetMethod?.ReturnType is { IsValueType: true } type)
-                return Activator.CreateInstance(type);
-            return null;
-        }
-    }
-
-    private sealed class FakeGPoseService : IGPoseService
-    {
-        public bool IsGPosing { get; set; }
-        public void Dispose() { }
-        public void ExitForUnload() { }
-    }
-
-    private sealed class FakeEventBus : IEventBus
-    {
-        private readonly Dictionary<Type, List<Delegate>> _handlers = new();
-
-        public void Dispose() { }
-        public void Subscribe<T>(Action<T> handler) where T : IEvent
-        {
-            if (!_handlers.TryGetValue(typeof(T), out var list))
-                _handlers[typeof(T)] = list = new();
-            list.Add(handler);
-        }
-        public void Unsubscribe<T>(Action<T> handler) where T : IEvent
-        {
-            if (_handlers.TryGetValue(typeof(T), out var list))
-                list.Remove(handler);
-        }
-        public void Publish<T>(T evt) where T : IEvent
-        {
-            if (_handlers.TryGetValue(typeof(T), out var list))
-            {
-                foreach (var handler in list.ToArray())
-                    ((Action<T>)handler)(evt);
-            }
-        }
-    }
-
-    private sealed class FakeFramework : IFramework
-    {
-        public event IFramework.OnUpdateDelegate? Update;
-        public void RaiseUpdate() => Update?.Invoke(this);
-
-        public DateTime LastUpdate => DateTime.MinValue;
-        public DateTime LastUpdateUTC => DateTime.MinValue;
-        public TimeSpan UpdateDelta => TimeSpan.Zero;
-        public bool IsInFrameworkUpdateThread => true;
-        public bool IsFrameworkUnloading => false;
-        public System.Threading.Tasks.TaskFactory GetTaskFactory() =>
-            throw new NotSupportedException();
-        public System.Threading.Tasks.Task DelayTicks(long numTicks, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public System.Threading.Tasks.Task Run(Action action, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public System.Threading.Tasks.Task<T> Run<T>(Func<T> action, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public System.Threading.Tasks.Task Run(Func<System.Threading.Tasks.Task> action, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public System.Threading.Tasks.Task<T> Run<T>(Func<System.Threading.Tasks.Task<T>> action, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public System.Threading.Tasks.Task RunOnFrameworkThread(Action action) =>
-            throw new NotSupportedException();
-        public System.Threading.Tasks.Task<T> RunOnFrameworkThread<T>(Func<T> func) =>
-            throw new NotSupportedException();
-        public System.Threading.Tasks.Task RunOnFrameworkThread(Func<System.Threading.Tasks.Task> func) =>
-            throw new NotSupportedException();
-        public System.Threading.Tasks.Task<T> RunOnFrameworkThread<T>(Func<System.Threading.Tasks.Task<T>> func) =>
-            throw new NotSupportedException();
-        public System.Threading.Tasks.Task RunOnTick(Action action, TimeSpan delay = default, int delayTicks = 0, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public System.Threading.Tasks.Task<T> RunOnTick<T>(Func<T> func, TimeSpan delay = default, int delayTicks = 0, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public System.Threading.Tasks.Task RunOnTick(Func<System.Threading.Tasks.Task> func, TimeSpan delay = default, int delayTicks = 0, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public System.Threading.Tasks.Task<T> RunOnTick<T>(Func<System.Threading.Tasks.Task<T>> func, TimeSpan delay = default, int delayTicks = 0, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public Dalamud.Utility.IDebouncer CreateDebouncer(TimeSpan interval, Action action) =>
-            throw new NotSupportedException();
     }
 }

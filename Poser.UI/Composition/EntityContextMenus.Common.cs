@@ -46,15 +46,15 @@ internal sealed partial class EntityContextMenus
               ]) { Place = MenuPlace.Duplicate }
             : new("Duplicate", TablerIcon.Copy, disabled: disabled) { OnInvoke = plain, Place = MenuPlace.Duplicate };
 
-    private ContextMenuItem DuplicateItem(SelectionId id) => DuplicateItem(() => DuplicateAndSelect(id));
+    private ContextMenuItem DuplicateItem(SelectionId id) => DuplicateItem(() => _duplication.DuplicateAndSelect(id));
 
     private ContextMenuItem SaveToLibraryItem(SelectionId id, string noun, string name, bool disabled = false) =>
         new("Save to library", TablerIcon.Library, disabled: disabled)
-        { OnInvoke = () => _librarySave.Ask(id, noun, name), Place = MenuPlace.More };
+        { OnInvoke = () => _scenePane.AskSaveEntry(id, noun, name), Place = MenuPlace.More };
 
     private ContextMenuItem SaveGroupToLibraryItem(IReadOnlyList<SelectionId> members, string name) =>
         new("Save to library", TablerIcon.Library)
-        { OnInvoke = () => _librarySave.AskGroup(members, name), Place = MenuPlace.More };
+        { OnInvoke = () => _scenePane.AskSaveGroup(members, name), Place = MenuPlace.More };
 
     private static ContextMenuItem SaveToFileItem(Action open) =>
         new("Save to file…", TablerIcon.DeviceFloppy) { OnInvoke = open, Place = MenuPlace.More };

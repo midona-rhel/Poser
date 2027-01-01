@@ -7,6 +7,7 @@ using Poser.Domain;
 using Poser.Domain.Identity;
 using Poser.Domain.Integration;
 using Poser.Domain.Operations;
+using Poser.Domain.Scene;
 using Poser.Domain.Transforms;
 using Poser.Game.Appearance;
 using Poser.Game.Presentation;
@@ -30,7 +31,16 @@ public sealed class ActorStateSnapshots(
 {
     // The last pose and IK saved for each actor in this GPose session. While
     // the actor is being redrawn its pose can't be read, so Capture uses this.
-    private readonly Dictionary<ActorId, (SessionGeneration Session, ActorSnapshot Pose)> _lastPose = new();
+    private readonly Dictionary<ActorId, ActorSnapshot> _lastPose = new();
+
+    internal void Reconcile(SceneSnapshot snapshot)
+    {
+        foreach (var actor in _lastPose.Keys)
+            if (snapshot.FindActor(actor) is null)
+                _lastPose.Remove(actor);
+    }
+
+    internal void EndSession() => _lastPose.Clear();
 
     public IntegrationValue<ActorPropertiesSnapshot> CaptureProperties(ActorId actor, bool captureCollection = true,
         bool omitUnreadable = false)
@@ -66,10 +76,8 @@ public sealed class ActorStateSnapshots(
         {
             var pose = poses.Value.CaptureAuthored(actor.LogicalId);
             if (pose != null)
-                _lastPose[actor] = (session, pose);
-            else if (_lastPose.TryGetValue(actor, out var last) && last.Session == session)
-                pose = last.Pose;
-            else
+                _lastPose[actor] = pose;
+            else if (!_lastPose.TryGetValue(actor, out pose))
                 return IntegrationValue<ActorStateSnapshot>.Fail("The actor's pose and IK could not be captured.");
             return IntegrationValue<ActorStateSnapshot>.Ok(new(actor, session, pose, properties.Value));
         }

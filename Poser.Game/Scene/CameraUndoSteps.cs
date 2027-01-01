@@ -29,18 +29,16 @@ internal sealed class CameraLifecycleSlot
 /// does not hold, so undo brings the camera back as it was.</summary>
 internal sealed class CameraUndoSteps
 {
-    private readonly EditHistory _history;
     private readonly IVirtualCameraService _cameras;
     private readonly LifecycleSlotOwner<IVirtualCamera, CameraLifecycleSlot> _slots;
 
     public CameraUndoSteps(EditHistory history, IVirtualCameraService cameras)
     {
-        _history = history;
         _cameras = cameras;
         _slots = new(
             camera => new CameraLifecycleSlot { Live = camera },
             slot => slot.Live, (slot, live) => slot.Live = live,
-            RemoveCamera, RestoreCamera, retainAliases: true);
+            RemoveCamera, RestoreCamera, history);
     }
 
     public void Clear() => _slots.Clear();
@@ -71,12 +69,7 @@ internal sealed class CameraUndoSteps
         }
         string description = $"Remove camera '{camera.Name}'";
         var slot = _slots.SlotFor(camera);
-        if (!_slots.CaptureAndRemove(slot))
-            return;
-        _history.Append(new SceneLifecyclePatch(
-            description,
-            () => _slots.Restore(slot),
-            () => _slots.CaptureAndRemove(slot)));
+        _slots.Remove(slot, description);
     }
 
     private IVirtualCamera? AppendSpawn(
@@ -85,10 +78,7 @@ internal sealed class CameraUndoSteps
         if (camera == null)
             return null;
         var slot = _slots.SlotFor(camera);
-        _history.Append(new SceneLifecyclePatch(
-            description,
-            () => _slots.CaptureAndRemove(slot),
-            () => _slots.Restore(slot)));
+        _slots.RecordCreation(slot, description);
         return camera;
     }
 

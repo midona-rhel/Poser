@@ -41,7 +41,7 @@ public sealed partial class GraphicalBonePane
             _generatedLayoutSize = Vector2.Zero;
         }
         size = new(MathF.Max(120, MathF.Floor(size.X)), MathF.Max(120, MathF.Floor(size.Y)));
-        float spacing = MathF.Max(36, 2 * _configuration.Config.Skeleton.MapDotRadius + 18);
+        float spacing = MathF.Max(36, 2 * _configuration.Visual.Skeleton.MapDotRadius + 18);
         if (_generatedLayoutSize == size && _generatedSpacing == spacing) return;
         _generatedLayoutSize = size;
         _generatedSpacing = spacing;
@@ -318,7 +318,7 @@ public sealed partial class GraphicalBonePane
                 {
                     string number = point.Number.ToString();
                     draw.AddText(ImGui.GetFont(), 10 * scale,
-                        screen + new Vector2(-number.Length * 2.6f, _configuration.Config.Skeleton.MapDotRadius + 3) * scale,
+                        screen + new Vector2(-number.Length * 2.6f, _configuration.Visual.Skeleton.MapDotRadius + 3) * scale,
                         text, number);
                 }
             }

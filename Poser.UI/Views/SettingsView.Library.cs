@@ -35,11 +35,11 @@ public static partial class SettingsView
         }, divider: false);
         page.Section("Pose library", form =>
         {
-            form.Switch("Use library for Import", vm.UseLibraryWhenImporting,
-                next => vm.UseLibraryWhenImporting = next,
+            form.Switch("Use library for Import", vm.Draft.Library.UseLibraryWhenImporting,
+                next => vm.Draft.Library.UseLibraryWhenImporting = next,
                 "Import buttons open the pose library instead of the file dialog");
-            form.Switch("Show file extensions", vm.LibraryShowExtensions,
-                next => vm.LibraryShowExtensions = next, "Tile names carry .pose / .cmp");
+            form.Switch("Show file extensions", vm.Draft.Library.ShowFileExtensions,
+                next => vm.Draft.Library.ShowFileExtensions = next, "Tile names carry .pose / .cmp");
         }, divider: false);
         page.Section("Source folders", form =>
         {

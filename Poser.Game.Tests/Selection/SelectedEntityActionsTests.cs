@@ -1,4 +1,4 @@
-using System.Reflection;
+using NSubstitute;
 using Dalamud.Plugin.Services;
 using Poser.Application.Scene;
 using Poser.Application.Selection;
@@ -9,7 +9,6 @@ using Poser.Domain.Scene;
 using Poser.Game.Journal;
 using Poser.Game.Lighting;
 using Poser.Game.Selection;
-using Poser.Game.WorldObjects;
 using Poser.Game.Entities;
 using Poser.Game.Services;
 
@@ -18,19 +17,25 @@ namespace Poser.Game.Tests.Selection;
 public sealed class SelectedEntityActionsTests
 {
     [Fact]
-    public async Task Normal_light_removal_keeps_unrelated_actor_history_reachable()
+    public async Task Refused_actor_removal_preserves_its_history_and_the_successful_light_removal()
     {
         var fixture = new Fixture();
-        var actor = SelectionId.ForActor(ActorId.New());
+        var actor = SelectionId.ForActor(fixture.Actor);
         var edit = new JournalStep("Actor edit", () => true, () => true)
             { AffectedEntities = new[] { actor } };
         fixture.History.Append(edit);
-        fixture.Release.OnRelease = () => fixture.History.Append(
+        fixture.Release.ReleaseCurrent(fixture.Id).Returns(_ =>
+        {
+            fixture.History.Append(
             new SceneLifecyclePatch("Release light", () => true, () => true)
                 { AffectedEntities = new[] { fixture.Id } });
-        var pending = fixture.Remove();
-        fixture.Framework.Run();
-        Assert.Equal(1, (await pending).AppliedCount);
+            return new WorldRelease(WorldCommandStatus.Applied);
+        });
+        fixture.Scene.Selection.Add(actor);
+        var result = await fixture.Actions.Remove([actor, fixture.Id, fixture.Id]);
+        Assert.Equal(1, result.AppliedCount);
+        Assert.Equal(SelectionRemovalStatus.Refused, result.Items[0].Status);
+        Assert.True(fixture.Scene.Selection.IsSelected(actor));
         Assert.False(fixture.Scene.Selection.IsSelected(fixture.Id));
         var removal = Assert.IsType<SceneLifecyclePatch>(fixture.History.PeekUndo());
         Assert.Equal(fixture.Id, Assert.Single(removal.ResolveAffectedEntities!()!));
@@ -45,26 +50,21 @@ public sealed class SelectedEntityActionsTests
         fixture.History.CommitRedo(removal);
     }
 
-    [Theory]
-    [InlineData(WorldCommandStatus.Applied, false, SelectionRemovalStatus.Removed, 1, false)]
-    [InlineData(WorldCommandStatus.Refused, false, SelectionRemovalStatus.Refused, 0, true)]
-    [InlineData(WorldCommandStatus.Applied, true, SelectionRemovalStatus.Failed, 0, true)]
-    public async Task Borrowed_light_uses_exact_release_port_and_reports_its_outcome(
-        WorldCommandStatus releaseStatus, bool throws, SelectionRemovalStatus expected, int applied, bool selected)
+    [Fact]
+    public async Task Borrowed_light_reports_refusals_and_failures_without_deselecting()
     {
-        var fixture = new Fixture();
-        fixture.Release.Result = new(releaseStatus);
-        fixture.Release.Throw = throws;
-        var pending = fixture.Remove();
-        fixture.Framework.Run();
-        var result = await pending;
-        var item = Assert.Single(result.Items);
-        Assert.Equal(fixture.Id, item.Id);
-        Assert.Equal(expected, item.Status);
-        Assert.Equal(applied, result.AppliedCount);
-        Assert.Equal(1, fixture.Release.Calls);
-        Assert.Equal(fixture.Id, fixture.Release.Requested);
-        Assert.Equal(selected, fixture.Scene.Selection.IsSelected(fixture.Id));
+        foreach (var expected in new[] { SelectionRemovalStatus.Refused, SelectionRemovalStatus.Failed })
+        {
+            var fixture = new Fixture();
+            fixture.Release.ReleaseCurrent(fixture.Id).Returns(_ =>
+                expected == SelectionRemovalStatus.Failed ? throw new InvalidOperationException("Release failed")
+                    : new WorldRelease(WorldCommandStatus.Refused));
+            var result = await fixture.Actions.Remove([fixture.Id]);
+            Assert.Equal(expected, Assert.Single(result.Items).Status);
+            Assert.Equal(0, result.AppliedCount);
+            fixture.Release.Received(1).ReleaseCurrent(fixture.Id);
+            Assert.True(fixture.Scene.Selection.IsSelected(fixture.Id));
+        }
     }
 
     [Fact]
@@ -85,99 +85,43 @@ public sealed class SelectedEntityActionsTests
 
     private sealed class Fixture
     {
+        public readonly ActorId Actor = ActorId.New();
         public readonly LightId Light = LightId.New();
         public SelectionId Id => SelectionId.ForLight(Light);
         public readonly SceneSession Scene = new(new CurrentSelection());
         public readonly SceneGroups Groups = new();
         public readonly EditHistory History = new();
-        public readonly FakeBorrowRelease Release = new();
-        public readonly FrameworkProxy Framework;
+        public readonly IWorldBorrowing Release = Substitute.For<IWorldBorrowing>();
         public readonly SelectedEntityActions Actions;
 
         public Fixture()
         {
-            Assert.True(Scene.TryRefresh(new SceneSnapshot(1, [],
+            Assert.True(Scene.TryRefresh(new SceneSnapshot(1, [new ActorDescriptor(Actor, "Actor 1", [])],
                 [new LightDescriptor(Light, "Borrowed", LightKind.Point, Ownership: LightOwnership.World)],
                 [], [])).Accepted);
             Scene.Selection.Select(Id);
-            var light = Proxy<ILight>((method, _) => method.Name switch
-            {
-                "get_IsValid" => true,
-                "get_Ownership" => LightOwnership.World,
-                "get_IsOn" => true,
-                "set_IsOn" => throw new InvalidOperationException("The light refused."),
-                _ => throw new InvalidOperationException(method.Name),
-            });
-            var bindings = Proxy<IEntityBindings>((method, args) => method.Name switch
-            {
-                "GetLightId" when ReferenceEquals(args![0], light) => (LightId?)Light,
-                "Resolve" when args![0] is LightId id && id == Light =>
-                    new BindingResult<ILight>(BindingStatus.Success, light),
-                _ => throw new InvalidOperationException(method.Name),
-            });
-            var lighting = Proxy<ILightingService>((method, _) => method.Name switch
-            {
-                "get_Lights" => new ILight[] { light },
-                "get_Gobos" => Array.Empty<GoboEntry>(),
-                _ => throw new InvalidOperationException(method.Name),
-            });
-            var framework = DispatchProxy.Create<IFramework, FrameworkProxy>();
-            Framework = (FrameworkProxy)(object)framework;
+            var light = Substitute.For<ILight>();
+            light.IsValid.Returns(true);
+            light.Ownership.Returns(LightOwnership.World);
+            light.IsOn.Returns(true);
+            light.When(x => x.IsOn = Arg.Any<bool>()).Do(_ => throw new InvalidOperationException("The light refused."));
+            var bindings = Substitute.For<IEntityBindings>();
+            var actor = Substitute.For<IActor>();
+            var manager = Substitute.For<IActorManager>();
+            manager.Actors.Returns(new[] { actor });
+            bindings.Resolve(Actor).Returns(new BindingResult<IActor>(BindingStatus.Success, actor));
+            var spawn = Substitute.For<IActorSpawnService>();
+            spawn.RemovalRefusal(actor).Returns("This actor cannot be removed.");
+            bindings.GetLightId(light).Returns(Light);
+            bindings.Resolve(Light).Returns(new BindingResult<ILight>(BindingStatus.Success, light));
+            var lighting = Substitute.For<ILightingService>();
+            lighting.Lights.Returns(new[] { light });
+            var framework = Substitute.For<IFramework>();
+            framework.RunOnFrameworkThread(Arg.Any<Func<SelectionRemovalResult>>())
+                .Returns(call => Task.FromResult(call.Arg<Func<SelectionRemovalResult>>()()));
             var lights = new LightControl(bindings, lighting, new ValueJournal(History), null!);
-            Actions = new SelectedEntityActions(Scene, bindings, null!, null!, lights, null!, null!, null!,
+            Actions = new SelectedEntityActions(Scene, bindings, null!, null!, lights, null!, manager, spawn,
                 null!, lighting, null!, null!, null!, null!, Release, Groups, framework, History);
-        }
-
-        public Task<SelectionRemovalResult> Remove() =>
-            Actions.Remove([Id]);
-    }
-
-    private sealed class FakeBorrowRelease : IWorldBorrowRelease
-    {
-        public int Calls;
-        public SelectionId? Requested;
-        public bool Throw;
-        public Action? OnRelease;
-        public WorldRelease Result = new(WorldCommandStatus.Applied);
-
-        public WorldRelease ReleaseCurrent(SelectionId entity)
-        {
-            Calls++;
-            Requested = entity;
-            if (!Throw && Result.Status == WorldCommandStatus.Applied) OnRelease?.Invoke();
-            return Throw ? throw new InvalidOperationException("Release failed") : Result;
-        }
-    }
-
-    private static T Proxy<T>(Func<MethodInfo, object?[]?, object?> invoke) where T : class
-    {
-        var proxy = DispatchProxy.Create<T, CallbackProxy>();
-        ((CallbackProxy)(object)proxy).Handler = invoke;
-        return proxy;
-    }
-
-    public class CallbackProxy : DispatchProxy
-    {
-        public Func<MethodInfo, object?[]?, object?> Handler = null!;
-        protected override object? Invoke(MethodInfo? method, object?[]? args) => Handler(method!, args);
-    }
-
-    public class FrameworkProxy : DispatchProxy
-    {
-        private Action? _run;
-        public void Run() => _run!();
-
-        protected override object? Invoke(MethodInfo? method, object?[]? args)
-        {
-            Assert.Equal("RunOnFrameworkThread", method!.Name);
-            var completion = new TaskCompletionSource<SelectionRemovalResult>();
-            var callback = (Func<SelectionRemovalResult>)args![0]!;
-            _run = () =>
-            {
-                try { completion.SetResult(callback()); }
-                catch (Exception ex) { completion.SetException(ex); }
-            };
-            return completion.Task;
         }
     }
 }

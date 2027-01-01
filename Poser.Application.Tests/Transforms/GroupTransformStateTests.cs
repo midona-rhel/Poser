@@ -151,6 +151,16 @@ public sealed class GroupTransformStateTests
         Assert.True(before.ContentEquals(f.Snapshot));
         Assert.False(f.History.CanUndo);
         Assert.True(f.History.CanRedo);
+
+        f.FailRestore = true;
+        Assert.False(f.Journal.Redo().Success);
+        Assert.NotNull(f.Service.PendingRecovery);
+        f.Service.EndSession();
+        f.FailRestore = false;
+        Assert.Null(f.Service.RecoverPending());
+        Assert.False(f.History.CanRedo);
+        Assert.True(before.ContentEquals(f.Snapshot));
+        Assert.True(f.Service.Cancel(f.Begin()).Success);
     }
 
     [Fact]
@@ -227,6 +237,43 @@ public sealed class GroupTransformStateTests
     private static PoseTransform Pose(Vector3 position) =>
         PoseTransform.CreateChecked(position, Quaternion.Identity, Vector3.One);
 
+    [Fact]
+    public void A_drag_blocks_global_and_selected_history_without_discarding_the_step()
+    {
+        foreach (bool deferred in new[] { false, true })
+        foreach (bool redo in new[] { false, true })
+        foreach (bool selected in new[] { false, true })
+        {
+            using var f = new Fixture();
+            var actor = f.Selected[0];
+            int attempts = 0;
+            bool Apply() { attempts++; return true; }
+            var step = new JournalStep("Earlier edit", Apply, Apply)
+            {
+                AffectedEntities = [actor],
+                CompleteReplay = deferred ? (_, _, _, done) => done(GestureResult.Ok()) : null,
+            };
+            f.History.Append(step);
+            if (redo) Assert.True(f.Journal.Undo().Success);
+            int baseline = attempts;
+            var drag = f.Begin();
+            GestureResult Replay(SelectionId? target) => redo ? f.Journal.Redo(target) : f.Journal.Undo(target);
+            SelectionId? target = selected ? actor : null;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                var refusal = Replay(target);
+                Assert.False(refusal.Success);
+                Assert.Contains("Cancel the active gesture", refusal.Detail);
+            }
+            Assert.Empty(f.Notices);
+            Assert.Equal(baseline, attempts);
+            Assert.Same(step, redo ? f.History.PeekRedo() : f.History.PeekUndo());
+            Assert.True(f.Service.Cancel(drag).Success);
+            Assert.True(Replay(target).Success);
+            Assert.Equal(baseline + 1, attempts);
+        }
+    }
+
     private sealed class Fixture : ITransformRuntimePort, IDisposable
     {
         public readonly CurrentSelection Selection = new();
@@ -237,6 +284,7 @@ public sealed class GroupTransformStateTests
         public readonly GroupTransformCoordinator Coordinator;
         public readonly TransformGestureService Service;
         public readonly UndoJournal Journal;
+        public readonly Fixtures.NoticeLog Notices = new();
         public Dictionary<TransformTargetId, PoseTransform> Live = new();
         public TransformTargetId[] Targets;
         public SelectionId[] Selected => Targets.Select(target => SelectionId.ForActor(target.Actor!.Value)).ToArray();
@@ -264,7 +312,7 @@ public sealed class GroupTransformStateTests
             });
             Coordinator = new(Scene, Groups, State, viewport, camera, History);
             Service = new(Scene, this, History, groupCoordinator: Coordinator);
-            Journal = new(History, Service, _ => true, new Fixtures.NoticeLog());
+            Journal = new(Service, _ => true, Notices);
             foreach (var member in Selected) Selection.Add(member);
         }
         public void Publish() => Assert.True(Scene.TryRefresh(new SceneSnapshot(++_revision,

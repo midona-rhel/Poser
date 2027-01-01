@@ -34,92 +34,50 @@ public sealed class WardrobeSession : IWardrobeControl
 
     public IntegrationValue<WardrobeState> Read(ActorId actor) => _integration.ReadWardrobe(actor);
 
-    /// <summary>Puts an item with two dyes in a slot; 0 empties it.</summary>
     public IntegrationResult SetItem(
-        ActorId actor, EquipSlot slot, ulong itemId, byte dye1, byte dye2, string description)
-    {
-        // Save the original appearance before the first change for session cleanup.
-        if (_integration.OwnLook(actor) is { Success: false } owned)
-            return owned;
-        var state = Read(actor);
-        if (!state.Success || state.Value is null)
-            return new(false, state.Detail ?? "The wardrobe could not be read.", state.AppearanceRefusal);
-        var before = state.Value.Slot(slot);
-        var after = new WardrobeSlot(itemId, dye1, dye2);
-        var result = _integration.SetItem(actor, slot, itemId, dye1, dye2);
-        if (!result.Success)
-            return result;
-        var now = _replacements.Track(actor);
-        _journal.Record(SelectionId.ForActor(actor), description, before, after,
-            worn => now() is { } id ? _integration.SetItem(id, slot, worn.ItemId, worn.Dye1, worn.Dye2).Outcome : Gone(),
-            () => now() is not null);
-        return result;
-    }
+        ActorId actor, EquipSlot slot, ulong itemId, byte dye1, byte dye2, string description) =>
+        ChangeSlot(actor, slot, description, _ => new(itemId, dye1, dye2));
 
-    /// <summary>Changes one of the two dyes on what the slot wears.</summary>
-    public IntegrationResult SetDye(ActorId actor, EquipSlot slot, int which, byte dye, string description)
-    {
-        // Save the original appearance before the first change for session cleanup.
-        if (_integration.OwnLook(actor) is { Success: false } owned)
-            return owned;
-        var state = Read(actor);
-        if (!state.Success || state.Value is null)
-            return new(false, state.Detail ?? "The wardrobe could not be read.", state.AppearanceRefusal);
-        var worn = state.Value.Slot(slot);
-        return SetItem(actor, slot, worn.ItemId,
-            which == 0 ? dye : worn.Dye1,
-            which == 1 ? dye : worn.Dye2,
-            description);
-    }
+    public IntegrationResult SetDye(ActorId actor, EquipSlot slot, int which, byte dye, string description) =>
+        ChangeSlot(actor, slot, description, worn => new(worn.ItemId,
+            which == 0 ? dye : worn.Dye1, which == 1 ? dye : worn.Dye2));
 
-    public IntegrationResult SetFacewear(ActorId actor, ulong bonusItemId, string description)
-    {
-        // Save the original appearance before the first change for session cleanup.
-        if (_integration.OwnLook(actor) is { Success: false } owned)
-            return owned;
-        var state = Read(actor);
-        if (!state.Success || state.Value is null)
-            return new(false, state.Detail ?? "The wardrobe could not be read.", state.AppearanceRefusal);
-        ulong before = state.Value.Facewear;
-        var result = _integration.SetFacewear(actor, bonusItemId);
-        if (!result.Success)
-            return result;
-        var now = _replacements.Track(actor);
-        _journal.Record(SelectionId.ForActor(actor), description, before, bonusItemId,
-            item => now() is { } id ? _integration.SetFacewear(id, item).Outcome : Gone(),
-            () => now() is not null);
-        return result;
-    }
+    private IntegrationResult ChangeSlot(ActorId actor, EquipSlot slot, string description, Func<WardrobeSlot, WardrobeSlot> change) =>
+        Change(actor, description, state => state.Slot(slot), change,
+            (id, worn) => _integration.SetItem(id, slot, worn.ItemId, worn.Dye1, worn.Dye2));
 
-    public IntegrationResult SetSwitch(ActorId actor, MetaSwitch which, bool on)
-    {
-        // Save the original appearance before the first change for session cleanup.
-        if (_integration.OwnLook(actor) is { Success: false } owned)
-            return owned;
-        var state = Read(actor);
-        if (!state.Success || state.Value is null)
-            return new(false, state.Detail ?? "The wardrobe could not be read.", state.AppearanceRefusal);
-        bool before = which switch
-        {
-            MetaSwitch.HatVisible => state.Value.HatVisible,
-            MetaSwitch.VisorToggled => state.Value.VisorToggled,
-            MetaSwitch.WeaponVisible => state.Value.WeaponVisible,
-            _ => false,
-        };
-        var result = _integration.SetMetaSwitch(actor, which, on);
-        if (!result.Success)
-            return result;
-        string description = which switch
+    public IntegrationResult SetFacewear(ActorId actor, ulong bonusItemId, string description) =>
+        Change(actor, description, state => state.Facewear, _ => bonusItemId, _integration.SetFacewear);
+
+    public IntegrationResult SetSwitch(ActorId actor, MetaSwitch which, bool on) =>
+        Change(actor, which switch
         {
             MetaSwitch.HatVisible => on ? "Show hat" : "Hide hat",
             MetaSwitch.VisorToggled => on ? "Toggle visor" : "Untoggle visor",
             MetaSwitch.WeaponVisible => on ? "Show weapon" : "Hide weapon",
             _ => "Set switch",
-        };
+        }, state => which switch
+        {
+            MetaSwitch.HatVisible => state.HatVisible,
+            MetaSwitch.VisorToggled => state.VisorToggled,
+            MetaSwitch.WeaponVisible => state.WeaponVisible,
+            _ => false,
+        }, _ => on, (id, value) => _integration.SetMetaSwitch(id, which, value));
+
+    private IntegrationResult Change<T>(ActorId actor, string description, Func<WardrobeState, T> read,
+        Func<T, T> change, Func<ActorId, T, IntegrationResult> write)
+    {
+        var state = Read(actor);
+        if (!state.Success || state.Value is null)
+            return new(false, state.Detail ?? "The wardrobe could not be read.", state.AppearanceRefusal);
+        var before = read(state.Value);
+        var after = change(before);
+        if (EqualityComparer<T>.Default.Equals(before, after)) return IntegrationResult.Ok();
+        var result = write(actor, after);
+        if (!result.Success) return result;
         var now = _replacements.Track(actor);
-        _journal.Record(SelectionId.ForActor(actor), description, before, on,
-            value => now() is { } id ? _integration.SetMetaSwitch(id, which, value).Outcome : Gone(),
-            () => now() is not null);
+        _journal.Record(SelectionId.ForActor(actor), description, before, after,
+            value => now() is { } id ? write(id, value).Outcome : Gone(), () => now() is not null);
         return result;
     }
 
@@ -129,9 +87,6 @@ public sealed class WardrobeSession : IWardrobeControl
     public IntegrationResult SetOutfit(
         ActorId actor, string description, Func<EquipSlot, WardrobeSlot?> outfit)
     {
-        // Save the original appearance before the first change for session cleanup.
-        if (_integration.OwnLook(actor) is { Success: false } owned)
-            return owned;
         var state = Read(actor);
         if (!state.Success || state.Value is null)
             return new(false, state.Detail ?? "The wardrobe could not be read.", state.AppearanceRefusal);

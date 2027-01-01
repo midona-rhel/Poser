@@ -6,7 +6,6 @@ namespace Poser.Application.World;
 [Flags]
 public enum WorldKinds { None = 0, Actor = 1, Light = 2, Object = 4, Effect = 8, All = 15 }
 public readonly record struct WorldCandidateId(Guid Value);
-public readonly record struct WorldClaimId(Guid Value);
 public sealed record WorldCandidate(
     WorldCandidateId Id,
     WorldKinds Kind,
@@ -15,7 +14,7 @@ public sealed record WorldCandidate(
     string? ResourcePath = null);
 public sealed record WorldSnapshot(long Revision, IReadOnlyList<WorldCandidate> Candidates);
 public enum WorldCommandStatus { Applied, AlreadyReleased, StaleCandidate, Unavailable, Refused }
-public sealed record WorldAcquisition(WorldCommandStatus Status, WorldClaimId? Claim = null, SelectionId? Entity = null, string? Detail = null)
+public sealed record WorldAcquisition(WorldCommandStatus Status, SelectionId? Entity = null, string? Detail = null)
 {
     public bool Success => Status == WorldCommandStatus.Applied;
 }
@@ -30,7 +29,7 @@ public interface IWorldBorrowing
     WorldSnapshot Snapshot { get; }
     Task<WorldSnapshot> Refresh(WorldKinds kinds, bool force = false);
     Task<WorldAcquisition> Acquire(WorldCandidateId candidate);
-    Task<WorldRelease> Release(SelectionId entity);
-    Task<WorldRelease> Release(WorldClaimId claim);
+    /// <summary>Releases the selection immediately when a command already runs on the framework thread.</summary>
+    WorldRelease ReleaseCurrent(SelectionId entity);
     void Highlight(WorldCandidateId? candidate);
 }

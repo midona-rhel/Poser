@@ -16,34 +16,23 @@ public sealed class PendingSceneCreationTests
     [Fact]
     public void Session_exit_discards_pending_work_even_if_the_old_receipt_resolves_later()
     {
-        var f = new Fixture();
-        f.Pending.ApplyPoseWhenReady(f.Handle, new PoseFile(), new(), "Import");
-        f.Sessions.ActiveSessionGeneration.Returns((SessionGeneration?)null);
-        f.Pending.Tick();
-        f.Sessions.ActiveSessionGeneration.Returns(SessionGeneration.New());
-        f.Creation.Resolve(f.Handle, true).Returns(SelectionId.ForActor(f.Actor));
-        f.Pending.Tick();
-        Assert.Null(f.Selection.Primary);
-        f.Imports.DidNotReceiveWithAnyArgs().ImportPose(default, (PoseFile)null!, null!, "");
-    }
-
-    private sealed class Fixture
-    {
-        public readonly ISessionGenerationSource Sessions = Substitute.For<ISessionGenerationSource>();
-        public readonly ISceneCreation Creation = Substitute.For<ISceneCreation>();
-        public readonly IPoseImportCommands Imports = Substitute.For<IPoseImportCommands>();
-        public readonly IAnimationPlayback Animation = Substitute.For<IAnimationPlayback>();
-        public readonly CurrentSelection Selection = new();
-        public readonly Fixtures.NoticeLog Failures = [];
-        public readonly ActorId Actor = ActorId.New();
-        public readonly SceneEntityHandle Handle = new(SessionGeneration.New(), SceneEntityKind.Actor);
-        public readonly PendingSceneCreation Pending;
-
-        public Fixture()
-        {
-            Sessions.ActiveSessionGeneration.Returns(Handle.Session);
-            Imports.ImportPose(default, (PoseFile)null!, null!, "").ReturnsForAnyArgs(PoseEditResult.Ok(1));
-            Pending = new(Creation, Sessions, Selection, Imports, Animation, Failures);
-        }
+        var sessions = Substitute.For<ISessionGenerationSource>();
+        var creation = Substitute.For<ISceneCreation>();
+        var imports = Substitute.For<IPoseImportCommands>();
+        var selection = new CurrentSelection();
+        var groups = new SceneGroups();
+        var history = new Poser.Application.Transforms.EditHistory();
+        var pending = new PendingSceneCreation(creation, sessions, selection, imports,
+            Substitute.For<IAnimationPlayback>(), groups, new(groups, history, new(history)), history, new Fixtures.NoticeLog());
+        var handle = new SceneEntityHandle(SessionGeneration.New(), SceneEntityKind.Actor);
+        sessions.ActiveSessionGeneration.Returns(handle.Session);
+        pending.ApplyPoseWhenReady(handle, new PoseFile(), new(), "Import");
+        sessions.ActiveSessionGeneration.Returns((SessionGeneration?)null);
+        pending.Tick();
+        sessions.ActiveSessionGeneration.Returns(SessionGeneration.New());
+        creation.Resolve(handle, true).Returns(SelectionId.ForActor(ActorId.New()));
+        pending.Tick();
+        Assert.Null(selection.Primary);
+        imports.DidNotReceiveWithAnyArgs().ImportPose(default, (PoseFile)null!, null!, "");
     }
 }

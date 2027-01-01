@@ -27,11 +27,7 @@ public sealed class AppearanceColorSession(
     private Outcome Put(ActorId actor, AppearanceColorChannel channel, Vector4? value)
     {
         if (value is { } color)
-        {
-            var own = integration.OwnLook(actor);
-            if (!own.Success) return own.Outcome;
-            return presentation.SetColor(actor, channel, color);
-        }
+            return integration.EditLook(actor, () => IntegrationResult.From(presentation.SetColor(actor, channel, color))).Outcome;
         return presentation.ClearColor(actor, channel);
     }
 

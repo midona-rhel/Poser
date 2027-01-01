@@ -49,6 +49,33 @@ public sealed unsafe class FestivalOverrides : IDisposable
     private GameMain.Festival[]? _pending;
     // The area's own festivals, remembered at Poser's first change.
     private GameMain.Festival[]? _original;
+    private (nint Layout, uint Territory) _origin;
+
+    private bool InOriginalArea()
+    {
+        if (_original == null && _pending == null)
+            return false;
+        if (_origin == CurrentArea())
+            return true;
+
+        // A reset can be waiting for a festival switch when the player changes areas.
+        _original = _pending = null;
+        return false;
+    }
+
+    private (nint Layout, uint Territory) CurrentArea()
+    {
+        var world = LayoutWorld.Instance();
+        return (world == null ? 0 : (nint)world->ActiveLayout, _clientState.TerritoryType);
+    }
+
+    private void RememberArea()
+    {
+        if (InOriginalArea() && _original != null)
+            return;
+        _origin = CurrentArea();
+        _original = Slots();
+    }
 
     private readonly Dictionary<uint, FestivalEntry> _festivals = new();
     private readonly Dictionary<uint, AreaExclusion> _exclusions = new();
@@ -58,10 +85,10 @@ public sealed unsafe class FestivalOverrides : IDisposable
 
     /// <summary>True when Poser has changed the festivals and Reset has
     /// something to put back.</summary>
-    public bool HasOverride => _original != null;
+    public bool HasOverride => InOriginalArea() && _original != null;
 
     /// <summary>Festivals can only be changed in GPose.</summary>
-    public bool CanModify => _gpose.IsGPosing;
+    public bool CanModify => _gpose.IsGPosing && CurrentArea().Layout != 0;
 
     public FestivalOverrides(
         IClientState clientState,
@@ -92,7 +119,7 @@ public sealed unsafe class FestivalOverrides : IDisposable
     /// the waiting set if there is one, otherwise what the game shows.</summary>
     private GameMain.Festival[] Slots()
     {
-        if (_pending != null)
+        if (InOriginalArea() && _pending != null)
             return [.. _pending];
         var slots = new GameMain.Festival[MaxFestivals];
         var active = GameMain.Instance()->ActiveFestivals;
@@ -140,7 +167,7 @@ public sealed unsafe class FestivalOverrides : IDisposable
                 continue;
             // The set this change starts from is the area's own festivals
             // when Poser hasn't changed them yet.
-            _original ??= Slots();
+            RememberArea();
             slots[i] = value;
             _pending = slots;
             return true;
@@ -154,14 +181,14 @@ public sealed unsafe class FestivalOverrides : IDisposable
     {
         if (!CanModify)
             return;
-        _original ??= Slots();
+        RememberArea();
         _pending = slots.Select(s => new GameMain.Festival { Id = (ushort)s.Id, Phase = s.Phase }).ToArray();
     }
 
     /// <summary>Puts back the area's own festivals.</summary>
     public void Reset()
     {
-        if (_original == null)
+        if (!HasOverride)
             return;
         _pending = _original;
         _original = null;
@@ -194,12 +221,9 @@ public sealed unsafe class FestivalOverrides : IDisposable
 
     private void OnFrameworkUpdate(IFramework framework)
     {
-        if (_pending == null)
+        if (_pending == null || !InOriginalArea())
             return;
-        // The layout is missing while the game is loading an area.
         var layout = LayoutWorld.Instance()->ActiveLayout;
-        if (layout == null)
-            return;
         if (layout->FestivalStatus != FestivalStatusReady && layout->FestivalStatus != FestivalStatusIdle)
             return;
 
@@ -303,9 +327,6 @@ public sealed unsafe class FestivalOverrides : IDisposable
 
     // ── Lifetime ──────────────────────────────────────────────────────
 
-    // Leaving GPose always comes before a zone change, so the area's own
-    // festivals are waiting to be written by then and are written in the new
-    // area as soon as it has loaded.
     private void OnGPoseStateChanged(GPoseStateChangedEvent evt)
     {
         if (!evt.IsGPosing)
@@ -318,7 +339,7 @@ public sealed unsafe class FestivalOverrides : IDisposable
         _events.Unsubscribe(_onGPoseStateChanged);
         // No frame runs after this, so the area's own festivals are queued for
         // the game to apply.
-        if ((_original ?? _pending) is { } own)
+        if (InOriginalArea() && (_original ?? _pending) is { } own)
             Apply(own, queueOnly: true);
     }
 

@@ -25,20 +25,15 @@ public sealed class ExpressionBlendingTests
     public void Linked_gesture_restores_both_independent_values_in_one_step()
     {
         using var f = new Fixture();
-        f.Service.SetWeight(f.Actor, "SmileL", -.2f);
-        f.Service.SetWeight(f.Actor, "SmileR", .4f);
+        var id = f.Id;
+        Assert.True(f.Service.Write(id, [("SmileL", -.2f), ("SmileR", .4f)], false).Success);
         var history = new EditHistory();
         int appended = 0;
         history.Appended += _ => appended++;
         var journal = new ValueJournal(history);
-        var bindings = Substitute.For<IEntityBindings>();
-        var id = new ActorId(Guid.NewGuid(), 1);
-        bindings.GetActorId(f.Actor).Returns(id);
-        bindings.Resolve(id).Returns(new BindingResult<IActor>(BindingStatus.Success, f.Actor));
         var replacements = Substitute.For<IActorReplacements>();
         replacements.Track(id).Returns(() => id);
-        var session = new ExpressionSession(journal,
-            new ExpressionRuntimePort(bindings, f.Service), replacements);
+        var session = new ExpressionSession(journal, f.Service, replacements);
         journal.BeginEdit("pair");
         session.SetPair(id, "SmileL", "SmileR", .5f);
         session.SetPair(id, "SmileL", "SmileR", 1.4f);
@@ -47,15 +42,19 @@ public sealed class ExpressionBlendingTests
         Assert.Equal(1, appended);
         var step = Assert.IsType<JournalStep>(history.PeekUndo());
         Assert.True(step.Undo());
-        Assert.Equal(-.2f, f.Service.GetWeight(f.Actor, "SmileL"));
-        Assert.Equal(.4f, f.Service.GetWeight(f.Actor, "SmileR"));
+        Assert.Equal(-.2f, f.Service.GetWeight(id, "SmileL"));
+        Assert.Equal(.4f, f.Service.GetWeight(id, "SmileR"));
         Assert.True(step.Redo());
-        Assert.Equal(1.4f, f.Service.GetWeight(f.Actor, "SmileL"));
-        Assert.Equal(1.4f, f.Service.GetWeight(f.Actor, "SmileR"));
+        Assert.Equal(1.4f, f.Service.GetWeight(id, "SmileL"));
+        Assert.Equal(1.4f, f.Service.GetWeight(id, "SmileR"));
+        Assert.False(f.Service.Write(id, [("SmileL", 0), ("SmileR", float.NaN)], false).Success);
+        Assert.Equal(1.4f, session.GetWeight(id, "SmileL"));
         session.Reset(id);
         var reset = Assert.IsType<JournalStep>(history.PeekUndo());
         Assert.True(reset.Undo());
-        Assert.Equal(1.4f, f.Service.GetWeight(f.Actor, "SmileL"));
+        Assert.Equal(1.4f, f.Service.GetWeight(id, "SmileL"));
+        f.Face(2);
+        Assert.Equal(0f, session.GetWeight(id, "SmileL"));
     }
 
     [Theory]
@@ -94,6 +93,8 @@ public sealed class ExpressionBlendingTests
         public SkeletonPoseInfo Pose { get; } = new();
         public ExpressionService Service { get; }
 
+        public ActorId Id { get; } = new(Guid.NewGuid(), 1);
+
         public Fixture()
         {
             _character->DrawData.CustomizeData.Race = 1;
@@ -122,7 +123,9 @@ public sealed class ExpressionBlendingTests
             skeletons.GetSkeleton(Actor).Returns(skeleton);
             var posing = Substitute.For<IBonePosingService>();
             posing.GetPoseInfo(skeleton).Returns(Pose);
-            Service = new ExpressionService(Substitute.For<IPluginLog>(), skeletons, posing, Substitute.For<IEventBus>());
+            var bindings = Substitute.For<IEntityBindings>();
+            bindings.Resolve(Id).Returns(new BindingResult<IActor>(BindingStatus.Success, Actor));
+            Service = new ExpressionService(Substitute.For<IPluginLog>(), skeletons, posing, Substitute.For<IEventBus>(), bindings);
         }
 
         public void Face(byte face) => _character->DrawData.CustomizeData.Face = face;

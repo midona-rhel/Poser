@@ -32,7 +32,7 @@ public sealed class McdfTransaction
     private readonly ISessionGenerationSource _sessions;
     private readonly IntegrationOwnership _ownership;
     private readonly SingleFlightOwner<McdfOperation, McdfProgress> _flight = new(
-        (operation, progress) => operation.CancelRequested && progress.Cancellable
+        progress => progress.Cancellable
             ? progress with { Phase = McdfPhase.Cancelling, Cancellable = false }
             : progress);
     private readonly McdfTeardown _teardown;
@@ -62,7 +62,7 @@ public sealed class McdfTransaction
         _export = new McdfExport(penumbra, glamourer, files, ownership, _flight);
     }
 
-    /// <summary>Limits a package must stay within to be applied.</summary>
+    /// <summary>Limits a package must stay within to be exported or applied.</summary>
     public McdfLimits Limits
     {
         get => _import.Limits;
@@ -88,27 +88,8 @@ public sealed class McdfTransaction
     /// <summary>Asks the running job to stop. Its progress shows Cancelling at
     /// once; undoing its changes in the other plugins and deleting its extracted
     /// files can take longer.</summary>
-    public void Cancel()
-    {
-        bool published = _flight.TryReplaceProgress((operation, progress) =>
-        {
-            if (operation.CancelRequested || progress is not { Cancellable: true } cancellable)
-                return null;
-            operation.CancelRequested = true;
-            return cancellable with { Phase = McdfPhase.Cancelling, Cancellable = false };
-        });
-        _flight.Cancel();
-        if (published)
-            _flight.RaiseChanged();
-    }
+    public void Cancel() => _flight.Cancel();
 
-    /// <summary>
-    /// Reads a package's header without starting a job, so it works while
-    /// another job runs. It waits on the disk, so do not call it on the game's
-    /// main thread.
-    /// </summary>
-    public IntegrationValue<McdfSummary> ReadSummary(string path) =>
-        _files.ReadSummary(path);
 
     public IntegrationValue<McdfLook> ReadLook(string path) => _files.ReadLook(path);
 
@@ -142,11 +123,12 @@ public sealed class McdfTransaction
 
     /// <param name="name">The name the MCDF is shown under; the file's own name when null.
     /// A scene passes the name it saved, since it loads the MCDF from a temporary file.</param>
-    public IntegrationResult BeginImport(ActorId actor, string path, bool preservePose = true, string? name = null) =>
-        BeginImport(actor, path, null, preservePose, name);
+    public IntegrationResult BeginImport(ActorId actor, string path, bool preservePose = true, string? name = null,
+        Action<AppliedCharacterFile>? onApplied = null) =>
+        BeginImport(actor, path, null, preservePose, name, onApplied);
 
     private IntegrationResult BeginImport(ActorId actor, string path, McdfPackage? retained,
-        bool preservePose = true, string? name = null)
+        bool preservePose = true, string? name = null, Action<AppliedCharacterFile>? onApplied = null)
     {
         if (AdmissionGate() is { } refused)
             return refused;
@@ -159,7 +141,15 @@ public sealed class McdfTransaction
             McdfPhase.Reading, out var cancellation);
         operation.SourcePath = path;
         _import.Track(operation);
-        _flight.Run(() => _import.Run(operation, path, cancellation, retained, retainedDirectory, preservePose));
+        _flight.Run(async () =>
+        {
+            string? digest = null;
+            await _import.Run(operation, path, cancellation, retained, retainedDirectory, preservePose,
+                onApplied == null ? null : hash => digest = hash);
+            if (digest != null && Receipt is { State: OperationReceiptState.Applied } receipt
+                && receipt.OperationId == operation.OperationId)
+                onApplied?.Invoke(new(path, digest));
+        });
         return IntegrationResult.Ok();
     }
 
@@ -335,23 +325,9 @@ public sealed class McdfTransaction
         if (Busy)
             return IntegrationResult.Fail("An MCDF operation is still running.");
         var current = _ownership.OverridesFor(actor);
-        if (current.Mcdf is not { } mcdf)
-        {
-            // No MCDF is applied, but extracted folders that could not be
-            // deleted earlier are tried again here.
-            if (current.PendingDirectories.Count == 0)
-                return IntegrationResult.Ok();
-            var cleanupFailures = new List<string>();
-            _ownership.Mutate(
-                actor, RetryPendingDirectories(current, cleanupFailures));
-            return cleanupFailures.Count == 0
-                ? IntegrationResult.Ok()
-                : IntegrationResult.Fail(string.Join("; ", cleanupFailures));
-        }
-
-        bool resolvable = _actors.IsResolvable(actor);
         var failures = new List<string>();
-        current = TearDown(actor, current, mcdf, resolvable, failures);
+        if (current.Mcdf is { } mcdf)
+            current = TearDown(actor, current, mcdf, _actors.IsResolvable(actor), failures);
         current = RetryPendingDirectories(current, failures);
         _ownership.Mutate(actor, current);
         ScheduleDirectoryReleaseIfPending(actor);
@@ -386,7 +362,7 @@ public sealed class McdfTransaction
     /// another job runs, and when another
     /// plugin has locked the actor's Glamourer state.
     /// </summary>
-    public IntegrationResult BeginExport(ActorId actor, string path, string description)
+    public IntegrationResult BeginExport(ActorId actor, string path, string description, bool createOnly)
     {
         if (AdmissionGate() is { } refused)
             return refused;
@@ -402,11 +378,15 @@ public sealed class McdfTransaction
         var operation = Admit(
             actor, _files.GetFileName(path), McdfOperationKind.Export, session,
             McdfPhase.CapturingExport, out var cancellation);
-        _flight.Run(() => _export.Run(operation, path, description, captured!, cancellation));
+        _flight.Run(() => _export.Run(operation, path, description, captured!, Limits, createOnly, cancellation));
         return IntegrationResult.Ok();
     }
 
     // ── Keeping files for undo ───────────────────────────────────────────
+
+    internal bool CanUndoReset(ActorId actor) =>
+        _ownership.OverridesFor(actor).Mcdf is { OperationDirectory: { } path, RedrawPending: false, SourcePath: not null }
+        && _teardown.IsCommitted(path);
 
     internal IntegrationValue<Guid> RetainHistory(string directory) =>
         _teardown.RetainHistory(directory);

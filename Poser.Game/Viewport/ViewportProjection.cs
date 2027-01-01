@@ -173,10 +173,6 @@ public sealed class ViewportProjection : IViewportReads
         return ToPoseTransform(parent.LastTransform);
     }
 
-    // Refresh each skeleton at most once per framework update.
-    private readonly Dictionary<Skeleton, long> _refreshedAt = new();
-    private readonly Dictionary<Skeleton, Matrix4x4> _lastModel = new();
-
     /// <summary>Refreshes display caches and returns the skeleton's model-to-world matrix.</summary>
     public Matrix4x4? GetSkeletonModelMatrix(BoneId id)
     {
@@ -185,23 +181,15 @@ public sealed class ViewportProjection : IViewportReads
             return null;
         if (bone.Value!.Skeleton is not Skeleton skeleton || !skeleton.IsValid)
             return null;
-        // Draw-phase refresh: Customize+ has already stamped the model pose
-        // by now, so the raw cache must not be written here or its scale
-        // leaks into every delta diffed against LastRawTransform. Once per
-        // frame per skeleton: the framework's update stamp is the frame.
-        long stamp = _framework.LastUpdateUTC.Ticks;
-        if (!_refreshedAt.TryGetValue(skeleton, out long at) || at != stamp)
+        // Keep the frame on its skeleton so releasing a slot also releases its
+        // cached matrix. A failed read stays unavailable for the rest of the frame.
+        var stamp = _framework.LastUpdateUTC.Ticks;
+        if (skeleton.DisplayFrame.Frame != stamp || skeleton.DisplayFrame.Build != skeleton.BuildRevision)
         {
-            if (_refreshedAt.Count > 64)
-                _refreshedAt.Clear();
-            _refreshedAt[skeleton] = stamp;
             _bonePosing.RegisterSkeletonForCacheUpdate(skeleton);
-            var refreshed = skeleton.RefreshForDraw();
-            if (refreshed is { } fresh)
-                _lastModel[skeleton] = fresh;
-            return refreshed;
+            skeleton.DisplayFrame = (stamp, skeleton.BuildRevision, skeleton.RefreshForDraw());
         }
-        return _lastModel.TryGetValue(skeleton, out var model) ? model : skeleton.GetModelMatrix();
+        return skeleton.DisplayFrame.Model;
     }
 
     private static PoseTransform? ToPoseTransform(Transform transform) =>

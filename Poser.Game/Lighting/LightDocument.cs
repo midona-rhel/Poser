@@ -1,3 +1,5 @@
+using Poser.Game.Services;
+using Poser.Domain;
 using Poser.Documents.Files;
 using Poser.Game.Entities;
 
@@ -31,7 +33,7 @@ internal static class LightDocument
     };
 
 
-    internal static void Apply(LightFile lightFile, ILight light)
+    internal static Outcome Apply(LightFile lightFile, ILight light, ILightingService lighting, bool catalogOnly = false)
     {
         light.Name = lightFile.Name;
         light.Kind = lightFile.Kind;
@@ -52,5 +54,6 @@ internal static class LightDocument
         light.CharacterShadowRange = lightFile.CharacterShadowRange;
         light.ShadowPlaneNear = lightFile.ShadowPlaneNear;
         light.ShadowPlaneFar = lightFile.ShadowPlaneFar;
+        return lighting.ApplyGobo(light, lightFile.Gobo, catalogOnly);
     }
 }

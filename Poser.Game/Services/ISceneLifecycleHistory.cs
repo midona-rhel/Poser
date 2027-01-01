@@ -20,9 +20,8 @@ public interface ISceneLifecycleHistory
     IVirtualCamera? CreateCamera(CameraKind kind);
     IVirtualCamera? CloneCamera(IVirtualCamera source);
     void DestroyCamera(IVirtualCamera camera);
-    IActor? SpawnActor(string description, Func<IActor?> spawn, IActor? source = null, string? name = null);
+    IActor? SpawnActor(string description, Func<IActor?> spawn, IActor? source = null, string? name = null, bool withPose = false);
     void WhenPosable(IActor actor, Action<IActor> act);
-    IActor? SpawnActorWithPose(string description, Func<IActor?> spawn, IActor source);
     bool DespawnActor(IActor actor);
     bool DespawnActor(IActor actor, out string? note);
     object? SpawnProp();
@@ -34,5 +33,4 @@ public interface ISceneLifecycleHistory
     object? SpawnOverlay(OverlayNodeState state);
     void DestroyOverlay(object overlay);
     object? SpawnWorldObject(string path, Transform placement, bool visible);
-    int DestroySelection( IReadOnlyList<IActor>? actors = null, IReadOnlyList<object>? props = null, IReadOnlyList<ILight>? lights = null, IReadOnlyList<IVirtualCamera>? cameras = null, IReadOnlyList<object>? overlays = null);
 }

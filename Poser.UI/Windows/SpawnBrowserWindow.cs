@@ -117,7 +117,7 @@ public sealed class SpawnBrowserWindow : Window
         UserNotices notices,
         ReferenceImageSession referenceImages,
         global::Poser.Application.Library.IPoseLibraryService library,
-        Application.Library.ILibrarySceneActions libraryScene,
+        Application.Library.LibrarySceneActions libraryScene,
         IWorldAssetCatalog assets,
         global::Poser.Application.Appearance.ModelCatalog modelCatalog,
         IModelCatalogLoader modelLoader,
@@ -261,8 +261,7 @@ public sealed class SpawnBrowserWindow : Window
         // its WindowPadding and every full-bleed fill and rule is cut off
         // the edges (user 2026-08-11: "nothing is really reaching the
         // edge"). Same contract as MainWindow's shell.
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
+        FloatingSurface.PushPanelStyle();
 
         float width = SpawnBrowserView.MeasureWidth();
         Size = new Vector2(width, SpawnBrowserView.DesignHeight);
@@ -287,7 +286,7 @@ public sealed class SpawnBrowserWindow : Window
         }
     }
 
-    public override void PostDraw() => ImGui.PopStyleVar(2);
+    public override void PostDraw() => FloatingSurface.PopPanelStyle();
 
     public override void Draw() => DrawPortal();
 
@@ -657,7 +656,7 @@ public sealed class SpawnBrowserWindow : Window
     }
 
     private readonly global::Poser.Application.Library.IPoseLibraryService _library;
-    private readonly Application.Library.ILibrarySceneActions _libraryScene;
+    private readonly Application.Library.LibrarySceneActions _libraryScene;
     private readonly IWorldAssetCatalog _assets;
     private readonly global::Poser.Application.Appearance.ModelCatalog
         _modelCatalog;
@@ -897,7 +896,11 @@ public sealed class SpawnBrowserWindow : Window
 
     private void SpawnActor(ActorCreationRequest request, string label)
     {
-        var created = _creation.CreateActor(request);
+        SelectCreated(_creation.CreateActor(request), label);
+    }
+
+    private void SelectCreated(SceneCreationResult created, string label)
+    {
         if (created.Handle is { } handle) SelectSpawned(handle);
         else _notices.Report(new Outcome(false, created.Detail), label);
     }
@@ -909,16 +912,16 @@ public sealed class SpawnBrowserWindow : Window
         switch (action)
         {
             case SpawnActionId.NewActor:
-                SelectSpawned(_creation.CreateActor(new()).Handle);
+                SpawnActor(new(), label);
                 return;
             case SpawnActionId.NewActorCompanion:
-                SelectSpawned(_creation.CreateActor(new(ReserveCompanionSlot: true)).Handle);
+                SpawnActor(new(ReserveCompanionSlot: true), label);
                 return;
             case SpawnActionId.CloneActor:
             case SpawnActionId.CloneActorPosed:
                 if (SelectedActor() is { } source)
-                    SelectSpawned(_creation.Duplicate(SelectionId.ForActor(source.Id),
-                        withPose: action == SpawnActionId.CloneActorPosed).Handle);
+                    _pendingCreation.DuplicateAndSelect(SelectionId.ForActor(source.Id),
+                        withPose: action == SpawnActionId.CloneActorPosed, freezeActor: _configuration.Config.SpawnFrozen);
                 return;
             case SpawnActionId.Prop:
             {
@@ -1000,8 +1003,7 @@ public sealed class SpawnBrowserWindow : Window
                         SpawnActionId.OverlayStatus => OverlayNodeKind.Status,
                         _ => OverlayNodeKind.Talk,
                     });
-                if (result.Handle is { } overlay) SelectSpawned(overlay);
-                else _notices.Report(new Outcome(false, result.Detail), label);
+                SelectCreated(result, label);
                 return;
             }
             case SpawnActionId.LightSpot:
@@ -1015,7 +1017,7 @@ public sealed class SpawnBrowserWindow : Window
                     SpawnActionId.LightDirectional => LightKind.Directional,
                     _ => LightKind.Spot,
                 };
-                SelectSpawned(_creation.CreateLight(kind).Handle);
+                SelectCreated(_creation.CreateLight(kind), label);
                 return;
             case SpawnActionId.LightFromFile:
                 // The pane owns the dialog and the import's own selection; it
@@ -1028,12 +1030,7 @@ public sealed class SpawnBrowserWindow : Window
             {
                 var created = _creation.CreateCamera(
                     action == SpawnActionId.CameraFree ? CameraKind.Free : CameraKind.Game);
-                if (created.Handle is null)
-                {
-                    _notices.Report(new Outcome(false, created.Detail), label);
-                    return;
-                }
-                SelectSpawned(created.Handle);
+                SelectCreated(created, label);
                 return;
             }
             case SpawnActionId.CameraFromFile:

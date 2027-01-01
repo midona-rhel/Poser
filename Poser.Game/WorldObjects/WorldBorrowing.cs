@@ -15,28 +15,20 @@ using Poser.Game.Services;
 
 namespace Poser.Game.WorldObjects;
 
-/// <summary>Immediate release on the framework thread, preserving claim bookkeeping.
-/// Used when a larger synchronous entity command owns the dispatch boundary.</summary>
-public interface IWorldBorrowRelease
-{
-    WorldRelease ReleaseCurrent(SelectionId entity);
-}
-
-public sealed class WorldBorrowing : IWorldBorrowing, IWorldBorrowRelease, IDisposable
+public sealed class WorldBorrowing : IWorldBorrowing, IDisposable
 {
     private readonly IFramework _framework;
     private readonly IGPoseService _gpose;
     private readonly WorldActorDiscovery _actors;
     private readonly WorldActorSession _actorClaims;
     private readonly WorldObjectService _objects;
-    private readonly LightingService _lights;
+    private readonly ILightingService _lights;
     private readonly SceneLifecycleHistory _history;
     private readonly IEntityBindings _bindings;
     private readonly Poser.Game.Animation.AnimationSession _animation;
     private readonly ConfigurationService _config;
     private readonly WorldCandidateBook _book = new();
     private readonly Dictionary<WorldKinds, long> _refreshed = new();
-    private readonly WorldClaimBook _claims = new();
     private readonly List<(SessionGeneration? Session, PendingWorldAcquisition Attempt)> _pending = new();
     private readonly IPluginLog _log;
     private WorldCandidateEntry? _hovered;
@@ -46,25 +38,8 @@ public sealed class WorldBorrowing : IWorldBorrowing, IWorldBorrowRelease, IDisp
     private SessionGeneration? _session;
     public WorldSnapshot Snapshot => _book.Snapshot;
 
-    // Scene loading records one history step for the whole load.
-    internal IReadOnlyList<AdoptedWorldObject> Adopted => _objects.Adopted;
-    internal int Count => _objects.Count;
-    internal AdoptedWorldObject? Spawn(string path, Transform placement, bool visible, out string? detail) =>
-        _objects.Spawn(path, placement, visible, out detail);
-    internal AdoptedWorldObject? RestoreBorrowed(string path, Vector3 mapPosition, Transform placement, bool visible, out string? detail) =>
-        _objects.RestoreBorrowed(path, mapPosition, placement, visible, out detail);
-    internal WorldObjectState? BorrowedState(string path, Vector3 mapPosition) =>
-        _objects.FindBorrowed(path, mapPosition) is { } handle
-            ? new WorldObjectReleaseRestore(_objects).Read(handle) : null;
-    internal void RestoreState(AdoptedWorldObject handle, WorldObjectState state) =>
-        new WorldObjectReleaseRestore(_objects).Apply(handle, state);
-    internal bool Release(AdoptedWorldObject entity) => _objects.Release(entity);
-    internal bool IsLoading(AdoptedWorldObject entity) => _objects.IsLoading(entity);
-    internal void KeepUnloaded(AdoptedWorldObject entity) => _objects.KeepUnloaded(entity);
-    internal void ReleaseAll() => _objects.ReleaseAll();
-
     public WorldBorrowing(IFramework framework, IGPoseService gpose, WorldActorDiscovery actors,
-        WorldActorSession actorClaims, WorldObjectService objects, LightingService lights,
+        WorldActorSession actorClaims, WorldObjectService objects, ILightingService lights,
         SceneLifecycleHistory history, IEntityBindings bindings, Poser.Game.Animation.AnimationSession animation, ConfigurationService config,
         ISessionGenerationSource sessions, IPluginLog log)
     {
@@ -161,7 +136,7 @@ public sealed class WorldBorrowing : IWorldBorrowing, IWorldBorrowRelease, IDisp
             var pending = new PendingWorldAcquisition(result, entity =>
             {
                 if (entity.Actor is { } actor && _config.Config.SpawnFrozen) _animation.Pause(actor);
-                return new(WorldCommandStatus.Applied, _claims.Add(entity), entity);
+                return new(WorldCommandStatus.Applied, entity);
             }, detail => _log.Warning(detail));
             _pending.Add((_session, pending));
             return pending;
@@ -169,20 +144,10 @@ public sealed class WorldBorrowing : IWorldBorrowing, IWorldBorrowRelease, IDisp
         return pending == null ? failure ?? new(WorldCommandStatus.Refused) : await pending.Completion;
     }
 
-    public Task<WorldRelease> Release(SelectionId entity) =>
-        _framework.RunOnFrameworkThread(() => ((IWorldBorrowRelease)this).ReleaseCurrent(entity));
-
-    WorldRelease IWorldBorrowRelease.ReleaseCurrent(SelectionId entity)
+    public WorldRelease ReleaseCurrent(SelectionId entity)
     {
         if (!_framework.IsInFrameworkUpdateThread)
             throw new InvalidOperationException("World release must run on the framework thread.");
-        return _claims.Release(entity, ReleaseCore);
-    }
-    public Task<WorldRelease> Release(WorldClaimId claim) =>
-        _framework.RunOnFrameworkThread(() => _claims.Release(claim, ReleaseCore));
-
-    private WorldRelease ReleaseCore(SelectionId entity)
-    {
         if (_disposed) return new(WorldCommandStatus.Unavailable);
         if (entity is { Kind: SceneEntityKind.Actor, Actor: { } actorId })
         {
@@ -192,7 +157,7 @@ public sealed class WorldBorrowing : IWorldBorrowing, IWorldBorrowRelease, IDisp
         }
         if (entity.WorldObject is { } objectId)
         {
-            var obj = _bindings.Resolve(objectId).Value;
+            var obj = _bindings.Resolve(objectId).Value as AdoptedWorldObject;
             if (obj == null || !obj.IsValid) return new(WorldCommandStatus.AlreadyReleased);
             return _history.ReleaseWorldObject(obj)
                 ? new(WorldCommandStatus.Applied)
@@ -202,7 +167,7 @@ public sealed class WorldBorrowing : IWorldBorrowing, IWorldBorrowRelease, IDisp
         {
             var light = _bindings.Resolve(lightId).Value;
             if (light == null || !light.IsValid) return new(WorldCommandStatus.AlreadyReleased);
-            if (light.Ownership == LightOwnership.Spawned) return new(WorldCommandStatus.Refused, "That light is not borrowed.");
+            if (light.Ownership != LightOwnership.World) return new(WorldCommandStatus.Refused, "Only captured world lights can be released.");
             _history.DestroyLight(light);
             return !_lights.Lights.Contains(light) ? new(WorldCommandStatus.Applied)
                 : new(WorldCommandStatus.Refused, "The world light could not be released.");
@@ -219,17 +184,17 @@ public sealed class WorldBorrowing : IWorldBorrowing, IWorldBorrowRelease, IDisp
         if (_hoveredId == candidate) return;
         _hovered?.Highlight?.Invoke(false);
         _hovered = null; _hoveredId = null;
-        if (candidate is { } id && _book.TryGet(id, out var entry) && entry.Valid())
+        if (candidate is { } id && _book.TryGet(id, out var entry) && entry.Highlight is { } highlight && entry.Valid())
         {
-            entry.Highlight?.Invoke(true);
+            highlight(true);
             _hovered = entry; _hoveredId = id;
         }
     }
 
     private void Tick(IFramework framework)
     {
-        ReconcileSession();
-        AdvanceAcquisitions();
+        if (_session != null) ReconcileSession();
+        if (_pending.Count != 0) AdvanceAcquisitions();
     }
 
     private void AdvanceAcquisitions()
@@ -244,12 +209,13 @@ public sealed class WorldBorrowing : IWorldBorrowing, IWorldBorrowRelease, IDisp
         var session = _sessions.ActiveSessionGeneration;
         if (_session != session)
         {
-            HighlightCore(null); _book.Clear(); _claims.Clear(); _refreshed.Clear();
+            HighlightCore(null); _book.Clear(); _refreshed.Clear();
             _session = session;
         }
     }
     public void Dispose()
     {
+        if (_disposed) return;
         _disposed = true;
         _framework.Update -= Tick;
         _ = _framework.RunOnFrameworkThread(() =>
@@ -257,7 +223,7 @@ public sealed class WorldBorrowing : IWorldBorrowing, IWorldBorrowRelease, IDisp
             AdvanceAcquisitions();
             if (_pending.Count != 0)
                 _log.Warning("World borrowing cleanup remains owned by native services during shutdown.");
-            HighlightCore(null); _book.Clear(); _claims.Clear();
+            HighlightCore(null); _book.Clear();
         });
     }
 }

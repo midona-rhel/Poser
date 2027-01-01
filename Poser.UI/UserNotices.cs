@@ -41,10 +41,7 @@ public sealed class UserNotices : global::Poser.Application.Presentation.IUserNo
     /// refused, but the user should know what happened.</summary>
     public void Note(string message) => Post(message, NotificationType.Info);
 
-    /// <summary>A failure posted as a whole sentence, with no control to
-    /// name. Only two callers need it: the Scene page's finished save or load
-    /// notice, and an expression the game dropped after a redraw. Everything
-    /// a person clicks reports through <see cref="Report"/>.</summary>
+    /// <summary>Reports a failure that occurs after the original action has returned.</summary>
     public void Failed(string message) => Post(message, NotificationType.Error);
 
     /// <summary>Logic below the interface reports refusals as whole

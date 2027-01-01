@@ -83,21 +83,15 @@ public class BonePoseInfo
 
         var delta = FilterDelta(CalculateDiff(newTransform, original), applyTo);
 
-        // Find or create stack entry with matching propagation
-        var transformIndex = GetTransformIndex(prop, layer: null, forceNewStack || !drivesIk);
+        // A refused edit must not leave an empty stack behind.
+        bool extend = !forceNewStack && drivesIk && _stacks.Count > 0 &&
+            _stacks[^1] is { Layer: null, IkTransform: null } previous && previous.PropagateComponents == prop;
+        var finalTransform = CombineTransforms(extend ? _stacks[^1].Transform : Transform.Zero, delta);
+        if (!TransformMath.IsFinite(finalTransform)) return null;
 
-        // Get existing transform at this index
-        var existing = _stacks[transformIndex].Transform;
-
-        // Combine with existing delta
-        var finalTransform = CombineTransforms(existing, delta);
-
-        // Never allow a bad native/editor frame into the persistent stack.
-        if (!TransformMath.IsFinite(finalTransform))
-            return null;
-
-        _stacks[transformIndex] = new BonePoseTransformInfo(prop, finalTransform,
-            IkTransform: drivesIk ? (Transform?)null : Transform.Zero);
+        var entry = new BonePoseTransformInfo(prop, finalTransform, IkTransform: drivesIk ? null : Transform.Zero);
+        if (extend) _stacks[^1] = entry;
+        else _stacks.Add(entry);
         return finalTransform;
     }
 
@@ -137,47 +131,6 @@ public class BonePoseInfo
         return false;
     }
 
-    private int GetTransformIndex(
-        TransformComponents components, string? layer, bool forceNewStack = false)
-    {
-        var identityDelta = new Transform
-        {
-            Position = Vector3.Zero,
-            Rotation = Quaternion.Identity,
-            Scale = Vector3.Zero
-        };
-
-        if (_stacks.Count == 0)
-        {
-            _stacks.Add(new BonePoseTransformInfo(components, identityDelta, layer));
-            return 0;
-        }
-
-        if (layer == null)
-        {
-            if (forceNewStack)
-            {
-                _stacks.Add(new BonePoseTransformInfo(components, identityDelta, null));
-                return _stacks.Count - 1;
-            }
-            var lastEntry = _stacks[^1];
-            if (lastEntry.Layer == null && lastEntry.PropagateComponents == components
-                && lastEntry.IkTransform == null)
-                return _stacks.Count - 1;
-        }
-        else
-        {
-            for (var i = 0; i < _stacks.Count; i++)
-            {
-                if (_stacks[i].Layer == layer)
-                    return i;
-            }
-        }
-
-        _stacks.Add(new BonePoseTransformInfo(components, identityDelta, layer));
-        return _stacks.Count - 1;
-    }
-
     /// <summary>Public delta convention (position additive, rotation Conjugate(original)*new, scale additive).</summary>
     public static Transform Diff(Transform newTransform, Transform original) => CalculateDiff(newTransform, original);
 
@@ -212,8 +165,10 @@ public class BonePoseInfo
         if (string.IsNullOrWhiteSpace(layer) || !TransformMath.IsFinite(absoluteDelta))
             return false;
 
-        var transformIndex = GetTransformIndex(propagation, layer);
-        _stacks[transformIndex] = new BonePoseTransformInfo(propagation, absoluteDelta, layer, frame);
+        var entry = new BonePoseTransformInfo(propagation, absoluteDelta, layer, frame);
+        int index = _stacks.FindIndex(item => item.Layer == layer);
+        if (index >= 0) _stacks[index] = entry;
+        else _stacks.Add(entry);
         return true;
     }
 

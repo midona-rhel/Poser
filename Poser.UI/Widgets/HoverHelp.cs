@@ -216,7 +216,7 @@ public static class HoverHelp
         Color = ActiveTheme.Text,
     };
     private static void DrawRun(
-        ImDrawListPtr drawList, Vector2 position, string text, in TextStyle style)
+        ImDrawListPtr drawList, Vector2 position, string text, in TextStyle style, float wrapWidth = 0f)
     {
         float size = style.Size ?? ActiveTheme.Typography.BodySize;
         var font = FontRegistry.Resolve(
@@ -226,12 +226,12 @@ public static class HoverHelp
         try
         {
             drawList.AddText(
-                position,
+                ImGui.GetFont(), ImGui.GetFontSize(), position,
                 ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(
                     style.Color ?? ActiveTheme.Text)),
                 text.IsNormalized(NormalizationForm.FormC)
                     ? text
-                    : text.Normalize(NormalizationForm.FormC));
+                    : text.Normalize(NormalizationForm.FormC), wrapWidth);
         }
         finally
         {
@@ -264,9 +264,30 @@ public static class HoverHelp
             badgesW += help.ContentGap * scale + badgeWidths[i];
         }
         float border = help.BorderWidth * scale;
-        float cardW = 2f * border + help.PaddingX * scale
-            + textSize.X + badgesW + help.PaddingX * scale;
+        float chrome = 2f * (border + help.PaddingX * scale) + badgesW;
+        float limit = MathF.Min(ActiveTheme.Page.MaximumContentWidth * scale,
+            ImGui.GetIO().DisplaySize.X - chrome);
+        float wrapWidth = 0f;
         float cardH = help.CardHeight * scale;
+        if (c.Position == null && (textSize.X > limit || c.Text.Contains('\n')))
+        {
+            // Use the same font and wrap width for measurement and foreground drawing.
+            var font = FontRegistry.Resolve(contentStyle.Family, FontWeight.Regular,
+                ActiveTheme.Typography.BodySize);
+            bool pushed = font is { Available: true };
+            if (pushed) font!.Push();
+            try
+            {
+                wrapWidth = MathF.Max(1f, limit);
+                textSize = ImGui.CalcTextSize(c.Text, false, wrapWidth);
+                cardH += MathF.Max(0f, textSize.Y - ImGui.GetTextLineHeight());
+            }
+            finally
+            {
+                if (pushed) font!.Pop();
+            }
+        }
+        float cardW = chrome + textSize.X;
         float offset = help.TargetOffset * scale;
         var pos = c.Position ?? FloatingSurface.PlaceSide(
             c.Side,
@@ -305,7 +326,7 @@ public static class HoverHelp
 
         DrawRun(fg, new Vector2(x, InkSeatY(
                 pos.Y, cardH, textSize.Y, contentStyle)),
-            c.Text, contentStyle);
+            c.Text, contentStyle, wrapWidth);
         x += textSize.X;
 
         for (int i = 0; i < keys.Length; i++)

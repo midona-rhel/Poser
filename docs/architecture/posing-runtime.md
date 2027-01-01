@@ -21,6 +21,8 @@ An actor is identified by its game object id together with its place in the obje
 
 An actor Poser spawns has two different numbers. One is the slot the game's client-object manager gave it, used to delete it. The other is its place in the object table, used for the 201 to 439 check. Never use one for the other.
 
+When Poser duplicates an actor, `SpawnTransaction` checks both actors before copying the collection and again before copying the appearance on the next frame. It compares each slot, address, entity id and destruction count with the original values. If the source disappears or its slot is reused, Poser removes only the duplicate it still owns.
+
 Poser can also bring a character from the world into the scene. It works on that character directly. When the character is released, or GPose ends, Poser puts its body back where it stood and gives back its visibility; the game's own animation then takes over its pose again.
 
 ## How a pose is applied each frame
@@ -31,6 +33,8 @@ Every frame the game animates each skeleton. Poser hooks the game's bone physics
 2. Refreshes the skeleton's positions.
 3. Reattaches the partial skeletons (such as the face and hair) to the body.
 4. Refreshes the positions again.
+
+Poser runs each requested bone action once. Pose imports and actor restoration find bones by partial and name on the current skeleton. An IK bake uses indices and an export reads cached transforms, so both require the original skeleton build. Each request gets its own completion callback even when the UI is hidden and no display caches need copying. An interrupted update refuses the request.
 
 Bone edits are stored by actor, equipment slot and bone name (`SkeletonKey`, `PoseStackStore`), not by the game's skeleton object. When a redraw gives the actor a new skeleton, the next frame applies the same edits to it. A bone name the new skeleton does not have is skipped.
 
@@ -66,6 +70,8 @@ The profile comes from `IntegrationOwnership.CaptureBodyProfile`: the one Poser 
 - Props, map objects and effects that Poser creates are freed only through `OwnedSceneObjectLifetime` in `Poser.Game/Natives`. Spawned actors are deleted through the game's client-object manager instead, and borrowed map objects are given back, never freed.
 
 ## Waiting for a redraw
+
+Changing the model id temporarily stops the game drawing the actor. `ActorModelControl` refuses the change unless it can check the actor’s identity and enable drawing again on a later frame. Keeping the same model id requires no redraw.
 
 When Poser asks Penumbra to redraw an actor and must wait for it to finish (`ActorRedrawBarrier`, `PenumbraRedrawRuntime`), it listens for Penumbra's "redrawn" notice before asking. It then waits until the actor has its new body and skeleton. A body that can already be drawn is not enough. If the actor goes away, Penumbra is unloaded, or the wait times out, the redraw counts as failed.
 

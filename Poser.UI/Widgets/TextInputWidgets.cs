@@ -127,17 +127,13 @@ public static class TextInputWidgets
             ImGui.BeginDisabled();
         }
 
-        // A plain field's dark fill, drawn at the real box. It is drawn after
-        // disabling starts, so it dims with the rest. ImGui's own box is made
-        // transparent below, so the moved-up field draws no box of its own.
-        // A search field has no fill.
-        if (!search)
-            draw.AddRectFilled(
-                boxMin,
-                boxMax,
-                ImGui.ColorConvertFloat4ToU32(
-                    ColorEx.ApplyAlpha(theme.Chrome.InputWell)),
-                radius);
+        // ImGui draws the text with a vertical offset. Draw the background at the original bounds.
+        draw.AddRectFilled(
+            boxMin,
+            boxMax,
+            ImGui.ColorConvertFloat4ToU32(
+                ColorEx.ApplyAlpha(search ? theme.Chrome.WeakOverlay : theme.Chrome.InputWell)),
+            radius);
         ImGui.PushStyleColor(ImGuiCol.FrameBg, Vector4.Zero);
         ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, Vector4.Zero);
         ImGui.PushStyleColor(ImGuiCol.FrameBgActive, Vector4.Zero);
@@ -220,16 +216,14 @@ public static class TextInputWidgets
         ImGui.PopStyleVar(3);
         ImGui.PopStyleColor(6);
 
-        // Plain fields keep the same border when focused; search fields have no border.
-        if (!search)
-            draw.AddRect(
-                boxMin,
-                boxMax,
-                ImGui.ColorConvertFloat4ToU32(
-                    ColorEx.ApplyAlpha(theme.Chrome.ControlBorder)),
-                radius,
-                ImDrawFlags.None,
-                border);
+        draw.AddRect(
+            boxMin,
+            boxMax,
+            ImGui.ColorConvertFloat4ToU32(
+                ColorEx.ApplyAlpha(ImGui.IsItemActive() ? theme.Accent : theme.Chrome.ControlBorder)),
+            radius,
+            ImDrawFlags.None,
+            border);
 
         if (search)
         {

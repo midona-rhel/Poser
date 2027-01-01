@@ -44,6 +44,7 @@ public sealed class UiContext : IDisposable
     internal readonly HoverHelp.HelpState Help = new();
     internal readonly DialogWidgets.DialogState Dialogs = new();
     internal readonly PageForm.SectionState Sections = new();
+    internal uint? ResetControl;
     internal readonly AxisWellWidgets.AxisEditState AxisEdit = new();
     internal readonly TextInputWidgets.RefocusState Refocus = new();
     internal readonly WindowMovement.TitleDragState TitleDrag = new();

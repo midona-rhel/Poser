@@ -158,7 +158,7 @@ internal static class McdfWriter
 
     public static IntegrationValue<McdfWriteStats> Write(
         string destination,
-        McdfExportContent content,
+        McdfExportContent content, McdfLimits limits, bool createOnly,
         Action<McdfProgressStep> progress,
         CancellationToken cancellation)
     {
@@ -168,25 +168,21 @@ internal static class McdfWriter
         SafeFileHandle? destinationHandle = null;
         string? destinationBackupPath = null;
         bool destinationBackedUp = false;
-        bool destinationBackupDeleted = false;
+        bool cancelled = false;
         IntegrationValue<McdfWriteStats> result =
             IntegrationValue<McdfWriteStats>.Fail(
                 "Writing the package failed unexpectedly.");
         string fullDestination = string.Empty;
-        bool destinationExisted = false;
         try
         {
             fullDestination = Path.GetFullPath(destination);
-            destinationExisted = File.Exists(fullDestination);
-            string? destinationIdentity = null;
-            if (destinationExisted)
+            if (File.Exists(fullDestination))
             {
-                destinationHandle =
-                    McdfPlatformFileOwnership.OpenDestinationForCommit(fullDestination);
-                destinationIdentity = McdfPlatformFileOwnership.TryGetIdentity(destinationHandle);
-                if (destinationIdentity == null)
-                    throw new WriteFailureException(
-                        "The existing destination identity could not be verified.");
+                if (createOnly)
+                    throw new WriteFailureException("A file already exists at the export destination.");
+                destinationHandle = McdfPlatformFileOwnership.OpenDestinationForCommit(fullDestination);
+                if (McdfPlatformFileOwnership.Revision(destinationHandle) == null)
+                    throw new WriteFailureException("The existing destination could not be verified.");
             }
             // Pass 1 — the header lists every payload before the payloads
             // themselves, deduplicated by their MCDF hash (BLAKE3, as current
@@ -196,11 +192,9 @@ internal static class McdfWriter
                 McdfWireFile Entry, string LocalPath, McdfExportSourceObservation Source)>(
                 StringComparer.OrdinalIgnoreCase);
             var order = new List<string>();
-            long totalBytes = 0;
             foreach (var file in content.Files)
             {
-                if (cancellation.IsCancellationRequested)
-                    throw new WriteFailureException("The export was cancelled.");
+                cancellation.ThrowIfCancellationRequested();
                 var source = file.Source ?? CaptureSource(file.LocalPath, cancellation);
                 // McdfWireFile.Length is the format's int32 length field.
                 if (source.Length > int.MaxValue)
@@ -222,7 +216,6 @@ internal static class McdfWriter
                         Hash = digest,
                     }, file.LocalPath, source);
                     order.Add(digest);
-                    totalBytes += source.Length;
                 }
             }
 
@@ -244,12 +237,16 @@ internal static class McdfWriter
                 Files = order.Select(digest => byHash[digest].Entry).ToList(),
                 FileSwaps = swapEntries,
             };
+            if (McdfPackageValidator.Validate(data, limits, out long totalBytes) is { } refusal)
+                throw new WriteFailureException(refusal);
             var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(data, McdfWire.JsonOptions);
+            if (jsonBytes.Length > McdfWire.MaxJsonBytes)
+                throw new WriteFailureException("The package header is too large to import.");
 
             // Pass 2 — claim a unique same-directory temp path exclusively,
             // then write header + payloads before the atomic destination step.
             ownedOutput = CreateOwnedTemporary(
-                Path.GetFullPath(destination), out temporary);
+                fullDestination, out temporary);
             // Normal LZ4: high compression is several times slower and barely
             // shrinks game files, whose textures are already compressed. Readers
             // decode both the same way.
@@ -271,8 +268,7 @@ internal static class McdfWriter
                 var chunk = new byte[McdfWire.ChunkSize];
                 foreach (var digest in order)
                 {
-                    if (cancellation.IsCancellationRequested)
-                        throw new WriteFailureException("The export was cancelled.");
+                    cancellation.ThrowIfCancellationRequested();
                     var source = byHash[digest].Source;
                     using var input = OpenValidatedSource(
                         byHash[digest].LocalPath, source, cancellation, out string? sourceError);
@@ -286,8 +282,7 @@ internal static class McdfWriter
                     int got;
                     while ((got = input.Read(chunk, 0, chunk.Length)) > 0)
                     {
-                        if (cancellation.IsCancellationRequested)
-                            throw new WriteFailureException("The export was cancelled.");
+                        cancellation.ThrowIfCancellationRequested();
                         copied.Append(chunk.AsSpan(0, got));
                         writer.Write(chunk, 0, got);
                         written += got;
@@ -312,40 +307,15 @@ internal static class McdfWriter
             }
 
             ownedOutput.Flush(flushToDisk: true);
-            if (destinationExisted)
-            {
-                if (!File.Exists(fullDestination)
-                    || destinationHandle == null
-                    || !string.Equals(
-                        McdfPlatformFileOwnership.TryGetIdentity(destinationHandle),
-                        destinationIdentity,
-                        StringComparison.Ordinal))
-                    throw new WriteFailureException(
-                        "The existing destination changed before commit; the export was refused.");
-                cancellation.ThrowIfCancellationRequested();
-                destinationBackupPath = CreateDestinationBackupPath(fullDestination);
-                try
-                {
-                    McdfPlatformFileOwnership.CommitExactHandle(
-                        destinationHandle, destinationBackupPath, replaceExisting: false);
-                }
-                catch (Exception ex)
-                {
-                    throw new WriteFailureException(
-                        $"The admitted destination could not be moved to its owned backup: {ex.Message}");
-                }
-                destinationBackedUp = true;
-                if (File.Exists(fullDestination))
-                    throw new WriteFailureException(
-                        "A foreign destination appeared during the commit transaction; "
-                        + "the export was refused.");
-            }
-            else if (File.Exists(fullDestination))
-            {
-                throw new WriteFailureException(
-                    "A destination appeared before commit; the export was refused.");
-            }
+            // After the first rename, finish the replacement or restore the original.
             cancellation.ThrowIfCancellationRequested();
+            if (destinationHandle != null)
+            {
+                destinationBackupPath = CreateDestinationBackupPath(fullDestination);
+                McdfPlatformFileOwnership.CommitExactHandle(
+                    destinationHandle, destinationBackupPath, replaceExisting: false);
+                destinationBackedUp = true;
+            }
             McdfPlatformFileOwnership.CommitExactHandle(
                 ownedOutput.SafeFileHandle, fullDestination, replaceExisting: false);
             moved = true;
@@ -356,8 +326,7 @@ internal static class McdfWriter
         }
         catch (OperationCanceledException)
         {
-            result = IntegrationValue<McdfWriteStats>.Fail(
-                "The export was cancelled.");
+            cancelled = true;
         }
         catch (WriteFailureException ex)
         {
@@ -370,30 +339,24 @@ internal static class McdfWriter
         }
         finally
         {
-            if (destinationBackedUp && moved && destinationHandle != null)
+            if (destinationBackedUp && destinationHandle != null)
             {
                 try
                 {
-                    McdfPlatformFileOwnership.MarkDeleteOnClose(destinationHandle);
-                    destinationBackupDeleted = true;
+                    if (moved)
+                        McdfPlatformFileOwnership.MarkDeleteOnClose(destinationHandle);
+                    else
+                        McdfPlatformFileOwnership.CommitExactHandle(
+                            destinationHandle, fullDestination, replaceExisting: false);
                 }
-                catch (Exception cleanupError)
+                catch (Exception ex)
                 {
-                    string original = result.Detail
-                        ?? "The export completed, but destination cleanup failed.";
+                    string detail = moved
+                        ? "The export completed but the backup could not be removed."
+                        : $"{result.Detail} The original could not be restored.";
                     result = IntegrationValue<McdfWriteStats>.Fail(
-                        $"{original} Destination backup cleanup also failed: "
-                        + $"{cleanupError.Message} The owned backup was retained at "
-                        + $"{destinationBackupPath} for manual cleanup.");
+                        $"{detail} The previous file remains at {destinationBackupPath}. {ex.Message}");
                 }
-            }
-            else if (destinationBackedUp && !destinationBackupDeleted)
-            {
-                string original = result.Detail
-                    ?? "Writing the package failed.";
-                result = IntegrationValue<McdfWriteStats>.Fail(
-                    $"{original} The exact admitted destination was retained at "
-                    + $"{destinationBackupPath} as recovery evidence.");
             }
             if (!moved && ownedOutput != null)
             {
@@ -403,8 +366,8 @@ internal static class McdfWriter
                 }
                 catch (Exception cleanupError)
                 {
-                    string original = result.Detail
-                        ?? "Writing the package failed.";
+                    string? original = cancelled ? "The export was cancelled." : result.Detail;
+                    cancelled = false;
                     result = IntegrationValue<McdfWriteStats>.Fail(
                         $"{original} Exact temporary cleanup also failed: "
                         + $"{cleanupError.Message} The owned temporary file "
@@ -414,6 +377,8 @@ internal static class McdfWriter
             ownedOutput?.Dispose();
             destinationHandle?.Dispose();
         }
+        if (cancelled)
+            throw new OperationCanceledException(cancellation);
         return result;
     }
 
@@ -469,7 +434,7 @@ internal static class McdfWriter
         {
             cancellation.ThrowIfCancellationRequested();
             string fullPath = Path.GetFullPath(localPath);
-            string? realPath = ResolveRealPath(fullPath);
+            string? realPath = Files.FileLocation.ResolveRealPath(fullPath);
             if (realPath == null || !McdfPlatformFileOwnership.PathsEqual(realPath, expected.CanonicalPath))
             {
                 error = $"{localPath} changed its canonical path while exporting.";
@@ -524,7 +489,7 @@ internal static class McdfWriter
         string localPath, CancellationToken cancellation)
     {
         string fullPath = Path.GetFullPath(localPath);
-        string realPath = ResolveRealPath(fullPath)
+        string realPath = Files.FileLocation.ResolveRealPath(fullPath)
             ?? throw new IOException($"{localPath} could not be resolved for export.");
         using var input = new FileStream(
             realPath, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -550,48 +515,6 @@ internal static class McdfWriter
         }
         cancellation.ThrowIfCancellationRequested();
         return hash.Finish();
-    }
-
-    /// <summary>Resolves every reparse point in a path, including
-    /// intermediate directories, and restarts from each final target.</summary>
-    private static string? ResolveRealPath(string fullPath)
-    {
-        var separators = new[]
-        {
-            Path.DirectorySeparatorChar,
-            Path.AltDirectorySeparatorChar,
-        };
-        string path = fullPath;
-        for (int pass = 0; pass < 8; pass++)
-        {
-            string? root = Path.GetPathRoot(path);
-            if (string.IsNullOrEmpty(root))
-                return null;
-            string current = root;
-            bool jumped = false;
-            foreach (var segment in path[root.Length..]
-                .Split(separators, StringSplitOptions.RemoveEmptyEntries))
-            {
-                current = Path.Combine(current, segment);
-                FileSystemInfo info = Directory.Exists(current)
-                    ? new DirectoryInfo(current)
-                    : new FileInfo(current);
-                if (info.LinkTarget == null)
-                    continue;
-                var resolved = info.ResolveLinkTarget(returnFinalTarget: true);
-                if (resolved == null)
-                    return null;
-                var remainder = path[current.Length..].TrimStart('\\', '/');
-                path = remainder.Length == 0
-                    ? resolved.FullName
-                    : Path.Combine(resolved.FullName, remainder);
-                jumped = true;
-                break;
-            }
-            if (!jumped)
-                return path;
-        }
-        return null;
     }
 
     private static bool EscapesRoot(string relative) =>

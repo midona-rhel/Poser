@@ -19,7 +19,7 @@ public class BepuIkCollisionTests(Xunit.ITestOutputHelper output)
             [floor], [floor, remote], [floor, remote with { Transform = remote.Transform with { Scale = new(2) } }],
             [remote, floor], [floor], [floor with { Transform = floor.Transform with { Scale = new(9, 1, 9) } }] })
         {
-            var geometry = obstacles.Select(p => new ColliderGeometry(p)).ToArray();
+            var geometry = obstacles.Select(p => (p.Shape == IkColliderShape.Box ? 1 : 2, p)).ToArray();
             var positions = rest.ToArray();
             for (int frame = 0; frame < 240; frame++)
             {
@@ -38,18 +38,18 @@ public class BepuIkCollisionTests(Xunit.ITestOutputHelper output)
         // Captured hanging straight down; the user holds the end up and out.
         var rest = Enumerable.Range(0, 21).Select(i => new Vector3(0, 2 - i * .1f, 0)).ToArray();
         var held = Enumerable.Range(0, 21).Select(i => new Vector3(i * .07f, 2 - i * .07f, 0)).ToArray();
-        var remote = new ColliderGeometry(new IkCollider { Shape = IkColliderShape.Sphere,
-            Transform = new(new(10, 0, 0), Quaternion.Identity, Vector3.One) });
+        var remote = new IkCollider { Shape = IkColliderShape.Sphere,
+            Transform = new(new(10, 0, 0), Quaternion.Identity, Vector3.One) };
         using var state = new BepuIkCollisionState();
         var positions = held.ToArray();
-        state.Solve(positions, 20, [remote], .02f, -Vector3.UnitY, rest);
+        state.Solve(positions, 20, [(1, remote)], .02f, -Vector3.UnitY, rest);
         Assert.True(Vector3.Distance(positions[^1], held[^1]) < .02f, $"Handle started at {positions[^1]}, held at {held[^1]}");
     }
 
-    [Theory]
-    [InlineData(true, true, 50)]
-    public void CylinderWrapSurvivesTargetAndColliderDragging(bool rope, bool moveCollider, int links)
+    [Fact]
+    public void CylinderWrapSurvivesTargetAndColliderDragging()
     {
+        const int links = 50;
         var source = Enumerable.Range(0, links + 1).Select(i =>
         {
             float angle = MathF.PI + i * MathF.PI / links;
@@ -62,12 +62,12 @@ public class BepuIkCollisionTests(Xunit.ITestOutputHelper output)
         {
             float angle = frame * MathF.PI / 180;
             var geometry = new ColliderGeometry(new() { Shape = IkColliderShape.Cylinder,
-                Transform = new(new(moveCollider ? .1f * MathF.Sin(angle) : 0, 0, 0), Quaternion.Identity, new(1, 10, 1)) });
+                Transform = new(new(.1f * MathF.Sin(angle), 0, 0), Quaternion.Identity, new(1, 10, 1)) });
             var target = new Vector3(1.5f * MathF.Cos(angle), 0, 1.5f * MathF.Sin(angle));
             var positions = source.ToArray();
             positions[^1] = target;
             if (frame > 0) timer.Start();
-            state.Solve(positions, links, [geometry], .04f, rope ? -Vector3.UnitY : null, source);
+            state.Solve(positions, links, [(1, geometry.Description)], .04f, -Vector3.UnitY, source);
             timer.Stop();
             Assert.True(Vector3.Distance(source[0], positions[0]) < .002f, $"Root moved at {frame}: {positions[0]}");
             if (frame <= 135)
@@ -83,7 +83,7 @@ public class BepuIkCollisionTests(Xunit.ITestOutputHelper output)
             previous = positions;
         }
         Assert.True(previous.Any(p => p.Z < -.54f), $"Lowest wrapped point: {previous.Min(p => p.Z)}");
-        output.WriteLine($"{links} links, Rope={rope}: {timer.Elapsed.TotalMilliseconds / 150:F3} ms/solve (headless, warm)");
+        output.WriteLine($"{links} links: {timer.Elapsed.TotalMilliseconds / 150:F3} ms/solve (headless, warm)");
     }
 
     [Theory]
@@ -105,7 +105,7 @@ public class BepuIkCollisionTests(Xunit.ITestOutputHelper output)
             for (int frame = 0; frame < 120; frame++)
             {
                 positions = source.ToArray();
-                state.Solve(positions, 20, [geometry], radius, -Vector3.UnitY, source);
+                state.Solve(positions, 20, [(1, geometry.Description)], radius, -Vector3.UnitY, source);
             }
             for (int i = 0; i < 20; i++)
             {

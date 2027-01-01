@@ -28,7 +28,7 @@ public sealed class EntityRemovalDialog
 
     public void ConfirmDestroyAllLights()
     {
-        var lights = _scene.Snapshot.Lights.ToArray();
+        var lights = _scene.Snapshot.Lights.Where(light => light.Ownership != LightOwnership.GPose).ToArray();
         if (lights.Length == 0)
             return;
         int spawned = lights.Count(light => light.Ownership == LightOwnership.Spawned);
@@ -57,8 +57,8 @@ public sealed class EntityRemovalDialog
         var ids = _scene.Snapshot.Props.Select(prop => SelectionId.ForProp(prop.Id)).ToArray();
         if (ids.Length == 0)
             return;
-        _bulkDestroyTitle = "Destroy all objects?";
-        _bulkDestroyDescription = $"Are you sure?\nDestroy {ids.Length} spawned objects.\nBorrowed world scenery will be kept.";
+        _bulkDestroyTitle = "Destroy all props?";
+        _bulkDestroyDescription = $"Are you sure?\nDestroy {ids.Length} spawned props.\nBorrowed world scenery will be kept.";
         _bulkDestroy = () => _ = _actions.Remove(ids);
         _bulkDestroyOpen = true;
     }

@@ -2,10 +2,9 @@ using Poser.Domain.Transforms;
 
 namespace Poser.UI;
 
-/// <summary>The actor transform the inspector's Copy last took. One per
-/// plugin load, so every inspector — the main one and each pop-out's —
-/// pastes what any of them copied.</summary>
+/// <summary>Inspectors share copied transforms. Bone coordinates are relative to the model and actor coordinates are relative to the world.</summary>
 public sealed class TransformClipboard
 {
-    public Transform? Copied { get; set; }
+    public Transform? Actor { get; set; }
+    public Transform? Bone { get; set; }
 }

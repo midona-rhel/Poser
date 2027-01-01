@@ -1,25 +1,9 @@
 using System;
-using System.Collections.Generic;
-using System.Globalization;
-using System.Linq;
-using System.Numerics;
-using System.Threading.Tasks;
-using Dalamud.Bindings.ImGui;
-using Dalamud.Interface.Utility;
-using Dalamud.Interface.Windowing;
-using Poser.Application.Scene;
-using Poser.Application.Selection;
 using Poser.Domain.Identity;
-using Poser.Domain.Presentation;
 using Poser.Domain.Scene;
-using Poser.Domain.Transforms;
-using Poser.Domain.Companions;
-using Poser.UI.Controls;
-using Poser.UI.Views;
 
 namespace Poser.UI;
 
-/// <summary>Per-entity verbs: playing, night, visible, destroy, and the selection forms of each.</summary>
 public partial class MainWindow
 {
     private bool ResolveExactActor(ActorId actorId) => _actorControl.Read(actorId) != null;
@@ -28,45 +12,6 @@ public partial class MainWindow
         ResolveExactActor(actorId)
             ? _scene.Snapshot.FindActor(actorId)
             : null;
-
-    private bool? PlayingOf(SelectionId id) => _playback.ReadPlaying(id);
-    private void SetPlaying(SelectionId id, bool playing) => _playback.SetPlaying(id, playing);
-    private void SetNight(SelectionId id, bool night) => _playback.SetNight(id, night);
-
-    private bool? IsEntityVisible(SelectionId id)
-        => _selectedEntities.ReadVisibility(id);
-
-    private int SetEntityVisible(SelectionId id, bool visible) =>
-        _entityActions.SetVisibility([id], visible);
-
-    private void SetSelectionVisible(bool visible) =>
-        _entityActions.SetVisibility(_selection.Selected.ToArray(), visible);
-
-    /// <summary>One animation state for every selected actor.</summary>
-    private void SetSelectionPaused(bool paused)
-    {
-        foreach (var id in _selection.Selected)
-            SetPlaying(id, !paused);
-    }
-
-    /// <summary>Destroys the whole selection, each kind through its own
-    /// lifetime rules: actors despawn when the service permits it, spawned
-    /// lights destroy while borrowed ones release, the default camera
-    /// stays, borrowed objects go back to the map.</summary>
-    private async void DestroySelection()
-    {
-        var selected = _selection.Selected.ToArray();
-        await RemoveEntitiesSafely(selected);
-    }
-
-    private async Task<int?> RemoveEntitiesSafely(
-        IReadOnlyList<SelectionId> ids,
-        Action? onRemoved = null)
-    {
-        var removed = await _entityActions.Remove(ids);
-        if (removed > 0) onRemoved?.Invoke();
-        return removed;
-    }
 
     /// <summary>The selection's actor, if any — the recenter button's
     /// target.</summary>

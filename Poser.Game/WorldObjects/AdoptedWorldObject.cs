@@ -178,7 +178,7 @@ public sealed class AdoptedWorldObject : IWorldObject
 
     /// <summary>The colour, when the user tinted it: a VFX's colour
     /// multiplier, a BG object's stain dye. Null leaves the file's own
-    /// colours alone (a BG object that WAS dyed clears back to white).
+    /// colours alone (clearing dye restores the original stain).
     /// </summary>
     public Vector3? Tint
     {
@@ -223,6 +223,8 @@ public sealed class AdoptedWorldObject : IWorldObject
     /// <summary>The adopted original's own state, put back on release.
     /// </summary>
     internal bool? InitialNightState;
+    internal uint? InitialStain;
+    internal bool StainPending;
 
     internal VfxStateSnapshot? InitialVfxSnapshot;
 

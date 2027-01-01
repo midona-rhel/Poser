@@ -9,8 +9,8 @@ public sealed class ActorNicknameLifetimeTests
     [Fact]
     public void NicknameSurvivesSameSessionRebindingButNotNextSessionSlotReuse()
     {
-        var plugin = new Poser.Application.Tests.Fixtures.MemoryConfigurationPersistence();
-        var names = new ConfigurationService(plugin);
+        using var file = new Files.StoreFixture();
+        using var names = new ConfigurationService(new Documents.Config.ConfigurationFileStore(file.Path));
         var original = new ActorId(Guid.NewGuid(), 0);
         var restored = new ActorId(original.LogicalId, 1);
         names.SetNickname(original.LogicalId, "My duplicate");

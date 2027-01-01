@@ -4,14 +4,12 @@ using Poser.Domain.Preferences;
 namespace Poser.Documents.Config;
 
 /// <summary>
-/// One named overlay bone-visibility set (Ktisis <c>PresetConfig.Presets</c>).
-/// Bones are stored as CANONICAL NAMES rather than ids because a preset is
-/// applied to whichever actor the user picks, and a stored list rather than a
-/// keyed dictionary because the serializer must not have to reconstruct a
-/// comparer to keep the store's case rules.
+/// A named set of bones shared by all actors. A custom preset can reuse a deleted stock name.
 /// </summary>
 public class BoneVisibilityPreset
 {
+    /// <summary>Only presets supplied by Poser have a stock identifier.</summary>
+    public string? StockId { get; set; }
     public string Name { get; set; } = string.Empty;
     public List<string> Bones { get; set; } = new();
     public bool ShowByDefault { get; set; } = true;
@@ -82,9 +80,7 @@ public class SkeletonConfiguration
     public List<BoneMapPreset> BoneMapPresets { get; set; } = new();
     public List<BoneMapDefaultRule> BoneMapDefaults { get; set; } = new();
 
-    /// <summary>The stock preset version last seeded. A user who deletes a
-    /// stock preset does not get it back until the stock lists change, and
-    /// then every stock name is written anew.</summary>
+    /// <summary>Stock changes are applied once per version so deleted presets stay deleted between upgrades.</summary>
     public int DefaultBonePresetsVersion { get; set; }
 
     /// <summary>

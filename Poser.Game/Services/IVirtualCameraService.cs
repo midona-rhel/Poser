@@ -13,7 +13,7 @@ namespace Poser.Game.Services;
 /// Owns the virtual cameras over the game's one orbit camera (Brio's overlay
 /// model). Entering GPose creates the default camera; leaving GPose
 /// destroys every camera and restores the native state. Publishes
-/// <c>CameraListChangedEvent</c> on any list change.
+/// <c>SceneBindingsChangedEvent</c> on any list change.
 /// </summary>
 public interface IVirtualCameraService : IDisposable
 {

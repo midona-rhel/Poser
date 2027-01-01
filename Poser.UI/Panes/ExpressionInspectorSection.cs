@@ -18,6 +18,7 @@ namespace Poser.UI;
 /// </summary>
 public sealed class ExpressionInspectorSection
 {
+    private readonly UserNotices _notices;
     private readonly IExpressionControl _expressions;
     private readonly ConfigurationService _configuration;
     private readonly FrameProfiler _profiler;
@@ -28,11 +29,12 @@ public sealed class ExpressionInspectorSection
     public ExpressionInspectorSection(
         IExpressionControl expressions,
         ConfigurationService configuration,
-        FrameProfiler profiler)
+        UserNotices notices, FrameProfiler profiler)
     {
         _expressions = expressions;
         _configuration = configuration;
         _profiler = profiler;
+        _notices = notices;
     }
 
     /// <summary>Whether facial movement sliders are supported. The expression
@@ -61,8 +63,8 @@ public sealed class ExpressionInspectorSection
         if (units.Count == 0)
             return;
         var config = _configuration.Config;
-        form.Checkboxes("Sliders", false, false, 110f,
-            new("Combine L/R", config.CombineExpressionSides, value =>
+        form.Checkboxes("Sliders",
+            new CheckItem("Combine L/R", config.CombineExpressionSides, value =>
             { _expressions.Seal(); config.CombineExpressionSides = value; _configuration.Save(); },
                 "Place left and right sliders together"),
             new("Link L/R", config.LinkExpressionSides, value =>
@@ -294,9 +296,9 @@ public sealed class ExpressionInspectorSection
             // Stable pair key regardless of which side starts this gesture.
             var left = id.EndsWith("L", StringComparison.Ordinal) ? id : partner;
             var right = left == id ? partner : id;
-            _expressions.SetPair(actor, left, right, weight);
+            _notices.Report(_expressions.SetPair(actor, left, right, weight), "Expression");
         }
-        else _expressions.SetWeight(actor, id, weight);
+        else _notices.Report(_expressions.SetWeight(actor, id, weight), "Expression");
     }
 
     /// <summary>Two unrelated single units share one surface row, each
@@ -388,10 +390,10 @@ public sealed class ExpressionInspectorSection
     private void DrawReset(FormScope form, ActorId actor)
     {
         bool active = _expressions.HasActiveExpression(actor);
-        form.Actions("Expression", actions => actions.Button(
+        form.Actions(string.Empty, actions => actions.Button(
             "Reset",
-            () => _expressions.Reset(actor),
+            () => _notices.Report(_expressions.Reset(actor), "Reset expression"),
             disabled: !active,
-            help: "Zero every expression slider"));
+            help: "Zero every expression slider"), alignRight: true);
     }
 }

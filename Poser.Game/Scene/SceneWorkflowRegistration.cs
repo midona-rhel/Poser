@@ -1,4 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
+using Dalamud.Plugin.Services;
+using Poser.Application.Library;
 using Poser.Application.Lifecycle;
 using Poser.Application.Scene;
 using Poser.Application.Transforms;
@@ -12,7 +14,6 @@ public static class SceneWorkflowRegistration
 {
     public static IServiceCollection AddSceneWorkflow(this IServiceCollection services)
     {
-        services.AddSingleton<ISceneDocumentStore, SceneDocumentStore>();
         // All the scene services below share one table of handles, so a
         // handle one of them gives out can be looked up by the others.
         services.AddSingleton(sp =>
@@ -20,6 +21,7 @@ public static class SceneWorkflowRegistration
             var sessions = sp.GetRequiredService<ISessionGenerationSource>();
             return new SceneRuntimeHandles(() => sessions.ActiveSessionGeneration);
         });
+        services.AddSingleton<ISceneCreation, SceneCreation>();
         services.AddSingleton<SceneHistoryBinder>();
         services.AddSingleton<SceneClearer>();
         services.AddSingleton<GPoseSceneState>();
@@ -27,7 +29,6 @@ public static class SceneWorkflowRegistration
         services.AddSingleton<SceneActorRestore>();
         services.AddSingleton<SceneEntityLoader>();
         services.AddSingleton<ISceneStructure, SceneStructure>();
-        services.AddSingleton<SceneWorkflowObserver>();
         // The workflow is created after the services it uses. Services are
         // disposed in reverse order, so when the plugin closes the workflow
         // finishes its work first, and only then do those services remove
@@ -39,8 +40,8 @@ public static class SceneWorkflowRegistration
             sp.GetRequiredService<SceneEntityLoader>(),
             sp.GetRequiredService<SceneActorRestore>(),
             sp.GetRequiredService<SceneHistoryBinder>(),
-            sp.GetRequiredService<ISceneDocumentStore>(),
-            sp.GetRequiredService<SceneWorkflowObserver>(),
+            sp.GetRequiredService<IPoseLibraryService>(),
+            sp.GetRequiredService<IPluginLog>(),
             sp.GetRequiredService<EditHistory>(),
             sp.GetRequiredService<ISceneStructure>(),
             sp.GetRequiredService<TransformParenting>(),

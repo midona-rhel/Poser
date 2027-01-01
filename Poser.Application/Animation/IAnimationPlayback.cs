@@ -30,8 +30,6 @@ public interface IAnimationPlayback
     bool IsPhysicsFrozen { get; }
     Outcome SetScenePhysicsFrozen(bool frozen);
     Outcome SetSlotSpeed(ActorId actor, AnimationSlot slot, float speed);
-    /// <summary>The layer's held blend weight, or 1 when Poser holds none.</summary>
-    float WeightFor(ActorId actor, AnimationSlot slot);
     /// <summary>Holds a layer's blend weight in [0, 1]; 1 releases it.</summary>
     Outcome SetSlotWeight(ActorId actor, AnimationSlot slot, float weight);
     Outcome Pause(ActorId actor);
@@ -42,11 +40,10 @@ public interface IAnimationPlayback
     Outcome SetStance(ActorId actor, AnimationStance stance, int pose);
     Outcome SetWeaponDrawn(ActorId actor, bool drawn);
     Outcome SetPositionLock(ActorId actor, bool locked);
-    ScrubControlReading? FindSlotControl(ActorId actor, AnimationSlot slot);
+    ScrubControlReading? ScrubReading(ActorId actor, AnimationSlot slot, Guid owner);
     bool IsAdvanced(ActorId actor);
-    /// <summary>Starts a drag; with <paramref name="slot"/> only that layer is held.</summary>
-    Outcome BeginScrub(ActorId actor, ScrubControlId control, Guid owner, AnimationSlot? slot = null);
-    Outcome UpdateScrub(ActorId actor, float time, Guid owner);
+    /// <summary>Holds the selected layer and moves it to the requested time, replaying an ended animation first.</summary>
+    Outcome ScrubTo(ActorId actor, AnimationSlot slot, Guid owner, float seconds);
     void EndScrub(Guid owner);
     /// <summary>The length in seconds of a layer the game ended (its row stays),
     /// or null while it plays.</summary>
@@ -55,10 +52,6 @@ public interface IAnimationPlayback
     GeneralChoice? GeneralFor(ActorId actor);
     /// <summary>Remembers the General section's choice without playing it.</summary>
     void ChooseGeneral(ActorId actor, TimelineEntry entry);
-    /// <summary>Plays an ended layer again, held, for a scrub.</summary>
-    Outcome ReplayEndedForScrub(ActorId actor, AnimationSlot slot);
-    /// <summary>Seeks a layer by its own timeline clock (seconds from its begin).</summary>
-    Outcome SeekLayer(ActorId actor, AnimationSlot slot, float seconds);
     /// <summary>What Poser holds in the actor's animation, for undo.</summary>
     AnimationSnapshot Capture(ActorId actor);
     /// <summary>Puts a captured animation back without recording another undo step.</summary>
@@ -69,6 +62,13 @@ public interface IAnimationPlayback
     Outcome RewindPausedControls(ActorId actor);
     /// <summary>Records no animation undo steps until the returned scope is disposed.</summary>
     IDisposable Untracked();
-    /// <summary>Runs several commands as one undo step.</summary>
-    void Grouped(Action action);
+    Outcome Tracked(ActorId actor, string description, Func<Outcome> action);
+    Outcome PlaySelectedSlot(ActorId actor, AnimationSlot slot, TimelineEntry? entry,
+        bool playFromStart, bool resume = true);
+    Outcome ResetSlot(ActorId actor, AnimationSlot slot);
+    Outcome SetSlotLoop(ActorId actor, AnimationSlot slot, ushort timeline, bool on);
+    void SetAdvancedState(ActorId actor, bool enabled);
+    TimelineEntry? PostureEntry(ActorId actor, TimelineEntry entry, out string? refusal);
+    void SetGeneral(ActorId actor, GeneralChoice choice);
+    void ForgetGeneral(ActorId actor);
 }

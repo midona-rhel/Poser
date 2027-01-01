@@ -94,17 +94,13 @@ public sealed class ActorModelIdSession(IEntityBindings bindings, IActorSpawnSer
             Reset(id);
     }
 
-    /// <summary>ActorModelControl.SetModelCharaId returns without writing when
-    /// it can't reach the actor or the game refuses the write, so the id is read
-    /// back right away to tell whether the change was made.</summary>
     private Outcome Write(ActorId actor, int modelCharaId)
     {
         var resolved = bindings.Resolve(actor);
         if (resolved is not { Success: true, Value: { } live })
             return Outcome.Fail(resolved.Detail ?? "The actor is no longer available.");
-        spawn.SetModelCharaId(live, modelCharaId);
-        return spawn.GetModelCharaId(live) == modelCharaId
+        return spawn.SetModelCharaId(live, modelCharaId)
             ? Outcome.Ok()
-            : Outcome.Fail("The model id write did not land.");
+            : Outcome.Fail("The actor’s model could not be changed and redrawn.");
     }
 }

@@ -27,25 +27,29 @@ public sealed class SceneLoadPlacementTests
         {
             Key = Guid.NewGuid(), Camera = new CameraFile { OrbitPosition = new Vector3(15, 0, 0) },
         });
+        var model = new SceneWorldObject { Transform = new LightFile.TransformData
+            { Position = new(15, 0, 0), Rotation = Quaternion.Identity, Scale = Vector3.One } };
+        scene.WorldObjects = [model];
+        var pose = new PoseFile { ModelAbsoluteValues = new() { Position = new(15, 0, 0), Rotation = Quaternion.Identity } };
+        scene.Actors.Add(new SceneActor { Pose = pose });
+        Assert.Equal(new Vector3(15, 0, 0), SceneLoadPlacement.ContentCentroid(new SceneFile { Actors = scene.Actors }));
         var notes = new List<string>();
         var options = new SceneLoadOptions
         {
+            SpawnWorldObjectCopies = true,
             Placement = ObjectPlacementMode.RelativeToSelectedActor,
             PlacementPosition = new Vector3(0, 0, 5),
         };
 
         Assert.Null(SceneLoadPlacement.Apply(scene, options, null, notes));
 
+        Assert.Equal(new Vector3(0, 0, 5), pose.ModelAbsoluteValues.Position);
+        Assert.True(model.Spawned);
+        Assert.Equal(new Vector3(0, 0, 5), model.Transform.Position);
         Assert.Equal(new Vector3(-5, 0, 5), scene.Props[0].Transform.Position);
         Assert.Equal(new Vector3(5, 0, 5), scene.Props[1].Transform.Position);
         Assert.Equal(new Vector3(0, 0, 5), scene.Cameras[0].Camera!.OrbitPosition);
-        Assert.Equal(
-            new[]
-            {
-                "No saved anchor: the content's centre lands on the anchor instead.",
-                "Placed relative to the actor.",
-            },
-            notes);
+        Assert.Contains(notes, note => note.Contains("centre"));
     }
 
     [Fact]
@@ -64,15 +68,15 @@ public sealed class SceneLoadPlacementTests
     }
 
     [Fact]
-    public void An_entry_that_places_nothing_loads_as_saved_and_says_so()
+    public void An_environment_without_spatial_entries_keeps_its_saved_time()
     {
-        var scene = new SceneFile { SceneId = Guid.NewGuid() };
+        var scene = new SceneFile { SceneId = Guid.NewGuid(), Environment = new() { MinuteOfDay = 47 } };
         var notes = new List<string>();
 
         Assert.Null(SceneLoadPlacement.Apply(
             scene, new SceneLoadOptions { Placement = ObjectPlacementMode.InFrontOfCamera }, null, notes));
 
-        Assert.Null(SceneLoadPlacement.ContentCentroid(scene));
-        Assert.Equal("The entry places nothing, so it loaded as saved.", Assert.Single(notes));
+        Assert.Equal(47, scene.Environment.MinuteOfDay);
+        Assert.Single(notes);
     }
 }

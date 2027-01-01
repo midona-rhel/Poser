@@ -28,6 +28,9 @@ public enum SceneCategories
 /// </summary>
 public sealed record SceneSaveOptions
 {
+    /// <summary>Refuse a file that appears at the destination during capture.</summary>
+    public bool CreateOnly { get; init; }
+
     public bool IncludeActors { get; init; } = true;
     public bool IncludeProps { get; init; } = true;
     public bool IncludeLights { get; init; } = true;
@@ -96,6 +99,9 @@ public sealed record SceneLoadOptions
     /// <summary>Restore matching characters when loading a scene; Library entries spawn copies.</summary>
     public bool ReuseExistingActors { get; init; } = true;
 
+    /// <summary>Library entries spawn copies even if an older file names an existing map object.</summary>
+    public bool SpawnWorldObjectCopies { get; init; }
+
     public bool IncludeActors { get; init; } = true;
     public bool IncludeProps { get; init; } = true;
     public bool IncludeLights { get; init; } = true;
@@ -120,9 +126,9 @@ public sealed record SceneLoadOptions
     /// so content lands once.</summary>
     public ObjectPlacementMode Placement { get; init; }
 
-    /// <summary>Known current map for a UI default, resolved against the loaded document before placement.
-    /// Zero means explicit placement; history retains the resolved result.</summary>
-    public uint DefaultPlacementTerritory { get; init; }
+    /// <summary>The current map while waiting for the saved map. Zero means unknown.
+    /// Explicit placement and resolved history have no pending map choice.</summary>
+    public uint? DefaultPlacementTerritory { get; init; }
 
     /// <summary>The current anchor pose the placement measures against,
     /// resolved by the caller at load start.</summary>

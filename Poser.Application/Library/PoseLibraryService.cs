@@ -13,21 +13,11 @@ namespace Poser.Application.Library;
 /// <inheritdoc cref="IPoseLibraryService"/>
 public sealed class PoseLibraryService : IPoseLibraryService
 {
-    private static readonly PoseLibrarySnapshot EmptySnapshot = new()
-    {
-        Revision = 0,
-        Generation = 0,
-        TerminalResult = PoseLibraryScanResult.Initial,
-        Entries = [],
-        Folders = [],
-        Sources = []
-    };
-
     private readonly ConfigurationService _config;
     private readonly LibraryScanner _scanner;
     private readonly object _sync = new();
 
-    private PoseLibrarySnapshot _snapshot = EmptySnapshot;
+    private PoseLibrarySnapshot _snapshot;
     private string _sourceSignature;
     private CancellationTokenSource? _scanCancellation;
     private long _generation;
@@ -70,6 +60,16 @@ public sealed class PoseLibraryService : IPoseLibraryService
                 return _scanning;
         }
     }
+
+    private volatile LibraryIndexMode _indexMode;
+    public LibraryIndexMode IndexMode { set => _indexMode = value; }
+
+    private bool NeedsMetadata(PoseLibraryEntryKind kind) => _indexMode switch
+    {
+        LibraryIndexMode.SearchPoses => true,
+        LibraryIndexMode.Browse => kind != PoseLibraryEntryKind.Pose,
+        _ => false,
+    };
 
     public void RequestScan()
     {
@@ -161,7 +161,16 @@ public sealed class PoseLibraryService : IPoseLibraryService
             {
                 var sources = _config.Config.Library.Sources
                     .Select(source => new LibrarySourceSpec(source.Name, source.Path, source.Enabled)).ToArray();
-                var result = _scanner.Scan(sources, generation, Snapshot.Revision + 1, token);
+                var previous = Snapshot;
+                var result = _scanner.Scan(sources, generation, previous.Revision + 1, token, NeedsMetadata);
+                // Publish every completed scan. Reuse unchanged lists so an open browser
+                // can keep its rows without comparing thousands of files on the draw thread.
+                if (previous.TerminalResult == result.TerminalResult
+                    && previous.SkippedSourceCount == result.SkippedSourceCount
+                    && previous.Sources.SequenceEqual(result.Sources)
+                    && previous.Folders.SequenceEqual(result.Folders)
+                    && previous.Entries.SequenceEqual(result.Entries))
+                    result = previous with { Revision = result.Revision, Generation = generation };
                 lock (_sync)
                 {
                     if (!_disposed && generation == _generation && !token.IsCancellationRequested)

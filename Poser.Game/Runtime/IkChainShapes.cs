@@ -33,7 +33,6 @@ internal static class IkChainShapes
     /// the same part of the skeleton (body, face, hair and so on), because the
     /// game's IK cannot move bones across parts.</summary>
     internal static bool IsCcdEligible(IBone bone) =>
-        bone is not VirtualBone &&
         bone.ParentBone is { IsHiddenBone: false } parent &&
         parent.PartialId == bone.PartialId && ReferenceEquals(parent.Skeleton, bone.Skeleton);
 

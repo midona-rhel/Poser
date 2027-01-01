@@ -16,7 +16,7 @@ TOOLS = [
     ("poser_uiinput", "Queue mouse, key, scroll, or text input to the plugin UI only (not desktop/game controls). Separate press/release calls; always release held buttons and keys with down=0. Screenshot pixels are relative to the viewport, input x/y are absolute screen coordinates.",
      {"x": "screen X", "y": "screen Y", "button": "0 left, 1 right, 2 middle", "down": "1 press, 0 release", "key": "ImGui key name, e.g. Enter or Escape", "text": "text input", "wheel": "vertical scroll amount"}),
     ("poser_screenshot", "Capture the game and plugin UI as a PNG image, without desktop control.", {}),
-    ("poser_scene", "Read scene progress. Supply a path to add a scene; never clears existing entities. With save=1, save to a new file through production capture instead, without packaging mods or overwriting files.",
+    ("poser_scene", "Read scene progress. Supply a path to add new actors, props, lights and overlays. Existing actors, cameras, map objects and the environment stay unchanged. With save=1, save to a new file through production capture instead, without packaging mods or overwriting files.",
      {"path": "optional absolute scene path", "placement": "optional AsSaved, InFrontOfCamera, RelativeToSelectedActor, or RelativeToCamera", "save": "1 to save instead of load", "onlyActor": "optional actor name or index for a single-actor save"}),
     ("poser_rig", "Read cached bone names and native skeleton bone counts for an actor.", {"actor": "name or index"}),
     ("poser_resources", "Read the actor's loaded Penumbra resources.", {"actor": "name or index", "full": "1 for resolved and original paths"}),
@@ -68,6 +68,7 @@ def tool_schema(name, desc, props):
         "description": desc,
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "properties": {k: {"type": "string", "description": v} for k, v in props.items()},
         },
     }
@@ -88,10 +89,20 @@ def handle(msg):
     if method == "tools/call":
         name = msg["params"]["name"]
         args = msg["params"].get("arguments", {}) or {}
-        if name not in {n for n, _, _ in TOOLS}:
+        allowed = next((fields for n, _, fields in TOOLS if n == name), None)
+        if allowed is None:
             return {"jsonrpc": "2.0", "id": mid,
                     "error": {"code": -32602, "message": f"unknown tool {name}"}}
+        if not isinstance(args, dict) or args.keys() - allowed.keys() or any(
+                not isinstance(value, str) for value in args.values()):
+            return {"jsonrpc": "2.0", "id": mid,
+                    "error": {"code": -32602, "message": "Use only the listed string arguments."}}
         path = "/" + name.removeprefix("poser_")
+        if name == "poser_scene" and "path" in args and args.get("save") != "1":
+            if args.keys() - {"path", "placement"}:
+                return {"jsonrpc": "2.0", "id": mid,
+                        "error": {"code": -32602, "message": "Use save=1 for a save. Only saves accept onlyActor."}}
+            path = "/sceneadd"
         try:
             text = call(path, args)
             payload = json.loads(text)

@@ -22,6 +22,13 @@ using GameSkeleton = FFXIVClientStructs.FFXIV.Client.Graphics.Render.Skeleton;
 
 namespace Poser.Game;
 
+internal static class HavokVector
+{
+    // Havok translation and scale use three components. Clear the unused fourth lane.
+    public static hkVector4f ToHavok(this Vector3 value) =>
+        new() { X = value.X, Y = value.Y, Z = value.Z, W = 0f };
+}
+
 /// <summary>
 /// The native apply pass: the UpdateBonePhysics hook and everything it runs —
 /// each scheduled slot skeleton's authored stacks, held IK, FABRIK controls
@@ -342,7 +349,7 @@ internal sealed unsafe class BoneApplyPass : IDisposable
             Diagnostics.GazeEvaluationProbe.Capture(skeleton.Actor.Address, "pose-before");
 #endif
         // STEP 1: Apply transforms AND update LastTransform per-bone (like Brio ApplyBrioTransforms)
-        _transitive.TryGet(slotKey, out var actions);
+        var actions = _transitive.Begin(slotKey, skeleton);
         ApplyTransformsWithPerBoneUpdate(
             slotKey,
             skeleton,
@@ -350,13 +357,6 @@ internal sealed unsafe class BoneApplyPass : IDisposable
             poseInfo,
             actions);
         _ik.ApplyFabrikControls(slotKey, skeleton);
-        // Brio's pass has no such flag: every skeleton it registers is
-        // visited every frame, so a registered action always runs. Poser
-        // records the fact so a dropped batch is distinguishable from an
-        // executed one at interval end.
-        if (actions != null)
-            actions.Executed = true;
-
         // STEP 2: Full cache update after apply (like Brio line 242)
         UpdateAllLastTransforms(skeleton, gameSkeleton);
 
@@ -389,6 +389,8 @@ internal sealed unsafe class BoneApplyPass : IDisposable
         if (slotKey.Slot == PoseSlot.Character)
             Diagnostics.GazeEvaluationProbe.Capture(skeleton.Actor.Address, "pose-after");
 #endif
+        if (actions != null)
+            actions.Executed = true;
     }
 
     /// <summary>
@@ -445,7 +447,7 @@ internal sealed unsafe class BoneApplyPass : IDisposable
         Skeleton skeleton,
         GameSkeleton* gameSkeleton,
         SkeletonPoseInfo poseInfo,
-        TransitiveActionSet? actions)
+        TransitiveActionScheduler.Batch? actions)
     {
         var partialCount = gameSkeleton->PartialSkeletonCount;
 
@@ -559,9 +561,9 @@ internal sealed unsafe class BoneApplyPass : IDisposable
                     // against — and whatever they appended is applied here,
                     // in this bone's turn, before the loop moves to its
                     // children.
-                    if (actions != null)
+                    if (actions?.Apply is { } apply)
                     {
-                        TransitiveActionScheduler.ExecuteTransitiveActions(actions, bone, bonePoseInfo);
+                        apply(bone, bonePoseInfo);
                         for (var i = snapshotCount; i < bonePoseInfo.Stacks.Count; i++)
                             ApplyBoneTransform(
                                 pose, boneIdx, HeldPoseStack(bonePoseInfo.Stacks[i], fixedHold),
@@ -716,9 +718,9 @@ internal sealed unsafe class BoneApplyPass : IDisposable
                     // scaling) stands in for the parent's.
                     if (bone.PartialRootScale is { } owned)
                         scale = owned;
-                    modelSpace->Translation = *(hkVector4f*)(&pos);
+                    modelSpace->Translation = pos.ToHavok();
                     modelSpace->Rotation = *(hkQuaternionf*)(&rot);
-                    modelSpace->Scale = *(hkVector4f*)(&scale);
+                    modelSpace->Scale = scale.ToHavok();
                 }
             }
         }
@@ -752,7 +754,7 @@ internal sealed unsafe class BoneApplyPass : IDisposable
         if (!ik.Config.EnforceConstraints)
         {
             var modelSpace = pose->AccessBoneModelSpace(boneIdx, hkaPose.PropagateOrNot.Propagate);
-            modelSpace->Translation = *(hkVector4f*)(&target);
+            modelSpace->Translation = target.ToHavok();
         }
         if (holdRotation)
         {
@@ -830,12 +832,10 @@ internal sealed unsafe class BoneApplyPass : IDisposable
             ? Vector3.Transform(info.Transform.Position, headRotation) : framedDelta.Position;
         var tempPos = beforePos + positionDelta;
         // An unseated FABRIK chain waits one frame; its end bone moves as it did with IK off.
-        bool armed = ik is { Config.Enabled: true } and not { Config.Fabrik.Unseated: true }
-            && info.IkTransform == null;
-        bool fixedMode = armed && ik!.HeldCapture != null;
         bool rotationEnforcedByIk = false;
         Quaternion? heldRotation = null;
-        if (armed && (fixedMode || info.Transform.Position != Vector3.Zero))
+        if (ik is { Config.Enabled: true } and not { Config.Fabrik.Unseated: true }
+            && info.IkTransform == null && (ik.HeldCapture != null || info.Transform.Position != Vector3.Zero))
         {
             // Brio-style live IK: the stored delta is the TARGET offset; the
             // chain is solved every frame, so undo/redo stay pure delta
@@ -856,12 +856,12 @@ internal sealed unsafe class BoneApplyPass : IDisposable
 
             // A held target brings its own rotation when the chain holds
             // rotation: the solver aims at it and the write below keeps it.
-            if (fixedMode
-                && _ik.Held.ResolveHeld(ik!, bone, info.Transform.Position, info.Transform.Rotation, pose)
+            if (ik.HeldCapture != null
+                && _ik.Held.ResolveHeld(ik, bone, info.Transform.Position, info.Transform.Rotation, pose)
                     is { } held)
             {
                 // The held target is where the end is shown; the solver needs it before Customize+.
-                var shift = _ik.ShiftFor(ik!, bone);
+                var shift = _ik.ShiftFor(ik, bone);
                 target = shift.Posed(held.Position);
                 if (ik.Config.HoldsEndRotation)
                 {
@@ -869,11 +869,11 @@ internal sealed unsafe class BoneApplyPass : IDisposable
                     heldRotation = requestedRotation;
                 }
             }
-            else if (ik!.Config.HoldsEndRotation)
+            else if (ik.Config.HoldsEndRotation)
                 requestedRotation = HeldEndRotation(ik, requestedRotation, info.Transform.Rotation);
 
             _ikService.Solve(bone, new Poser.Domain.Posing.IkSolveRequest(
-                target, requestedRotation, ik!.Config, ik.Build.Chain));
+                target, requestedRotation, ik.Config, ik.Build.Chain));
             // When the solver enforces the end rotation, it is not applied a
             // second time below.
             rotationEnforcedByIk =
@@ -883,12 +883,12 @@ internal sealed unsafe class BoneApplyPass : IDisposable
             if (!ik.Config.EnforceConstraints)
             {
                 modelSpace = pose->AccessBoneModelSpace(boneIdx, prop ? hkaPose.PropagateOrNot.Propagate : hkaPose.PropagateOrNot.DontPropagate);
-                modelSpace->Translation = *(hkVector4f*)(&target);
+                modelSpace->Translation = target.ToHavok();
             }
         }
         else
         {
-            modelSpace->Translation = *(hkVector4f*)(&tempPos);
+            modelSpace->Translation = tempPos.ToHavok();
         }
 
         // Rotation (skipped when the Two Joint solver enforced it)
@@ -915,7 +915,7 @@ internal sealed unsafe class BoneApplyPass : IDisposable
         var tempScale = info.Frame == TransformFrame.ParentRelative
             ? beforeScale * (Vector3.One + info.Transform.Scale)
             : beforeScale + info.Transform.Scale;
-        modelSpace->Scale = *(hkVector4f*)(&tempScale);
+        modelSpace->Scale = tempScale.ToHavok();
     }
 
     /// <summary>Indexed scan, not foreach: <c>Actors</c> is an interface-typed

@@ -16,6 +16,11 @@ namespace Poser.UI.Widgets;
 
 public static class ActionBarWidgets
 {
+    /// <summary>Width of the label and switch in screen pixels.</summary>
+    internal static float SwitchWidth(string label, float scale) =>
+        (ActiveTheme.Controls.SwitchWidth + ActiveTheme.Spacing.Three) * scale
+        + MeasureText(label, ActiveTheme.Typography.CaptionSize, FontWeight.Regular, FontFamily.Default).X;
+
     public static void ActionBar(
         string id,
         Vector2 origin,
@@ -187,6 +192,9 @@ public static class ActionBarWidgets
                 style,
                 icon));
 
+        /// <summary>Width in screen pixels of all items and gaps after drawing.</summary>
+        internal float DrawnWidth { get; private set; }
+
         internal void Draw(
             Vector2 origin,
             Vector2 size,
@@ -229,6 +237,7 @@ public static class ActionBarWidgets
             for (int i = 0; i < _items.Count; i++)
                 totalWidth += widths[i];
 
+            DrawnWidth = totalWidth;
             float x = alignRight
                 ? origin.X + size.X - totalWidth
                 : origin.X;
@@ -383,26 +392,8 @@ public static class ActionBarWidgets
             }
         }
 
-        /// <summary>Bar-height-centered label, truncated to its band. The
-        /// constraint applies only on overflow: the truncate clip's snapped
-        /// edge shaves a fitting run's descender otherwise.</summary>
-        private static void DrawLabelInBand(
-            Vector2 min, Vector2 band, float size, string label)
-        {
-            if (!(band.X > 0f))
-                return;
-            var style = new TextStyle
-            {
-                Size = size,
-                Weight = FontWeight.Regular,
-                Color = FormLabelColor,
-            };
-            if (MeasureText(label, style).X <= band.X)
-                TextInBand(min, band, label, style);
-            else
-                TextInBand(
-                    min, band, label, style, TextConstraint.Truncate(band.X));
-        }
+        private static void DrawLabelInBand(Vector2 min, Vector2 band, float size, string label) =>
+            LabelInBand(min, band, label, new TextStyle { Size = size, Color = FormLabelColor });
 
         private static float MeasureWidestOption(string[] options)
         {
@@ -438,14 +429,7 @@ public static class ActionBarWidgets
                         ActiveTheme.Typography.CaptionSize,
                         FontWeight.Regular,
                         FontFamily.Default).X,
-                ItemKind.Switch =>
-                    ActiveTheme.Controls.SwitchWidth * scale
-                    + ActiveTheme.Spacing.Three * scale
-                    + MeasureText(
-                        item.Label,
-                        ActiveTheme.Typography.CaptionSize,
-                        FontWeight.Regular,
-                        FontFamily.Default).X,
+                ItemKind.Switch => SwitchWidth(item.Label, scale),
                 ItemKind.Icon => ControlSizing.Height(
                     item.Style.Height,
                     ActiveTheme.Floating.CloseActionSize) * scale,

@@ -3,6 +3,7 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
 using Poser.Application.Settings;
+using Poser.UI.Widgets;
 using static Poser.UI.Widgets.TextWidgets;
 using static Poser.UI.Widgets.Themes;
 using static Poser.UI.Widgets.WindowFrameWidgets;
@@ -22,8 +23,7 @@ public sealed class ReleaseNotesView(ReleaseNotesState notes)
         ImGui.SetNextWindowSize(new Vector2(560, 380) * scale, ImGuiCond.Appearing);
         ImGui.SetNextWindowPos(ImGui.GetMainViewport().GetCenter(), ImGuiCond.Appearing, new Vector2(.5f));
         ImGui.SetNextWindowSizeConstraints(new Vector2(360, 220) * scale, new Vector2(float.MaxValue));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0);
+        FloatingSurface.PushPanelStyle();
         bool open = notes.IsOpen;
         try
         {
@@ -49,34 +49,22 @@ public sealed class ReleaseNotesView(ReleaseNotesState notes)
                             bar.Button("Close", notes.Dismiss);
                         },
                     });
-                    ImGui.SetCursorScreenPos(frame.Body.Min);
-                    ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(16) * scale);
-                    try
+                    ScrollRegionWidgets.WindowBody("##release-notes-body", frame.Body, () =>
                     {
-                        bool bodyVisible = ImGui.BeginChild("##release-notes-body", frame.Body.Size,
-                            false, ImGuiWindowFlags.AlwaysUseWindowPadding);
-                        try
+                        if (_shownRevision != notes.ViewRevision)
                         {
-                            if (bodyVisible)
-                            {
-                                if (_shownRevision != notes.ViewRevision)
-                                {
-                                    ImGui.SetScrollY(0);
-                                    _shownRevision = notes.ViewRevision;
-                                }
-                                DrawBody();
-                                notes.MarkPresented();
-                            }
+                            ImGui.SetScrollY(0);
+                            _shownRevision = notes.ViewRevision;
                         }
-                        finally { ImGui.EndChild(); }
-                    }
-                    finally { ImGui.PopStyleVar(); }
+                        DrawBody();
+                        notes.MarkPresented();
+                    });
                 }
                 finally { Interactive.EndOwner(owner); }
             }
             finally { ImGui.End(); }
         }
-        finally { ImGui.PopStyleVar(2); if (!open) notes.Dismiss(); }
+        finally { FloatingSurface.PopPanelStyle(); if (!open) notes.Dismiss(); }
     }
 
     private void DrawBody()

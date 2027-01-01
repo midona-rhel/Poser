@@ -8,7 +8,7 @@ namespace Poser.Application.Integration;
 /// Applies Penumbra collections, Glamourer appearance, and Customize+ profiles.
 /// Saves the previous appearance for Reset and undo.
 /// </summary>
-public sealed class IntegrationSelectors
+public sealed partial class IntegrationSelectors
 {
     private readonly IIntegrationResolutionPort _actors;
     private readonly IPenumbraPort _penumbra;
@@ -16,7 +16,6 @@ public sealed class IntegrationSelectors
     private readonly ICustomizePlusPort _customizePlus;
     private readonly IntegrationOwnership _ownership;
     private readonly McdfTransaction _mcdf;
-    private readonly IntegrationReset _reset;
 
     public IntegrationSelectors(
         IIntegrationResolutionPort actors,
@@ -24,8 +23,7 @@ public sealed class IntegrationSelectors
         IGlamourerPort glamourer,
         ICustomizePlusPort customizePlus,
         IntegrationOwnership ownership,
-        McdfTransaction mcdf,
-        IntegrationReset reset)
+        McdfTransaction mcdf)
     {
         _actors = actors;
         _penumbra = penumbra;
@@ -33,7 +31,6 @@ public sealed class IntegrationSelectors
         _customizePlus = customizePlus;
         _ownership = ownership;
         _mcdf = mcdf;
-        _reset = reset;
     }
 
     public IntegrationAvailability Penumbra => _penumbra.Penumbra;
@@ -41,14 +38,6 @@ public sealed class IntegrationSelectors
     public IntegrationAvailability CustomizePlus => _customizePlus.CustomizePlus;
 
     public GlamourerAccess AppearanceAccess(ActorId actor) => _glamourer.ProbeGlamourerAccess(actor);
-
-    private IntegrationResult EditLook(ActorId actor, Func<IntegrationResult> edit)
-    {
-        if (McdfGate(actor) is { } gate)
-            return gate;
-        var access = AppearanceAccess(actor);
-        return access.CanEdit ? edit() : IntegrationResult.Refused(access);
-    }
 
     public IntegrationOverrides OverridesFor(ActorId actor) => _ownership.OverridesFor(actor);
 
@@ -82,13 +71,13 @@ public sealed class IntegrationSelectors
         Guid? resources = null;
         if (owned.Mcdf is { } mcdf)
         {
+            if (mcdf.RedrawPending)
+                return IntegrationValue<ActorAppearanceSnapshot>.Fail("The actor's previous redraw has not completed.");
             if (mcdf.OperationDirectory is not { } directory || mcdf.SourcePath == null)
                 return IntegrationValue<ActorAppearanceSnapshot>.Fail("The imported appearance resources are unavailable.");
             var retained = _mcdf.RetainHistory(directory);
             if (!retained.Success) return IntegrationValue<ActorAppearanceSnapshot>.Fail(retained.Detail!);
             resources = retained.Value;
-            if (mcdf.RedrawPending)
-                return IntegrationValue<ActorAppearanceSnapshot>.Fail("The actor's previous redraw has not completed.");
         }
         string? state = null;
         bool lookOmitted = false;
@@ -200,7 +189,7 @@ public sealed class IntegrationSelectors
         else if (snapshot.Collection is { } collection)
         {
             if (collection.HasIndividualAssignment)
-                Check(SetCollection(actor, collection.EffectiveId, collection.EffectiveName, redraw: false));
+                Check(SetCollection(actor, collection.EffectiveId, collection.EffectiveName));
             else
             {
                 var restored = _penumbra.RestoreCollection(actor, new(false, null));
@@ -222,11 +211,7 @@ public sealed class IntegrationSelectors
         else
             Check(ResetBodyProfile(actor));
         if (snapshot.StateJson is { } json)
-        {
-            var ownership = OwnLook(actor);
-            Check(ownership);
-            if (ownership.Success) Check(ApplyStateJson(actor, json));
-        }
+            Check(ApplyStateJson(actor, json));
         return failures.Count == 0 ? IntegrationResult.Ok() : IntegrationResult.Fail(string.Join("; ", failures));
     }
 
@@ -282,18 +267,15 @@ public sealed class IntegrationSelectors
             : IntegrationResult.Fail($"The redraw failed: {redraw.Detail}");
     }
 
-    public IntegrationResult SetCollection(ActorId actor, Guid collection, string name)
-        => SetCollection(actor, collection, name, redraw: true);
-
     public async Task<IntegrationResult> SetCollectionAndWait(ActorId actor, Guid collection,
         string name, TimeSpan timeout, CancellationToken cancellation)
     {
-        var applied = await _actors.OnFrameworkThread(() => SetCollection(actor, collection, name, redraw: false));
+        var applied = await _actors.OnFrameworkThread(() => SetCollection(actor, collection, name));
         if (!applied.Success) return applied;
         return await _penumbra.RedrawAndWait(actor, timeout, cancellation);
     }
 
-    private IntegrationResult SetCollection(ActorId actor, Guid collection, string name, bool redraw)
+    public IntegrationResult SetCollection(ActorId actor, Guid collection, string name)
     {
         if (McdfGate(actor) is { } gate)
             return gate;
@@ -327,13 +309,7 @@ public sealed class IntegrationSelectors
             CollectionOwned = true,
             CollectionName = name,
         });
-        // Keep the original collection for Reset even if the redraw fails.
-        if (!redraw) return IntegrationResult.Ok();
-        var request = _penumbra.RequestRedraw(actor);
-        return request.Success
-            ? IntegrationResult.Ok()
-            : IntegrationResult.Fail(
-                $"The collection was assigned, but the redraw failed: {request.Detail}");
+        return applied;
     }
 
     public IntegrationResult ResetCollection(ActorId actor)
@@ -342,19 +318,22 @@ public sealed class IntegrationSelectors
         if (!current.CollectionOwned)
             return IntegrationResult.Ok();
 
-        var restored = _reset.RestoreCollection(actor, ref current, resolvable: true, out _);
+        var restored = RestoreCollection(actor, ref current, resolvable: true, out _);
         if (!restored.Success)
             return restored;
 
         _ownership.Mutate(actor, current);
-        var redraw = _penumbra.RequestRedraw(actor);
-        return redraw.Success
-            ? IntegrationResult.Ok()
-            : IntegrationResult.Fail(
-                $"The assignment was restored, but the redraw failed: {redraw.Detail}");
+        return restored;
     }
 
-    public IntegrationResult ApplyDesign(ActorId actor, Guid design, string name)
+    public IntegrationResult ApplyDesign(ActorId actor, Guid design, string name) =>
+        EditLook(actor, () => _glamourer.ApplyDesign(actor, design), name);
+
+    public IntegrationResult ApplySavedLook(ActorId actor, string state, string name) =>
+        EditLook(actor, () => _glamourer.RestoreGlamourerState(actor, state), name);
+
+    // Capture before the first write. A refused write leaves nothing for Reset to undo.
+    public IntegrationResult EditLook(ActorId actor, Func<IntegrationResult> edit, string? name = null)
     {
         if (McdfGate(actor) is { } gate)
             return gate;
@@ -362,7 +341,7 @@ public sealed class IntegrationSelectors
         if (!access.CanEdit)
             return IntegrationResult.Refused(access);
         var current = OverridesFor(actor);
-
+        if (current.DesignOwned && name == null) return edit();
         var state = current.Baseline.GlamourerState;
         if (state == null)
         {
@@ -373,7 +352,7 @@ public sealed class IntegrationSelectors
             state = captured;
         }
 
-        var applied = _glamourer.ApplyDesign(actor, design);
+        var applied = edit();
         if (!applied.Success)
             return applied;
 
@@ -381,58 +360,10 @@ public sealed class IntegrationSelectors
         {
             Baseline = current.Baseline with { GlamourerState = state },
             DesignOwned = true,
-            DesignName = name,
+            DesignName = name ?? current.DesignName ?? "Edited look",
             DesignActorName = current.DesignActorName ?? NameOf(actor),
         });
-        return IntegrationResult.Ok();
-    }
-
-    /// <summary>
-    /// Puts a saved look on the actor without locking it, as a design: the actor stays
-    /// editable, and Reset gives back the look it had before. Used for a scene appearance.
-    /// </summary>
-    public IntegrationResult ApplySavedLook(ActorId actor, string state, string name)
-    {
-        var owned = OwnLook(actor);
-        if (!owned.Success)
-            return owned;
-        var applied = _glamourer.RestoreGlamourerState(actor, state);
-        if (!applied.Success)
-            return applied;
-        _ownership.Mutate(actor, OverridesFor(actor) with { DesignName = name });
-        return IntegrationResult.Ok();
-    }
-
-    /// <summary>
-    /// Saves the current Glamourer state once, before wardrobe or character edits.
-    /// Reset can restore that state instead of reverting to the game's appearance.
-    /// </summary>
-    public IntegrationResult OwnLook(ActorId actor)
-    {
-        if (McdfGate(actor) is { } gate)
-            return gate;
-        var access = AppearanceAccess(actor);
-        if (!access.CanEdit)
-            return IntegrationResult.Refused(access);
-        var current = OverridesFor(actor);
-        if (current.DesignOwned)
-            return IntegrationResult.Ok();
-        var state = current.Baseline.GlamourerState;
-        if (state == null)
-        {
-            var incoming = _glamourer.CaptureGlamourerState(actor);
-            if (!incoming.Success || incoming.Value is not { } captured)
-                return new(false, incoming.Detail ?? "The Glamourer state could not be captured.", incoming.AppearanceRefusal);
-            state = captured;
-        }
-        _ownership.Mutate(actor, current with
-        {
-            Baseline = current.Baseline with { GlamourerState = state },
-            DesignOwned = true,
-            DesignName = current.DesignName ?? "Edited look",
-            DesignActorName = current.DesignActorName ?? NameOf(actor),
-        });
-        return IntegrationResult.Ok();
+        return applied;
     }
 
     private string? NameOf(ActorId actor)
@@ -452,7 +383,7 @@ public sealed class IntegrationSelectors
         if (!current.DesignOwned)
             return IntegrationResult.Ok();
 
-        var restored = _reset.RestoreDesign(actor, ref current, resolvable: true);
+        var restored = RestoreDesign(actor, ref current, resolvable: true);
         if (!restored.Success)
             return restored;
 
@@ -492,7 +423,7 @@ public sealed class IntegrationSelectors
     public IntegrationResult ResetBodyProfile(ActorId actor)
     {
         var current = OverridesFor(actor);
-        var restored = _reset.RestoreBodyProfile(ref current);
+        var restored = RestoreBodyProfile(ref current);
         if (!restored.Success)
             return restored;
 

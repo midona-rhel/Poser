@@ -113,8 +113,8 @@ public sealed class SceneGroupFrameTests
         };
         scene.Groups = [new() { Key = Guid.NewGuid(), Name = "Edited membership",
             Members = [actorRef, propRef], Transform = saved }];
-        var json = JsonSerializer.Serialize(scene, SceneJsonOptionsAccessor.Options);
-        var restoredScene = JsonSerializer.Deserialize<SceneFile>(json, SceneJsonOptionsAccessor.Options)!;
+        var json = JsonSerializer.Serialize(scene, SceneFile.JsonOptions);
+        var restoredScene = JsonSerializer.Deserialize<SceneFile>(json, SceneFile.JsonOptions)!;
         Assert.Null(SceneGroupTransformCodec.Validate(restoredScene));
         var restored = SceneGroupTransformCodec.Decode(restoredScene.Groups![0].Transform!,
             [actor, prop], reference => reference.Kind == "actor" ? actor : prop)!;

@@ -18,7 +18,7 @@ public sealed partial class DebugBridge
         public int Button;
         /// <summary>Move with the button up and click only at the end, to hover a
         /// submenu's row before clicking a row inside it.</summary>
-        public bool ClickAtEnd;
+        public bool ClickAtEnd, Ctrl;
         public readonly DateTime Deadline = DateTime.UtcNow.AddSeconds(8);
         public int Step, LastFrame = -1;
     }
@@ -54,6 +54,7 @@ public sealed partial class DebugBridge
             _restoreUiEvents = ImGui.GetIO().AppAcceptingEvents;
             _uiDragTrace.Clear();
             _uiDrag = new(from, to, frames) {
+                Ctrl = query.GetValueOrDefault("ctrl") == "1",
                 Button = query.GetValueOrDefault("button") == "1" ? 1 : 0,
                 ClickAtEnd = query.GetValueOrDefault("click") == "end",
             };
@@ -86,7 +87,7 @@ public sealed partial class DebugBridge
         var io = ImGui.GetIO();
         var hoveredWindow = ImGui.GetCurrentContext().HoveredWindow;
         _uiDragTrace.Add(new { step = probe.Step, frame,
-            x = io.MousePos.X, y = io.MousePos.Y, down = ImGui.IsMouseDown(ImGuiMouseButton.Left),
+            x = io.MousePos.X, y = io.MousePos.Y, down = ImGui.IsMouseDown(ImGuiMouseButton.Left), ctrl = io.KeyCtrl,
             focusLost = io.AppFocusLost, dragging = ImGui.IsMouseDragging(ImGuiMouseButton.Left),
             hoveredWindow = hoveredWindow.IsNull ? null : new { id = hoveredWindow.ID,
                 x = hoveredWindow.Pos.X, y = hoveredWindow.Pos.Y } });
@@ -96,6 +97,7 @@ public sealed partial class DebugBridge
         io.SetAppAcceptingEvents(true);
         float progress = Math.Clamp((probe.Step - 3f) / probe.Frames, 0f, 1f);
         var position = Vector2.Lerp(probe.From, probe.To, progress);
+        if (probe.Ctrl) io.AddKeyEvent(ImGuiKey.ModCtrl, true);
         io.AddMousePosEvent(position.X, position.Y);
         io.AddMouseButtonEvent(probe.Button, probe.ClickAtEnd
             ? probe.Step == probe.Frames + 4
@@ -115,6 +117,7 @@ public sealed partial class DebugBridge
         var io = ImGui.GetIO();
         io.SetAppAcceptingEvents(true);
         io.AddMouseButtonEvent(_uiDrag.Button, false);
+        if (_uiDrag.Ctrl) io.AddKeyEvent(ImGuiKey.ModCtrl, false);
         io.SetAppAcceptingEvents(_restoreUiEvents);
         _uiDrag = null;
     }

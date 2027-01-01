@@ -21,7 +21,7 @@ public sealed class PropsPane
 {
     public Action? RequestDestroyAll { get; set; }
     private readonly SceneSession _scene;
-    private readonly SelectionScope _selection;
+    private readonly CurrentSelection _selection;
     private readonly IWardrobeCatalog _stains;
 
     /// <summary>The dye picker. Its id ends in 0 or 1 to say which of the two
@@ -50,7 +50,6 @@ public sealed class PropsPane
         EntityActions entityActions,
         IWardrobeCatalog stains,
         ScenePane scenePane,
-        global::Poser.UI.Controls.EntityNameModal names,
         ISceneObjectControl values)
     {
         _scene = scene;
@@ -58,10 +57,10 @@ public sealed class PropsPane
         _entityActions = entityActions;
         _stains = stains;
         _values = values;
-        _librarySave = new LibrarySavePrompt(scenePane, names);
+        _scenePane = scenePane;
     }
 
-    private readonly LibrarySavePrompt _librarySave;
+    private readonly ScenePane _scenePane;
 
     public void Draw(Vector2 origin, Vector2 size)
     {
@@ -95,9 +94,7 @@ public sealed class PropsPane
                 ? target.Model with { Stain0 = picked.Item.Id }
                 : target.Model with { Stain1 = picked.Item.Id };
             var result = _values.SetModel(targetId, next);
-            _status = result.Success
-                ? string.Empty
-                : result.Detail ?? "The dye could not be applied.";
+            _status = result.Detail ?? string.Empty;
         }
 
         var pending = _pending;
@@ -171,15 +168,14 @@ public sealed class PropsPane
                 {
                     var result = _values.SetModel(prop.Id,
                         current.Model with { AnimationVariant = stated });
-                    _status = result.Success ? string.Empty
-                        : result.Detail ?? "The variant could not be applied.";
+                    _status = result.Detail ?? string.Empty;
                     _animDraftFor = null;
                 }
             });
         if (_status.Length > 0)
             form.Status(_status, warning: true);
         form.Actions("Library", actions => actions.Button("Save to library",
-            () => _librarySave.Ask(SelectionId.ForProp(prop.Id), "prop", prop.Name),
+            () => _scenePane.AskSaveEntry(SelectionId.ForProp(prop.Id), "prop", prop.Name),
             help: "Save a spawnable copy of this prop"));
         form.Actions("Lifetime", actions =>
         {
@@ -191,7 +187,7 @@ public sealed class PropsPane
                 },
                 variant: ButtonVariant.Danger,
                 help: "Destroy this object");
-            actions.Button("Destroy all objects…", () => RequestDestroyAll?.Invoke(),
+            actions.Button("Destroy all props…", () => RequestDestroyAll?.Invoke(),
                 variant: ButtonVariant.Danger);
         }, alignRight: true);
     }

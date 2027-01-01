@@ -107,7 +107,6 @@ public sealed class SceneSession
     private readonly EntityIndex<OverlayId, OverlayDescriptor> _overlays =
         new("overlay", static overlay => overlay.Id, static id => (id.LogicalId, id.Generation));
     private Dictionary<BoneId, BoneDescriptor> _bones = new();
-    private Dictionary<ActorId, GazeDescriptor> _gazes = new();
 
     // The newest skeleton generation seen for each actor generation and slot.
     // Like the generations in each EntityIndex, they are kept for the whole
@@ -171,7 +170,7 @@ public sealed class SceneSession
 
             var candidate = new SceneSnapshotValidator.Candidate(
                 _actors.Stage(), new(), _lights.Stage(), _cameras.Stage(), _props.Stage(),
-                _worldObjects.Stage(), _overlays.Stage(), new());
+                _worldObjects.Stage(), _overlays.Stage());
             if (!SceneSnapshotValidator.TryBuildIndexes(snapshot, candidate, out var validationError))
                 return Invalid(validationError!);
 
@@ -194,7 +193,6 @@ public sealed class SceneSession
             _worldObjects.Commit(candidate.WorldObjects, newSession);
             _overlays.Commit(candidate.Overlays, newSession);
             _bones = candidate.Bones;
-            _gazes = candidate.Gazes;
             _snapshot = snapshot;
             if (newSession)
             {
@@ -231,8 +229,7 @@ public sealed class SceneSession
     /// Reconciles a selection id to the current exact generation. A bone
     /// selection survives only while its exact BoneId is present; a missing
     /// bone may fall back to its current actor, never another bone. A
-    /// GazeTarget survives only for the current actor's Position-mode gaze
-    /// descriptor and an enabled selected part.
+    /// gaze point belongs to one exact actor. Gaze changes are handled separately.
     /// </summary>
     public SelectionId? Resolve(SelectionId id)
     {
@@ -242,17 +239,7 @@ public sealed class SceneSession
                 : null;
 
         if (id.Kind == SceneEntityKind.GazeTarget && id.Actor is { } gazeActor)
-        {
-            if (!_actors.TryFind(gazeActor.LogicalId, out var gazeOwner) ||
-                !_gazes.TryGetValue(gazeOwner.Id, out var gaze) ||
-                gaze.Mode != GazeMode.Position)
-                return null;
-
-            var part = id.Gaze ?? GazePart.Anchor;
-            return IsValidGazePart(gaze, part)
-                ? SelectionId.ForGazeTarget(gazeOwner.Id, part)
-                : null;
-        }
+            return _actors.Contains(gazeActor) ? id : null;
 
         if (id.Kind == SceneEntityKind.Bone)
         {
@@ -453,15 +440,4 @@ public sealed class SceneSession
     private static string DescribeFailure(string source, Exception exception) =>
         $"{source} {exception.GetType().Name}: {exception.Message}";
 
-    private static bool IsValidGazePart(GazeDescriptor gaze, GazePart part) =>
-        part switch
-        {
-            // The anchor is the shared Position-mode point and has no
-            // corresponding per-part flag in the current service contract.
-            GazePart.Anchor => true,
-            GazePart.Eyes => (gaze.Parts & GazeParts.Eyes) != GazeParts.None,
-            GazePart.Head => (gaze.Parts & GazeParts.Head) != GazeParts.None,
-            GazePart.Body => (gaze.Parts & GazeParts.Body) != GazeParts.None,
-            _ => false,
-        };
 }

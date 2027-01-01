@@ -40,18 +40,17 @@ public sealed class ReleaseNotesState
         if (_presented || !IsOpen) return;
         var previous = _configuration.Config.LastSeenReleaseVersion;
         _configuration.Config.LastSeenReleaseVersion = Version;
-        try { _configuration.Save(notify: false); }
-        catch
-        {
+        if (!_configuration.Save(notify: false))
             _configuration.Config.LastSeenReleaseVersion = previous;
-            throw;
-        }
+        // A failed write must not run again every frame. Reopening retries it.
         _presented = true;
     }
 
     public void Dismiss() => IsOpen = false;
     public void Open()
     {
+        _presented = System.Version.TryParse(_configuration.Config.LastSeenReleaseVersion, out var seen)
+            && Normalize(seen) >= Normalize(System.Version.Parse(Version));
         ShowingHistory = true;
         Entries = _history;
         ViewRevision++;
