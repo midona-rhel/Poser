@@ -180,6 +180,7 @@ internal sealed unsafe partial class NativeCameraHooks
             {
                 // Resolve the saved eye against the native orbit only once. Keeping
                 // an eye pin here would cancel every subsequent zoom movement.
+                live.FrameOrbit(camera);
                 live.RestoreOrbitPosition(camera->Camera.CameraBase.SceneCamera.Position);
                 var offset = live.PositionOffset + live.TargetOffset;
                 // Move both points so the camera keeps looking in the same direction.

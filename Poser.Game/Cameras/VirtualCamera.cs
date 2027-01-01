@@ -105,12 +105,37 @@ internal sealed unsafe class VirtualCamera : IVirtualCamera
             var native = Live;
             if (native != null)
             {
+                if (Kind == CameraKind.Game && FixedPosition == null && !Orthographic
+                    && value != native->Distance && _framing == null
+                    && native->TryGetRenderedPose(out _, out var rotation, out _))
+                    _framing = (native->Distance, rotation - native->RotationAsVector3);
                 native->Distance = value;
                 PendingZoom = value;
             }
             DollyDepth = DollyLens = null;
             _zoom = value;
         }
+    }
+
+    // GPose raises the look-at point as distance grows. Keep the starting
+    // framing relative to the orbit, so turning and panning still work.
+    private (float Distance, Vector3 Bias)? _framing;
+
+    internal void FrameOrbit(NativeCamera* camera)
+    {
+        if (_framing is not { } start || FixedPosition != null || Orthographic) return;
+        var scene = &camera->Camera.CameraBase.SceneCamera;
+        Vector3 eye = scene->Position;
+        Vector3 target = scene->LookAtVector;
+        var angles = camera->RotationAsVector3 + start.Bias;
+        var back = Direction(angles.X, angles.Y);
+        var orbit = Direction(camera->Angle.X, -camera->Angle.Y);
+        var moved = eye + (back - orbit) * (camera->Camera.InterpDistance - start.Distance);
+        scene->Position = moved;
+        scene->LookAtVector = moved - back * Vector3.Distance(eye, target);
+
+        static Vector3 Direction(float yaw, float pitch) => new(
+            MathF.Sin(yaw) * MathF.Cos(pitch), MathF.Sin(pitch), MathF.Cos(yaw) * MathF.Cos(pitch));
     }
 
     public Vector2 ZoomLimits
