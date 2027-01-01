@@ -569,6 +569,7 @@ public sealed class EnvironmentPane
 
     private void LightingRows(FormScope form)
     {
+        const string unavailable = "Available only inside a housing interior.";
         bool housing = _reading.IsHousingInterior;
         form.Slider("Interior",
             _reading.InteriorBrightness ?? 0f,
@@ -576,21 +577,19 @@ public sealed class EnvironmentPane
             _values.SetInteriorBrightness,
             help: housing
                 ? "Adjust this housing interior without changing its saved lighting level"
-                : "Available only inside a housing interior",
+                : unavailable,
             disabled: !housing,
             onBegin: _values.Seal,
             actions: actions =>
             {
                 actions.Button("Reset", _values.ResetInteriorBrightness,
                     disabled: !housing,
-                    help: "Return to the saved housing lighting level");
+                    help: housing ? "Return to the saved housing lighting level" : unavailable);
                 actions.Button("Release", _values.ReleaseInteriorBrightness,
                     disabled: !housing || !_reading.IsInteriorBrightnessOverridden,
-                    help: "Restore the brightness from before Poser took control");
+                    help: housing ? "Restore the brightness from before Poser took control" : unavailable);
             },
             id: "##env-interior-brightness");
-        if (!housing)
-            form.Status("Interior brightness is available only inside a housing interior.");
 
         SectionSwitch(form, "Natural", EnvSection.Lighting,
             "Let the game run the ambient lighting. Changing any value below "

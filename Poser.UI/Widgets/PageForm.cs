@@ -753,6 +753,9 @@ public static class PageForm
                 DrawActions(actionScope.Items,
                     row.ControlOrigin.X + row.ControlWidth - actionWidth,
                     actionWidth, row.Origin.Y, true, controlId, row.RowHeight);
+            if (disabled)
+                RegisterHelp(controlId, row.ControlOrigin, row.ControlOrigin + new Vector2(
+                    row.ControlWidth - actionWidth - actionGap, row.RowHeight * row.Scale), help);
             _page.EndRow(row, controlId, help);
         }
 
