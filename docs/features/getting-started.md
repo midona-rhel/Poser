@@ -69,4 +69,4 @@ Drag the grip beside **Poser** to move the toolbar. Double-click the name to col
 - [Scenes](scenes.md) covers saving and loading your work.
 - [Basics](basics.md) covers undo, number fields and other things that work the same everywhere.
 
-Right-click an item in **Scene** to see its commands. When several common actions are available, their icons and labels appear across the top. An arrow on the right opens more choices.
+Right-click an item in **Scene** to see its commands. When several common actions are available, their icons and labels appear across the top. Choose **Duplicate** to copy an item directly. When available, **Duplicate with pose** appears below the icons. An arrow on the right opens more choices.
