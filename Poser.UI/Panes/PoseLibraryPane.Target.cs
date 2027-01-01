@@ -16,8 +16,6 @@ public sealed partial class PoseLibraryPane
     {
         _vm.CanApply = host != null;
 
-        _vm.CanSpawn = _type != LibraryType.Mcdf && !IsSceneTile(_vm.Selected);
-
         // A scene load needs no actor target.
         _vm.ApplyDisruptive = false;
         if (IsSceneTile(_vm.Selected))

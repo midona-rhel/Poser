@@ -282,7 +282,6 @@ public sealed class PoseLibraryViewModel
     public bool ApplyDisruptive;
 
     public bool CanApply;
-    public bool CanSpawn;
 
     /// <summary>Whether an MCDF being applied is still working.
     /// Applying an MCDF takes a while and is started from this pane, so its
@@ -651,7 +650,7 @@ public static class PoseLibraryView
             scope.Button(
                 "Spawn as new",
                 vm.SpawnClick!,
-                disabled: none || !vm.CanSpawn);
+                disabled: none);
         // The scene workspace's own save button is disabled while a scene save
         // or load runs, so this one is too. The same save window must not open
         // from one place and not the other.

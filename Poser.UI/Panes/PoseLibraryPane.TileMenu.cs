@@ -79,8 +79,7 @@ public sealed partial class PoseLibraryPane
                 disabled: !_vm.CanApply));
             if (!scenes && !objects)
                 Row(TileMenuAction.Spawn, new ContextMenuItem(
-                    "Spawn as new actor", TablerIcon.UserPlus,
-                    disabled: !_vm.CanSpawn));
+                    "Spawn as new actor", TablerIcon.UserPlus));
         }
         if (_vm.CanFavorite)
             Row(TileMenuAction.Favorite, new ContextMenuItem(

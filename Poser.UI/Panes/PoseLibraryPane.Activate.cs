@@ -66,11 +66,19 @@ public sealed partial class PoseLibraryPane
 
     private void Spawn(int index)
     {
-        if (index < 0 || index >= _vm.Tiles.Count || _type == LibraryType.Mcdf)
+        if (index < 0 || index >= _vm.Tiles.Count)
             return;
 
-        // Check the file before creating an actor.
         var path = _vm.Tiles[index].Id;
+        if (_type == LibraryType.Mcdf)
+        {
+            var spawned = _characterFiles.Spawn(path);
+            if (spawned.Handle is null)
+                _notices.Report(new Outcome(false, spawned.Detail), "Spawn as new actor");
+            return;
+        }
+
+        // Check the pose before creating an actor.
         _files.CmpImportOverride(path, out bool blocked, out var cmpNote);
         if (blocked)
         {

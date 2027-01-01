@@ -35,6 +35,8 @@ A saved pose has the bones exactly as you see them, including what IK did to the
 
 The underline marks the open tab. The selected folder and files use your accent colour. Use the slider beside the search field to resize thumbnails.
 
+On the **Poses** and **MCDF** tabs, **Apply** uses the actor chosen in **Apply to**. **Spawn as new** adds an actor and applies the selected file to it. You can also right-click the file and choose **Spawn as new actor**. Poser waits for the new actor's skeleton before applying an MCDF.
+
 Search matches file names immediately. The first pose search or tag filter after opening the Library also reads authors and tags in the background, including those of poses you have not viewed. The Library lists auto-saves in the background when it opens. **Auto-saves** starts with the newest files first. Use the sort dropdown on any tab to choose **A to Z**, **Z to A**, **Newest** or **Oldest**. Files in folders or scene sections stay together. Select a file to see its details. If you copy files into the folders from outside Poser, press the button next to the search to look through the folders again. A file Poser can't read stays in the list, with a note saying why. **Open in Explorer** opens Poser's folder.
 
 ## Where files are kept
