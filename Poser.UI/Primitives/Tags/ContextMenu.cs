@@ -15,15 +15,13 @@ public record struct ContextMenuItem
     public bool Danger;
     public bool Disabled;
     public bool IsSeparator;
+    public bool? Checked;
     public ContextMenuItem[]? SubmenuItems;
     // Optional UI command binding. Legacy callers may still consume indices;
     // composed menus keep a child callback attached to its visible row.
     public Action? OnInvoke;
 
-    /// <summary>Explanatory hover help for the row — the same card every
-    /// control's <c>help</c> shows. A disabled row especially needs it to explain
-    /// disabled row explaining why it is unavailable, which has no live
-    /// item to hover, so the menu registers it geometrically.</summary>
+    /// <summary>Hover help is available even when the action is disabled.</summary>
     public string? Help;
 
     /// <summary>A toggle row: clicking it fires but leaves the menu open,

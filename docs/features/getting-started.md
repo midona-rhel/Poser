@@ -47,7 +47,7 @@ The rotation ball and transform fields stay at the top of every Inspector tab wh
 
 ## The toolbar
 
-The toolbar menu can reopen **Scene** or **Inspector**. **Windows** brings an open window to the front.
+Open **Windows** to show or hide **Scene**, **Inspector** and **Environment**. A check mark means the panel is visible.
 
 Drag the grip beside **Poser** to move the toolbar. Double-click the name to collapse or expand it. On a narrow screen, groups of buttons wrap onto another row.
 
@@ -60,7 +60,7 @@ Drag the grip beside **Poser** to move the toolbar. Double-click the name to col
 - **Off**, **Link** and **Mirror** control how the matching bone on the other side of the body follows an edit.
 - **Environment** opens the environment controls, even when the properties panel is hidden.
 - **Actions** searches by action name or shortcut.
-- **Windows** lists open panels and pop-outs. Choose a window to bring it to the front.
+- **Windows** also lists open pop-outs and other windows. Choose one to bring it to the front.
 
 ## Where to go next
 
