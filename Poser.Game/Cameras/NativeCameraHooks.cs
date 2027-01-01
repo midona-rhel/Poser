@@ -248,14 +248,21 @@ internal sealed unsafe partial class NativeCameraHooks
         var render = camera->RenderCamera;
         if (render == null || render != Native->Camera.CameraBase.SceneCamera.RenderCamera)
             return;
-        float shift = live.DollyShift(render->ProjectionMatrix.M22);
+        // The native lens normally eases toward Zoom. Render the requested
+        // angle immediately so distance and perspective change together.
+        bool dolly = live.DollyLens.HasValue && !live.Orthographic;
+        if (dolly)
+        {
+            float angle = live.DollyLens.GetValueOrDefault();
+            if (MathF.Abs(render->FoV - angle) < 0.0001f)
+                live.DollyLens = null;
+            render->FoV = angle;
+        }
         if (live.Kind == CameraKind.Free)
             camera->ViewMatrix = _owner.FreeCamera.UpdateMatrix(live);
-        else if (shift == 0)
+        else if (!dolly)
             return;
 
-        // Translation along the view axis changes only the depth of each point.
-        camera->ViewMatrix.M43 -= shift;
         _cameraMatrixLoad(render, (nint)(&camera->ViewMatrix));
     }
 

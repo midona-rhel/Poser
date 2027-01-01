@@ -30,7 +30,7 @@ Right-click the live camera and choose **Dolly cam**, or press **E**, search for
 
 Drag **Dolly** to move the live camera while changing the field of view. The Inspector samples the depth at the center of the view. The viewport tool samples the point where you start the drag. If there is no surface there, such as open sky, choose another point. Objects closer or farther away change size. A very close shot can clip through the subject.
 
-An orbit camera keeps its center of rotation. Dolly changes **Zoom** until it reaches the camera’s distance limit. A free camera moves along its viewing direction. Undo reverses the entire drag in one step. Canceling a drag adds no step.
+An orbit camera keeps its center of rotation. Dolly changes **Zoom** and the field of view together until it reaches the camera’s distance limit. A free camera moves along its viewing direction. Undo reverses the entire drag in one step. Canceling a drag adds no step.
 
 **Portrait** turns the picture a quarter turn for portrait shots. **Orthographic** turns off perspective, and **Ortho zoom** sets how much of the scene fits in the view.
 

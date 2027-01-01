@@ -108,7 +108,7 @@ internal sealed unsafe class VirtualCamera : IVirtualCamera
                 native->Distance = value;
                 PendingZoom = value;
             }
-            DollyDepth = null;
+            DollyDepth = DollyLens = null;
             _zoom = value;
         }
     }
@@ -133,11 +133,8 @@ internal sealed unsafe class VirtualCamera : IVirtualCamera
         }
     }
 
-    // GPose eases the lens over several frames. Save the destination and
-    // adjust only the rendered view while the lens catches up.
     internal float? DollyDepth;
-    private float _halfHeight;
-    private float _renderShift;
+    internal float? DollyLens;
 
     internal DollyFrame Dolly
     {
@@ -146,24 +143,21 @@ internal sealed unsafe class VirtualCamera : IVirtualCamera
         set
         {
             if (value.OrbitDistance is { } distance)
+            {
                 Zoom = distance;
+                // Match the native orbit to this frame's distance. Otherwise the
+                // orbit eases behind the lens and reverses the initial movement.
+                var native = Live;
+                if (native != null)
+                    native->Camera.InterpDistance = distance;
+            }
             else
                 Position = value.Position;
             FoV = value.FoV;
             DollyDepth = value.Depth;
             if (IsLive)
-                _halfHeight = value.Depth * MathF.Tan((BaseFoV + value.FoV) / 2);
+                DollyLens = BaseFoV + value.FoV;
         }
-    }
-
-    internal float DollyShift(float projectionScale)
-    {
-        if (_halfHeight == 0 || Orthographic || DollyDepth is not { } depth)
-            return _renderShift = _halfHeight = 0;
-        _renderShift = _halfHeight * projectionScale - depth;
-        if (MathF.Abs(_renderShift) < 0.0001f)
-            _renderShift = _halfHeight = 0;
-        return _renderShift;
     }
 
     public float BaseFoV
@@ -179,7 +173,7 @@ internal sealed unsafe class VirtualCamera : IVirtualCamera
             var native = Live;
             if (native != null)
             {
-                _halfHeight = 0;
+                DollyLens = null;
                 native->Zoom = value;
                 PendingFoV = value;
             }
@@ -308,7 +302,7 @@ internal sealed unsafe class VirtualCamera : IVirtualCamera
         _fov = native->Zoom;
         _zoomLimits = new Vector2(native->MinDistance, native->MaxDistance);
         _lastWorldPosition = native->GetPosition();
-        _renderShift = _halfHeight = 0;
+        DollyLens = null;
     }
 
     /// <summary>All views share one game camera, so switching also restores limits and projection.</summary>
