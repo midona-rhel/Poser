@@ -12,7 +12,7 @@ Most sections start with a **Natural** switch. While it's on, the game runs that
 
 **Lighting** changes the light the whole area is lit with. **Colours** sets the colour of the sun, the moon and the ambient light. **Saturation** and **Temperature** make the ambient light more or less colourful, and warmer or colder. **Light distance** is how far the area's lighting reaches.
 
-**Interior**, in the same section, sets the brightness inside a housing interior, and only works there. It never changes the lighting level saved for the house. **Reset** goes back to the house's own level, and **Release** to the brightness from before you changed it.
+**Interior** adjusts brightness inside a house without changing its saved lighting level. Outside housing, hover over the disabled controls to see why they are unavailable. **Reset** goes back to the house's own level, and **Release** to the brightness from before you changed it.
 
 ## Sky
 
