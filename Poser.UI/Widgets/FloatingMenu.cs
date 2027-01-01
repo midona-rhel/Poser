@@ -757,7 +757,8 @@ public static class FloatingMenu
                 rowMin.X + ActiveTheme.Floating.MenuRowPadding * s,
                 rowMin.Y + (ActiveTheme.Controls.ListRowHeight
                     - ActiveTheme.Controls.IconSize) * 0.5f * s));
-            Icon(item.Icon, ActiveTheme.Controls.IconSize, iconTint);
+            if (item.Checked != false)
+                Icon(item.Checked == true ? TablerIcon.Check : item.Icon, ActiveTheme.Controls.IconSize, iconTint);
 
             float textX = rowMin.X
                 + (ActiveTheme.Floating.MenuRowPadding

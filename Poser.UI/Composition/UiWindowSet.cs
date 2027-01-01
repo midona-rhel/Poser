@@ -204,7 +204,7 @@ public sealed class UiWindowSet : IDisposable
             LibraryPart.IsOpen = _environment.IsOpen = false;
     }
 
-    /// <summary>Only windows that the user can bring forward belong in the switcher.</summary>
+    /// <summary>The primary panels toggle visibility. Other open windows can be brought forward.</summary>
     private ContextMenuItem[] OpenWindowChoices()
     {
         var items = new List<ContextMenuItem>();
@@ -214,9 +214,22 @@ public sealed class UiWindowSet : IDisposable
             items.Add(new ContextMenuItem(name, icon, shortcut: subtitle) { OnInvoke = focus ?? (() => window.BringToFront()) });
         }
 
-        Add(SidebarPart, "Scene", TablerIcon.LayoutSidebarLeft, SidebarPart.FocusPanel);
-        Add(InspectorPart, "Inspector", TablerIcon.LayoutSidebarRight, InspectorPart.FocusPanel, Main.ShellVm.InspectorSubject);
-        Add(_environment, "Environment", TablerIcon.Sun);
+        void Panel(Window window, string name, Action show)
+        {
+            items.Add(new ContextMenuItem(name, keepOpen: true)
+            {
+                Checked = window.IsOpen,
+                OnInvoke = () =>
+                {
+                    if (window.IsOpen) window.IsOpen = false;
+                    else show();
+                },
+            });
+        }
+
+        Panel(SidebarPart, "Scene", Main.ShellVm.OnShowScene!);
+        Panel(InspectorPart, "Inspector", Main.ShellVm.OnShowInspector!);
+        Panel(_environment, "Environment", _environment.ShowPanel);
         Add(LibraryPart, "Library", TablerIcon.LayoutGrid, LibraryPart.FocusPanel);
         Add(Settings, "Settings", TablerIcon.Settings);
         Add(SpawnBrowser, "Add to scene", TablerIcon.Plus);
@@ -227,7 +240,7 @@ public sealed class UiWindowSet : IDisposable
             if (reference.IsOpen) Add(reference, $"Reference image {++number}", TablerIcon.Photo);
         Add(FrameProfilerPanel, "Frame profiler", TablerIcon.LayoutPanel);
         if (NativeHealthPanel != null) Add(NativeHealthPanel, "Native health", TablerIcon.LayoutPanel);
-        if (items.Count == 0) items.Add(new ContextMenuItem("No other windows open", disabled: true));
+        if (items.Count > 3) items.Insert(3, ContextMenuItem.Separator);
         return items.ToArray();
     }
 
