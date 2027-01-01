@@ -105,24 +105,9 @@ public partial class MainWindow : Window
 
     private readonly IViewportReads _viewportProjection;
 
-    private bool _shellMenuOpenRequested;
-
+    private string? _pendingMenu;
     private Vector2 _shellMenuAnchor;
-
-    /// <summary>The shell command menu's rows, retained: a warm frame only
-    /// re-reads the gate below, and the rows are rewritten in place when — and
-    /// only when — that gate flips. ContextMenuItem is a struct, so the menu
-    /// costs one allocation for the lifetime of the window.</summary>
-    private readonly ContextMenuItem[] _shellMenuItems =
-        new ContextMenuItem[(int)ShellCommand.OpenSettings + 1];
-
-    /// <summary>Whether the rows were last built with a posable target.</summary>
-    private bool _shellMenuPoseTarget;
-    private ActorId? _shellMenuActor;
-
-    private bool _shellMenuRowsBuilt;
-
-    /// <summary>The split flags the rows were last built under, packed.</summary>
+    private ContextMenuItem[] _shellMenuItems = [];
 
     private readonly EditorState _editorState;
 
@@ -572,21 +557,4 @@ public partial class MainWindow : Window
     private readonly IPropCatalog _propService;
 
     internal EntityContextMenus ContextMenus => _contextMenus;
-
-    /// <summary>Commands shown in the shell menu.</summary>
-    internal enum ShellCommand
-    {
-        ShowLibrary,
-        OpenSpawn,
-        Pose,
-        Scene,
-        LayoutSeparator,
-        Environment,
-        SceneTree,
-        Inspector,
-        SettingsSeparator,
-        ReportIssue,
-        OpenSettings,
-    }
-
 }

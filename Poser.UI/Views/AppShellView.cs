@@ -198,11 +198,7 @@ public sealed class AppShellViewModel
     public Action? OnUndo, OnRedo, OnSettings, OnHideUi, OnProject, OnPopOut;
     public string OwnerId = "poser-main-shell";
     public Dictionary<string, bool>? SectionDisclosure;
-    /// <summary>
-    /// Button-opened surfaces use the button seat; context menus use the
-    /// pointer because they have no button seat.
-    /// </summary>
-    public Action<Vector2>? OnBurger;
+    public Action<string, Vector2>? OnMenu;
     public Func<ActionContext?>? Tools;
     public Action<string>? OnTool;
     public Action? OnSearch;
@@ -212,8 +208,6 @@ public sealed class AppShellViewModel
     public Action? OnShowInspector;
     public Func<ContextMenuItem[]>? OpenWindowChoices;
 
-    /// <summary>The titlebar plus, anchored under itself exactly as
-    /// <see cref="OnBurger"/> is.</summary>
     public Action<Vector2>? OnSpawn;
     public Action<ShellSidebarRow>? OnRowClicked;
 
@@ -284,6 +278,7 @@ public static class AppShellView
     private static readonly TablerIcon[] WindowIcon = [TablerIcon.ChevronDown];
 
 
+    private static readonly string[] Menus = ["File", "Edit", "Actor", "Camera", "IK", "Light"];
     private static readonly string[] GizmoTools = ["Move", "Rotate", "Scale", "Omni"];
     private static readonly string[] SpaceItems = ["Local", "World"];
     private static readonly string[] PivotItems = ["Self", "Parent"];
@@ -306,20 +301,11 @@ public static class AppShellView
         internal string RedoHelp = string.Empty;
         internal string RedoEmptyHelp = string.Empty;
 
-        /// <summary>The burger's press, reported by a hoisted callback and
-        /// consumed inside the same seat.</summary>
-        internal bool BurgerPressed;
-        internal readonly Action PressBurger;
-
-        /// <summary>The titlebar plus's press, read back the same way and for
-        /// the same reason: the seat's anchor is a local, and a rendered titlebar
-        /// frame must not allocate a closure to carry it.</summary>
         internal bool SpawnPressed;
         internal readonly Action PressSpawn;
 
         internal RetainedState()
         {
-            PressBurger = () => BurgerPressed = true;
             PressSpawn = () => SpawnPressed = true;
         }
     }
@@ -576,7 +562,7 @@ public static class AppShellView
         }
         if (compact) return new Vector2(widest + 2f * inset, row);
 
-        var at = Place(step * (4 + (vm.ShowSpawn ? 1 : 0) + (vm.ShowProject ? 1 : 0)) - theme.Spacing.Two * s);
+        var at = Place(step * (3 + (vm.ShowSpawn ? 1 : 0) + (vm.ShowProject ? 1 : 0)) - theme.Spacing.Two * s);
         if (draw)
         {
             float x = at.X;
@@ -621,14 +607,6 @@ public static class AppShellView
             }
             IconAt(new Vector2(x, y), TablerIcon.Settings, side, vm.OnSettings,
                 "##shell-settings", help: "Open Settings");
-            x += step;
-            IconAt(new Vector2(x, y), TablerIcon.Menu2, side, vm.Retained.PressBurger,
-                "##shell-burger", help: "Open the Poser menu for files, layout and settings");
-            if (vm.Retained.BurgerPressed)
-            {
-                vm.Retained.BurgerPressed = false;
-                vm.OnBurger?.Invoke(new Vector2(x, y + side * s));
-            }
         }
 
         Segments(
@@ -700,6 +678,20 @@ public static class AppShellView
             ImGui.GetWindowDrawList().AddLine(line, line + new Vector2(widest, 0), U32(theme.FormSeparator), s);
         }
         float controlHeight = theme.Controls.WorkspaceHeight;
+        float menusWidth = 0;
+        foreach (var label in Menus)
+            menusWidth += MeasureButton(label, ControlStyle.Workspace).X;
+        var menuPos = Place(menusWidth) + new Vector2(0, (row - controlHeight * s) / 2);
+        if (draw)
+        {
+            foreach (var label in Menus)
+            {
+                ImGui.SetCursorScreenPos(menuPos);
+                if (Button(label, style: ControlStyle.Workspace))
+                    vm.OnMenu?.Invoke(label, menuPos + new Vector2(0, controlHeight * s));
+                menuPos.X += MeasureButton(label, ControlStyle.Workspace).X;
+            }
+        }
         float physicsWidth = MeasureButton("Physics Off", ControlStyle.Workspace).X
             + (theme.Controls.SmallIconSize + theme.Page.ActionGap) * s;
         var physics = Place(physicsWidth) + new Vector2(0, (row - controlHeight * s) / 2);

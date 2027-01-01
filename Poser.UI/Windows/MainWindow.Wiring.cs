@@ -70,10 +70,10 @@ public partial class MainWindow
         _vm.OnUndo = () => _transformEditing.Undo();
         _vm.OnRedo = () => _transformEditing.Redo();
         _vm.OnSettings = () => OnSettingsRequested?.Invoke();
-        _vm.OnBurger = anchor =>
+        _vm.OnMenu = (label, anchor) =>
         {
             _shellMenuAnchor = anchor;
-            _shellMenuOpenRequested = true;
+            _pendingMenu = label;
         };
         _vm.OnSpawn = anchor =>
             OnSpawnBrowserRequested?.Invoke(anchor, SpawnBrowserTab.All);
