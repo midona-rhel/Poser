@@ -167,7 +167,6 @@ public sealed class AppShellViewModel
     /// <summary>Physics has no availability twin: the freeze is one
     /// process-global patch, so its switch is live under every selection and
     /// under none.</summary>
-    public bool PhysicsOn;
 
     public bool CanUndo = true;
     public bool CanRedo;
@@ -196,7 +195,6 @@ public sealed class AppShellViewModel
     public Action<int>? OnRotationPivot;
     public Action<int>? OnSymmetry;
     public Action<bool>? OnAnimation;
-    public Action<bool>? OnPhysics;
     public Action? OnUndo, OnRedo, OnSettings, OnHideUi, OnProject, OnPopOut;
     public string OwnerId = "poser-main-shell";
     public Dictionary<string, bool>? SectionDisclosure;
@@ -373,14 +371,6 @@ public static class AppShellView
             vm.OnSpawn?.Invoke(add + new Vector2(0, side * s));
 
         float edge = add.X - theme.Spacing.Two * s;
-        float physicsWidth = SwitchWidth("Physics", s);
-        if (!folded && edge - physicsWidth > titleEnd.X + theme.Page.ActionGap * s)
-        {
-            ActionBar("scene-physics", new Vector2(edge - physicsWidth, min.Y),
-                new Vector2(physicsWidth, height), static _ => { },
-                right => right.Switch("Physics", vm.PhysicsOn, vm.OnPhysics!, "Toggle physics for the whole scene"),
-                ActionBarSeparator.None);
-        }
         if (folded && vm.OnLibrary is { } openLibrary)
         {
             NamedIconAt(new Vector2(edge - side * s, add.Y), "layout-grid", side,
@@ -577,7 +567,6 @@ public static class AppShellView
         ("Actor", [KeybindRegistry.Playback, KeybindRegistry.GeneratePhysics]),
         ("IK", [KeybindRegistry.EnableIk, KeybindRegistry.BakeIk]),
         ("Light", [KeybindRegistry.Light, KeybindRegistry.Shadows, KeybindRegistry.Reflections]),
-        ("Scene", [KeybindRegistry.Physics]),
     ];
 
     /// <summary>Measure and draw the same groups, wrapping whole groups to the next line.</summary>
@@ -757,6 +746,18 @@ public static class AppShellView
         {
             var line = start + new Vector2(0, top);
             ImGui.GetWindowDrawList().AddLine(line, line + new Vector2(widest, 0), U32(theme.FormSeparator), s);
+        }
+        float controlHeight = theme.Controls.WorkspaceHeight;
+        float physicsWidth = MeasureButton("Physics Off", ControlStyle.Workspace).X
+            + (theme.Controls.SmallIconSize + theme.Page.ActionGap) * s;
+        var physics = Place(physicsWidth) + new Vector2(0, (row - controlHeight * s) / 2);
+        if (draw && tools != null)
+        {
+            ImGui.SetCursorScreenPos(physics);
+            if (IconTextButton("##scene-physics", "atom",
+                    tools.Active(KeybindRegistry.Physics) ? "Physics On" : "Physics Off",
+                    new Vector2(physicsWidth / s, controlHeight), null, ToolHelp[KeybindRegistry.Physics]))
+                vm.OnTool?.Invoke(KeybindRegistry.Physics);
         }
         var labelStyle = new TextStyle { Size = theme.Typography.LabelSize, Color = theme.TextMuted };
         foreach (var (label, group) in ToolGroups)
