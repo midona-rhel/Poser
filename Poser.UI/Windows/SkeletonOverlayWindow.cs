@@ -932,7 +932,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
                 int b = markers[i];
                 if (!placed[b]) continue;
                 var id = descriptors[b].Id;
-                float radius = (DotRadius + ActiveTheme.Floating.AnchorGap) * ImGuiHelpers.GlobalScale;
+                float radius = _gizmo.LimbHandleRadius;
                 float distance = Vector2.Distance(screen[b], mousePos);
                 bool hovered = !pointerBlocked && !_popupOpen && distance <= radius && distance < closestLimb;
                 if (hovered)

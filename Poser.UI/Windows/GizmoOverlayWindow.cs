@@ -605,6 +605,9 @@ public class GizmoOverlayWindow : Window
 
     // A limb press explicitly grabs the joint it selects. Ordinary selection presses
     // still wait for a second click on the gizmo.
+    internal float LimbHandleRadius =>
+        (_configuration.Config.Skeleton.BoneDotRadius + ActiveTheme.Floating.AnchorGap) * ImGuiHelpers.GlobalScale;
+
     internal void GrabLimb()
     {
         if (IsOpen && _gesture == null && _gazeGesture == null && SelectionHandlesShown())
@@ -751,19 +754,19 @@ public class GizmoOverlayWindow : Window
 
         var io = ImGui.GetIO();
         var mouse = io.MousePos;
-        if (grabLimb)
-        {
-            if (layout != null)
-                BeginGesture(new(new(WorldHandleKind.TranslateCenter, 0), 0, null), layout,
-                    targetType, targets, primaryBone, tool, orientation, pivotChoice,
-                    pivotWorld, currentTransform, modelMatrix, actorRotation,
-                    translateFrame, scaleFrame, ringFrame, mouse);
-            return;
-        }
         WorldHandleHit? hover = null;
-        // A window over the pointer prevents new grabs but does not stop a drag.
         if (gesture == null && layout != null && !occluded)
-            hover = WorldGizmo.HitTest(layout, mouse, 2f * uiScale);
+        {
+            // The skeleton overlay handles repeat presses on a wrist or ankle too.
+            // Otherwise a rotation ring or the scale cube can take the second drag.
+            if (grabLimb)
+                hover = new(new(WorldHandleKind.TranslateCenter, 0), 0, null);
+            else if (!_presentation.ShowLimbHandles || primaryBone is not { } endpoint
+                || Domain.Posing.IkChains.ForEndpoint(endpoint.CanonicalName) == null
+                || Vector2.Distance(mouse, layout.Projection.Center) > LimbHandleRadius
+                || _ikPort.Get(TransformTargetId.ForBone(endpoint)) is not { Enabled: true })
+                hover = WorldGizmo.HitTest(layout, mouse, 2f * uiScale);
+        }
 
         // A window over the mouse stops hovering, not drawing.
         // With the option on, the gizmo fades out with Poser's windows during
@@ -773,7 +776,7 @@ public class GizmoOverlayWindow : Window
             && _configuration.Config.UI.KeepIkGizmoVisibleWhileManipulating
             && _ikPort.Get(TransformTargetId.ForBone(ikBoneId)) is { Enabled: true };
         bool hideGizmo = _manipulation.HideGizmo && !keepIkVisible;
-        if (layout != null && !io.KeyAlt
+        if (!grabLimb && layout != null && !io.KeyAlt
             && !(hideGizmo && _manipulation.Hidden))
         {
             using var manipulationFade = hideGizmo
@@ -797,7 +800,7 @@ public class GizmoOverlayWindow : Window
 
         // A handle is only hovered while no drag runs and a layout exists.
         if (hover is { } grab &&
-            ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !_beginSuppressed && !Interactive.Blocked)
+            ImGui.IsMouseClicked(ImGuiMouseButton.Left) && (grabLimb || !_beginSuppressed) && !Interactive.Blocked)
         {
             BeginGesture(
                 grab, layout!, targetType, targets, primaryBone,
