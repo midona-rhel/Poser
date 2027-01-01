@@ -284,7 +284,7 @@ internal sealed class QuickActions(ICameraControl cameras, UserNotices notices)
         KeybindRegistry.GeneratePhysics => ("Generate physics", TablerIcon.Cube),
         KeybindRegistry.Center => ("Center camera", TablerIcon.Crosshair),
         KeybindRegistry.Portrait => ("Portrait", TablerIcon.Portrait),
-        KeybindRegistry.Physics => ("Scene physics", TablerIcon.Bolt),
+        KeybindRegistry.Physics => ("Scene physics", TablerIcon.Atom),
         KeybindRegistry.Playback => ("Play / pause", TablerIcon.PlayerPlay),
         KeybindRegistry.Light => ("Light", TablerIcon.Bulb),
         KeybindRegistry.Shadows => ("Shadows", TablerIcon.Moon),

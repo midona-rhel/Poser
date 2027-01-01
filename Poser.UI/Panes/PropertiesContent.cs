@@ -112,7 +112,6 @@ public sealed partial class PropertiesContent
         _poseInspector.Glass = vm.InspectorGlass;
         vm.SectionDisclosure = new(_configuration.Config.UI.SectionDisclosure);
         vm.DrawRail = DrawInspector;
-        vm.OnPhysics = on => _notices.Report(_animation.SetScenePhysicsFrozen(!on), "Physics");
         vm.OnAnimation = on =>
         {
             if (_selection.PrimaryActor is not { } actor) return;
@@ -172,7 +171,6 @@ public sealed partial class PropertiesContent
         _vm.InspectorSubject = _selection.Primary == null ? "" : TitleEntity(_selection.Primary);
         _vm.AnimationAvailable = actor is { } id && _animation.IsSupported(id);
         _vm.AnimationOn = actor is not { } playing || _animation.OverridesFor(playing).OverallSpeed is not 0f;
-        _vm.PhysicsOn = !_animation.IsPhysicsFrozen;
         _vm.CanPopOut = _selection.Primary is { Kind: not SceneEntityKind.Environment };
     }
 

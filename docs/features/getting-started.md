@@ -24,7 +24,7 @@ The **+** beside **Scene** adds actors, props, lights and cameras. Hover over **
 
 ## Scene controls
 
-Use **Physics** beside the Scene title to pause or resume physics for the whole scene. This affects movement such as swaying hair and clothes.
+Use **Physics On** or **Physics Off** on the toolbar to pause or resume physics for the whole scene. This affects movement such as swaying hair and clothes.
 
 Select **Environment** above the scene tree to open Lighting, Sky, Atmosphere and World. In the toolbar menu, choose **Scene files** for **Load from file…**, **Save to file…** and **Save to library…**.
 
