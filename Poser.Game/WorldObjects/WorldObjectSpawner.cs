@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using Dalamud.Plugin.Services;
 using Poser.Domain;
@@ -22,7 +23,6 @@ internal sealed class WorldObjectSpawner
     private readonly IEventBus _events;
     private readonly IPluginLog _log;
     private readonly Func<AdoptedWorldObject, bool> _isCurrent;
-    private readonly Action<AdoptedWorldObject> _dropPendingStain;
     private readonly List<WorldObjectIncarnation> _pendingTeardowns = new();
     private readonly Dictionary<AdoptedWorldObject, PendingRespawn> _respawns = new();
 
@@ -35,14 +35,12 @@ internal sealed class WorldObjectSpawner
         IWorldObjectAccess world,
         IEventBus events,
         IPluginLog log,
-        Func<AdoptedWorldObject, bool> isCurrent,
-        Action<AdoptedWorldObject> dropPendingStain)
+        Func<AdoptedWorldObject, bool> isCurrent)
     {
         _world = world;
         _events = events;
         _log = log;
         _isCurrent = isCurrent;
-        _dropPendingStain = dropPendingStain;
     }
 
     public bool HasPendingTeardowns => _pendingTeardowns.Count > 0;
@@ -112,7 +110,7 @@ internal sealed class WorldObjectSpawner
 
     public void Pump(DateTime now)
     {
-        foreach (var (handle, pending) in new Dictionary<AdoptedWorldObject, PendingRespawn>(_respawns))
+        foreach (var (handle, pending) in _respawns.ToArray())
         {
             try { Advance(handle, pending, now); }
             catch (Exception ex)
@@ -131,7 +129,7 @@ internal sealed class WorldObjectSpawner
 
     public void CancelAll(string detail)
     {
-        foreach (var (handle, pending) in new Dictionary<AdoptedWorldObject, PendingRespawn>(_respawns))
+        foreach (var (handle, pending) in _respawns.ToArray())
             Finish(handle, pending, false, detail);
     }
 
@@ -153,6 +151,7 @@ internal sealed class WorldObjectSpawner
             Finish(handle, pending, false, "The replacement did not finish loading; the original was kept.");
             return;
         }
+        uint? initialStain = null;
         if (!freshIdentity.IsVfx)
         {
             if (!_world.IsBgReady(freshIdentity.Address)) return;
@@ -163,8 +162,8 @@ internal sealed class WorldObjectSpawner
                     _world.WriteFurnitureLights(freshIdentity.Address, handle.FurnitureLights);
             }
             // Undyeable models have no stain buffer and must not wait for one.
-            if (handle.Tint is not null && _world.CanDyeBg(freshIdentity.Address) != false
-                && !_world.WriteBgTint(freshIdentity.Address, handle.Tint)) return;
+            else if (handle.Tint is not null && _world.CanDyeBg(freshIdentity.Address) != false
+                && !_world.WriteBgTint(freshIdentity.Address, handle.Tint, ref initialStain)) return;
             _world.WriteBgNightState(freshIdentity.Address, handle.NightState);
             // Raw spawned scenery deliberately has no animation data (see
             // NativeWorldObjectPort.Spawn); there is no animation load to await.
@@ -187,9 +186,10 @@ internal sealed class WorldObjectSpawner
         }
         handle.Address = freshIdentity.Address;
         handle.Identity = freshIdentity;
+        handle.InitialStain = initialStain;
         handle.Path = pending.Path;
         handle._isVfx = freshIdentity.IsVfx;
-        _dropPendingStain(handle);
+        handle.StainPending = false;
         handle.NightStatePending = false;
         handle.AnimationPauseRetries = 0;
         handle.AnimationAnchor = new SceneryAnimationState.Watching();
@@ -208,7 +208,7 @@ internal sealed class WorldObjectSpawner
             }
         }
         Finish(handle, pending, true, null);
-        _events.Publish(new WorldObjectListChangedEvent());
+        _events.Publish(new SceneBindingsChangedEvent());
     }
 
     private bool CancelIfStale(AdoptedWorldObject handle, PendingRespawn pending)

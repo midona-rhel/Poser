@@ -428,6 +428,9 @@ public class SceneAnimationState
     public SceneAnimationLayer? Facial { get; set; }
     public SceneAnimationLayer? Additive { get; set; }
     public ushort? Lips { get; set; }
+    public float? LipsSpeed { get; set; }
+    public float LipsWeight { get; set; } = 1f;
+    public float? LipsSeconds { get; set; }
     /// <summary>The whole-actor speed Poser holds (0 = paused), or none.</summary>
     public float? OverallSpeed { get; set; }
     public ushort? HeldExpression { get; set; }

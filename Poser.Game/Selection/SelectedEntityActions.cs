@@ -40,7 +40,7 @@ public sealed class SelectedEntityActions : ISelectedEntityActions
     private readonly PropSpawnService _props;
     private readonly OverlayNodeService _overlays;
     private readonly WorldObjectService _worldObjects;
-    private readonly IWorldBorrowRelease _worldRelease;
+    private readonly IWorldBorrowing _worldRelease;
     private readonly IFramework _framework;
     private readonly EditHistory _history;
     private readonly SceneGroups _groups;
@@ -62,7 +62,7 @@ public sealed class SelectedEntityActions : ISelectedEntityActions
         PropSpawnService props,
         OverlayNodeService overlays,
         WorldObjectService worldObjects,
-        IWorldBorrowRelease worldRelease,
+        IWorldBorrowing worldRelease,
         SceneGroups groups,
         IFramework framework,
         EditHistory history,
@@ -104,8 +104,7 @@ public sealed class SelectedEntityActions : ISelectedEntityActions
                 return _actors.IsVisible(actor);
             case { Light: { } lightId }:
                 if (!CurrentLight(lightId, out var light)
-                    || (current.Removal == SelectionRemoval.Release)
-                        != (light.Ownership != LightOwnership.Spawned))
+                    || current.Removal != SelectionEntityCapabilities.LightRemoval(light.Ownership))
                     return null;
                 return light.IsOn;
             case { Prop: { } propId }:
@@ -167,8 +166,7 @@ public sealed class SelectedEntityActions : ISelectedEntityActions
                 return _actorValues.SetVisibility(actorId, visible);
             case { Light: { } lightId }:
                 if (!CurrentLight(lightId, out var light)) return Gone();
-                if ((current.Removal == SelectionRemoval.Release)
-                        != (light.Ownership != LightOwnership.Spawned))
+                if (current.Removal != SelectionEntityCapabilities.LightRemoval(light.Ownership))
                     return new(false, "The light's ownership changed; select it again.");
                 return _lights.Set(lightId, Poser.Application.Presentation.LightProperties.IsOn, visible);
             case { Prop: { } propId }:
@@ -260,16 +258,11 @@ public sealed class SelectedEntityActions : ISelectedEntityActions
                 return new(id, SelectionRemovalStatus.Removed, note);
             case { Light: { } lightId }:
                 if (!CurrentLight(lightId, out var light)) return Absent();
-                if (light.Ownership == LightOwnership.Spawned)
-                {
-                    if (removal != SelectionRemoval.Destroy) return Refused("That light is not borrowed.");
-                    _lifecycle.DestroyLight(light);
-                }
-                else
-                {
-                    if (removal != SelectionRemoval.Release) return Refused("Borrowed lights must be released.");
-                    return Released();
-                }
+                if (removal != SelectionEntityCapabilities.LightRemoval(light.Ownership))
+                    return Refused("The light's ownership changed. Select it again.");
+                if (removal == SelectionRemoval.Release) return Released();
+                if (removal != SelectionRemoval.Destroy) return Refused("GPose controls this light.");
+                _lifecycle.DestroyLight(light);
                 return !_lighting.Lights.Contains(light) ? Removed() : Refused("The light could not be removed.");
             case { Prop: { } propId }:
                 if (!CurrentProp(propId, out var prop)) return Absent();

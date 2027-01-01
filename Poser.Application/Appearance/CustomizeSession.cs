@@ -41,10 +41,6 @@ public sealed class CustomizeSession : ICustomizeControl
     /// into the current undo step.</summary>
     public IntegrationResult Set(ActorId actor, CustomizeKey key, int value, string description)
     {
-        // Capture the actor's original appearance before the first change so
-        // session cleanup can restore it.
-        if (_integration.OwnLook(actor) is { Success: false } owned)
-            return owned;
         var state = Read(actor);
         if (!state.Success || state.Value is null)
             return new(false, state.Detail ?? "The look could not be read.", state.AppearanceRefusal);
@@ -82,10 +78,6 @@ public sealed class CustomizeSession : ICustomizeControl
     private IntegrationResult SetValues(
         ActorId actor, IReadOnlyDictionary<CustomizeKey, int> values, string description, bool disruptive)
     {
-        // Capture the actor's original appearance before the first change so
-        // session cleanup can restore it.
-        if (_integration.OwnLook(actor) is { Success: false } owned)
-            return owned;
         var state = Read(actor);
         if (!state.Success || state.Value is null)
             return new(false, state.Detail ?? "The look could not be read.", state.AppearanceRefusal);

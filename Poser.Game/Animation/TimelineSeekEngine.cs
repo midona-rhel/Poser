@@ -301,16 +301,12 @@ internal sealed unsafe partial class TimelineSeekEngine
     /// <paramref name="target"/> frames and fills <paramref name="work"/> with the
     /// follow-up for the next frames. Returns null on success, else why not.
     /// </summary>
-    /// <param name="wrapForward">Wrap for forward targets too. A forward step only
-    /// moves the timeline: an effect already alive is not advanced (the VFX engine
-    /// runs on its own clock, frozen under pause), so it falls behind the body. The
-    /// wrap re-spawns it at its exact age instead. The redraw restore starts from 0
-    /// and doesn't need it.</param>
+    /// <param name="restart">Recreate effects at the same time after a prop attaches.</param>
     /// <param name="blendFrames">A wrap that crossfades instead of cutting (the loop
     /// seam): the stopped C009s fade out and the restarted ones blend in over this
     /// many frames. 0 = the scrub's cut (no fade, no blend-in).</param>
-    public string? Seek(nint character, nint root, float target, TimelineSeekWork work, bool wrapForward = true,
-        int blendFrames = 0)
+    public string? Seek(nint character, nint root, float target, TimelineSeekWork work,
+        int blendFrames = 0, bool restart = false)
     {
         if (!Ready)
             return "native seek unavailable";
@@ -339,8 +335,8 @@ internal sealed unsafe partial class TimelineSeekEngine
         float clock = TimelineState.Of(root).Clock;
         // Forward only needs the wrap while an effect is alive: an in-place step
         // spawns the effects it crosses at their right age by itself.
-        if (target < clock - 0.001f
-            || (wrapForward && clock > 0.001f && target > clock + 0.001f && HasLiveVfx(tree)))
+        if (restart || target < clock - 0.001f
+            || (clock > 0.001f && target > clock + 0.001f && HasLiveVfx(tree)))
         {
             // A C031 the step re-fires replaces its prop timeline. The game stops the
             // replaced one later (its group update), so its holder would still be
@@ -373,6 +369,14 @@ internal sealed unsafe partial class TimelineSeekEngine
                 nint wrapControl = _n.GetActorControl(root);
                 if (wrapControl != 0 && _l.IsActorControl(wrapControl))
                     *(byte*)(wrapControl + NativeFields.ActorControl_NoBlendStart) = 1;
+                // A released model can still be marked as seen. On rewind the game
+                // would cancel its new request while the model is loading.
+                if (target < clock)
+                {
+                    foreach (var request in tree.WeaponRequests)
+                        if ((*(byte*)(request + NativeFields.SchedulerClip_Flags88) & 0x10) == 0)
+                            *(byte*)(request + NativeFields.C198_ModelSeen) = 0;
+                }
                 Wrap(root, tree);
             }
         }

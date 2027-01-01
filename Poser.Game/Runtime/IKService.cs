@@ -140,7 +140,7 @@ public unsafe class IKService : IDisposable
         var entry = pose->AccessBoneModelSpace(boneIndex, hkaPose.PropagateOrNot.Propagate);
         if (entry == null)
             return;
-        entry->Translation = *(hkVector4f*)(&position);
+        entry->Translation = position.ToHavok();
         entry->Rotation = *(hkQuaternionf*)(&rotation);
     }
 
@@ -216,7 +216,7 @@ public unsafe class IKService : IDisposable
             try { BeforeCollisions?.Invoke(); }
             catch (Exception error) { _log.Error(error, "Could not update collider parents before IK"); }
             var colliders = _overlays.Nodes.Where(n => n.IsValid && n.State.Collider is { Enabled: true })
-                .Select(n => ColliderGeometry.Cached(n.State.Collider!)).ToArray();
+                .Select(n => (n.Id, n.State.Collider!)).ToArray();
             var model = collisionSkeleton.GetModelMatrix();
             if (Matrix4x4.Invert(model, out var inverse))
             {

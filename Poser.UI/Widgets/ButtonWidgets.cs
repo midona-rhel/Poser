@@ -10,10 +10,6 @@ namespace Poser.UI.Widgets;
 
 public static class ButtonWidgets
 {
-    /// <summary>Bottom-left screen corner of the text or icon button currently
-    /// invoking its callback. Use it to anchor a popup to that button. Outside
-    /// those callbacks it retains the last value; temporary toggles do not set it.</summary>
-
     public static bool Button(
         string label,
         Action? onClick = null,
@@ -112,7 +108,7 @@ public static class ButtonWidgets
             disabled,
             help,
             (min, max, opacity) => DrawLegacyButtonIcon(
-                min, max, icon, opacity, flipX),
+                min, max, icon, opacity, flipX, selected),
             onClick,
             dimmed);
     }
@@ -138,7 +134,7 @@ public static class ButtonWidgets
             disabled,
             help,
             (min, max, opacity) => DrawLegacyButtonIcon(
-                min, max, icon, opacity, flipX),
+                min, max, icon, opacity, flipX, selected),
             onClick);
     }
 
@@ -215,6 +211,12 @@ public static class ButtonWidgets
     private const int IconBackgroundChannel = 0;
     private const int IconOpacityChannel = 1;
 
+    /// <summary>Centers a glyph and a label together inside a fixed-size button.</summary>
+    internal static bool IconTextButton(string id, string icon, string label, Vector2 size,
+        Action? onClick, string help) =>
+        RenderTextButton(id, label, size, ButtonVariant.Secondary,
+            new ControlStyle { Height = UiHeight.Fixed(size.Y) }, false, help, onClick, icon);
+
     private static bool RenderTextButton(
         string id,
         string label,
@@ -223,14 +225,14 @@ public static class ButtonWidgets
         ControlStyle style,
         bool disabled,
         string? help,
-        Action? onClick)
+        Action? onClick, string? icon = null)
     {
         float scale = ImGuiHelpers.GlobalScale;
         var size = logicalSize * scale;
         uint identity = ImGui.GetID(id);
         disabled |= Interactive.GreyedOut;
         var hit = Interactive.Reserve(id, size, disabled);
-        PaintTextButton(hit, identity, label, style, variant, disabled);
+        PaintTextButton(hit, identity, label, style, variant, disabled, icon);
 
         if (!string.IsNullOrEmpty(help) && HoverHelp.Gate(
                 hit, hit.Disabled, hit.ScreenMin, hit.ScreenMax))
@@ -252,11 +254,22 @@ public static class ButtonWidgets
         string label,
         ControlStyle style,
         ButtonVariant variant,
-        bool disabled)
+        bool disabled, string? icon)
     {
         var labelColor = PaintTextButtonBox(hit, identity, variant, disabled);
+        var min = hit.ScreenMin;
+        if (icon != null)
+        {
+            float s = ImGuiHelpers.GlobalScale;
+            float side = ActiveTheme.Controls.SmallIconSize * s;
+            float offset = side + ActiveTheme.Spacing.Six * s;
+            float width = MeasureText(label, ButtonLabelStyle(style)).X + offset;
+            var start = min + (hit.ScreenMax - min - new Vector2(width, side)) * 0.5f;
+            IconIn(start, start + new Vector2(side), icon, labelColor);
+            min.X += offset;
+        }
         DrawButtonLabelClipped(
-            ImGui.GetWindowDrawList(), hit.ScreenMin, hit.ScreenMax,
+            ImGui.GetWindowDrawList(), min, hit.ScreenMax,
             label, style, labelColor);
     }
 
@@ -289,12 +302,6 @@ public static class ButtonWidgets
                 DangerBorder,
                 DangerBorder,
                 DangerText),
-            ButtonVariant.Disruptive => (
-                theme.Chrome.Disruptive with { W = 0.08f },
-                theme.Chrome.Disruptive with { W = 0.15f },
-                theme.Chrome.Disruptive with { W = 0.35f },
-                theme.Chrome.Disruptive with { W = 0.35f },
-                theme.Chrome.Disruptive),
             _ => (
                 theme.Chrome.ControlFill,
                 theme.Chrome.ControlHover,
@@ -566,9 +573,9 @@ public static class ButtonWidgets
         if (!string.IsNullOrEmpty(help) && HoverHelp.Gate(
                 hit, hit.Disabled, hit.ScreenMin, hit.ScreenMax))
             HoverHelp.Explain(id, hit.ScreenMin, hit.ScreenMax, help!);
-        if (hit.Clicked)
+        if (hit.Activated)
             onClick?.Invoke();
-        return hit.Clicked;
+        return hit.Activated;
     }
 
     /// <summary>
@@ -623,10 +630,10 @@ public static class ButtonWidgets
         Vector2 max,
         TablerIcon icon,
         float opacity,
-        bool flipX)
+        bool flipX, bool selected = false)
     {
         IconIn(
-            min, max, icon,
+            min, max, icon, selected ? ActiveTheme.Accent : null,
             contentScale: ActiveTheme.Controls.IconContentScale,
             opacity: opacity,
             flipX: flipX);
@@ -637,10 +644,10 @@ public static class ButtonWidgets
         Vector2 max,
         string icon,
         float opacity,
-        bool flipX)
+        bool flipX, bool selected = false)
     {
         IconIn(
-            min, max, icon,
+            min, max, icon, selected ? ActiveTheme.Accent : null,
             contentScale: ActiveTheme.Controls.IconContentScale,
             opacity: opacity,
             flipX: flipX);
@@ -665,6 +672,6 @@ public static class ButtonWidgets
 
     private static float ButtonPadding(ControlStyle style) =>
         ControlSizing.IsWorkspace(style.Height)
-            ? ActiveTheme.Spacing.Six
+            ? InspectorStyle.ButtonPadding
             : ActiveTheme.Spacing.Eight;
 }

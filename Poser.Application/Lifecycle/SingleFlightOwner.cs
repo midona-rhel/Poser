@@ -25,7 +25,8 @@ public sealed class SingleFlightOwner<TOperation, TProgress>
     where TProgress : class
 {
     private readonly object _gate = new();
-    private readonly Func<TOperation, TProgress, TProgress>? _shapeStep;
+    private readonly Func<TProgress, TProgress> _cancelling;
+    private bool _cancelRequested;
 
     /// <summary>Cancelled by Drain. Kept alive because a task can still read
     /// its token after the timed wait returns.</summary>
@@ -38,14 +39,7 @@ public sealed class SingleFlightOwner<TOperation, TProgress>
     private TOperation? _current;
     private OperationEpoch _epoch;
 
-    /// <param name="shapeStep">Optionally adjusts progress while holding the
-    /// same lock used for publication.</param>
-    public SingleFlightOwner(Func<TOperation, TProgress, TProgress>? shapeStep = null) =>
-        _shapeStep = shapeStep;
-
-    /// <summary>Notifies observers of published changes. Exceptions from
-    /// observers are caught by RaiseChanged.</summary>
-    public event Action? Changed;
+    public SingleFlightOwner(Func<TProgress, TProgress> cancelling) => _cancelling = cancelling;
 
     public TProgress? Progress => _progress;
 
@@ -78,6 +72,7 @@ public sealed class SingleFlightOwner<TOperation, TProgress>
         lock (_gate)
         {
             _current = operation;
+            _cancelRequested = false;
             _receipt = OperationReceipt.Pending(
                 operation.OperationId, operation.Epoch, operation.Session, operation.Target);
             _progress = first;
@@ -88,22 +83,21 @@ public sealed class SingleFlightOwner<TOperation, TProgress>
     /// <summary>Runs <paramref name="body"/> as the slot's task.</summary>
     public void Run(Func<Task> body) => _task = Task.Run(body, CancellationToken.None);
 
-    /// <summary>Cooperative cancellation of the running operation.</summary>
-    public void Cancel() => _cancellation?.Cancel();
-
-    /// <summary>Replaces the current, non-terminal operation's progress under
-    /// the gate when <paramref name="replace"/> answers one. The caller raises
-    /// <see cref="Changed"/>.</summary>
-    public bool TryReplaceProgress(Func<TOperation, TProgress?, TProgress?> replace)
+    /// <summary>Request cancellation once. Each workflow keeps its current phase visible
+    /// while a step that cannot be interrupted finishes.</summary>
+    public void Cancel()
     {
+        CancellationTokenSource? cancellation;
         lock (_gate)
         {
-            if (_current is not { TerminalPublished: false } operation
-                || replace(operation, _progress) is not { } next)
-                return false;
-            _progress = next;
-            return true;
+            if (_current is not { TerminalPublished: false } || _cancelRequested)
+                return;
+            _cancelRequested = true;
+            if (_progress is { } progress)
+                _progress = _cancelling(progress);
+            cancellation = _cancellation;
         }
+        cancellation?.Cancel();
     }
 
     /// <summary>Publishes a non-terminal step for the exact current
@@ -114,9 +108,8 @@ public sealed class SingleFlightOwner<TOperation, TProgress>
         {
             if (!ReferenceEquals(_current, operation) || operation.TerminalPublished)
                 return;
-            _progress = _shapeStep is null ? progress : _shapeStep(operation, progress);
+            _progress = _cancelRequested ? _cancelling(progress) : progress;
         }
-        RaiseChanged();
     }
 
     /// <summary>Publishes the terminal progress and receipt exactly once,
@@ -130,19 +123,6 @@ public sealed class SingleFlightOwner<TOperation, TProgress>
             operation.TerminalPublished = true;
             _progress = progress;
             _receipt = receipt;
-        }
-        RaiseChanged();
-    }
-
-    public void RaiseChanged()
-    {
-        try
-        {
-            Changed?.Invoke();
-        }
-        catch
-        {
-            // A failed observer must not turn a completed operation into a failure.
         }
     }
 

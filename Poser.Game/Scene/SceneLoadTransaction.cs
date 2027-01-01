@@ -22,7 +22,6 @@ internal sealed class SceneLoadTransaction(
     SceneActorRestore actorRestore,
     SceneAppearance appearance,
     SceneHistoryBinder historyBinder,
-    ISceneDocumentStore documents,
     SceneLoadStructure structure,
     SceneLoadRollback rollback,
     SceneLoadHistory history,
@@ -160,7 +159,12 @@ internal sealed class SceneLoadTransaction(
         Step(ScenePhase.RollingBack, cancellable: false);
         try
         {
-            return await sceneState.OnFramework(() => rollback.Run(operation));
+            // Reused actors wait for the import slot. The load no longer needs it.
+            return await sceneState.OnFramework(() =>
+            {
+                actorRestore.HoldPoseImports(false);
+                return rollback.Run(operation);
+            }).Unwrap().WaitAsync(workflow.DisposalToken);
         }
         catch (Exception ex)
         {
@@ -195,9 +199,7 @@ internal sealed class SceneLoadTransaction(
     private Task<Stop?> Read()
     {
         // Older scene formats are read into the same scene document.
-        var stored = documents.Read(path);
-        _notes.AddRange(stored.Notes);
-        var read = stored.Outcome;
+        var read = SceneFileStore.Read(path);
         if (!read.Succeeded || read.Scene is not { } scene)
         {
             // Nothing in the game has changed yet, so there is nothing to
@@ -254,6 +256,16 @@ internal sealed class SceneLoadTransaction(
             ? scene.Environment
             : null;
 
+        _total = _actors.Count + _props.Count +
+            _lights.Count + _cameras.Count +
+            _overlays.Count + _worldObjects.Count +
+            (_environment is null ? 0 : 1);
+
+        // An empty load would still reset water and physics during ApplyEnvironment.
+        if (_total == 0 && (!options.IncludeEnvironment || scene.World == null))
+            return Task.FromResult<Stop?>(Stop.Refused(
+                "No selected items could be loaded. The current scene was left unchanged."));
+
         // Note what the file holds that this load was told to leave out, so a
         // scene that comes back with fewer items than it was saved with says
         // why.
@@ -299,13 +311,22 @@ internal sealed class SceneLoadTransaction(
 
     // ── Step 2: remember what to restore, then create every item ────────
 
+    private void RememberExistingActors()
+    {
+        if (!options.ReuseExistingActors) return;
+        foreach (var actor in _actors)
+        {
+            var existing = sceneEntities.FindMatchingActor(actor, _actorTokens.Values.ToArray());
+            if (existing == null && actor.LocalPlayer && actor.IdentityHash == null)
+                existing = sceneEntities.FindLocalPlayer();
+            if (existing == null) continue;
+            operation.ActorRestores.Add(sceneEntities.CaptureActorRestore(existing));
+            _actorTokens[actor.Key] = existing;
+        }
+    }
+
     private async Task<Stop?> Spawn()
     {
-        _total = _actors.Count + _props.Count +
-            _lights.Count + _cameras.Count +
-            _overlays.Count + _worldObjects.Count +
-            (_environment is null ? 0 : 1);
-
         // Remember the actors this load reuses before clearing or loading
         // anything. Undo puts those actors back and removes what this load
         // creates. Undo does not bring back what clearing the scene removed.
@@ -316,16 +337,7 @@ internal sealed class SceneLoadTransaction(
             if (Guard() is { } stop)
                 return stop;
 
-            if (options.ReuseExistingActors)
-                foreach (var actor in _actors)
-                {
-                    var existing = sceneEntities.FindMatchingActor(actor, _actorTokens.Values.ToArray());
-                    if (existing == null && actor.LocalPlayer && actor.IdentityHash == null)
-                        existing = sceneEntities.FindLocalPlayer();
-                    if (existing == null) continue;
-                    operation.ActorRestores.Add(sceneEntities.CaptureActorRestore(existing));
-                    _actorTokens[actor.Key] = existing;
-                }
+            RememberExistingActors();
 
             if (options.ClearExistingScene)
             {
@@ -415,7 +427,7 @@ internal sealed class SceneLoadTransaction(
             {
                 string name = sceneEntities.WorldObjectName(worldObject.Path);
                 var token = sceneEntities.AdoptWorldObject(
-                    worldObject, _scene.TerritoryId, out var detail);
+                    worldObject, _scene.TerritoryId, out var baseline, out var detail);
                 if (token is null)
                 {
                     _entities.Add(new SceneEntityOutcome(
@@ -423,7 +435,7 @@ internal sealed class SceneLoadTransaction(
                         detail));
                     continue;
                 }
-                operation.BorrowedWorldObjects.Add(token);
+                operation.BorrowedWorldObjects.Add((token, baseline));
                 _worldObjectTokens[worldObject.Key] = token;
                 if (worldObject.Spawned) _spawnedWorldObjects.Add((token, name));
                 else _entities.Add(new SceneEntityOutcome(SceneOutcomeKind.WorldObject, name, true, detail));

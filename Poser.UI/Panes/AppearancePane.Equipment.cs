@@ -8,7 +8,6 @@ using Poser.Application.Integration;
 using Poser.Domain.Identity;
 using Poser.Domain.Integration;
 using Poser.UI.Widgets;
-using static Poser.UI.Widgets.AxisWellWidgets;
 using static Poser.UI.Widgets.ButtonWidgets;
 using static Poser.UI.Widgets.ImageWidgets;
 using static Poser.UI.Widgets.PageForm;
@@ -18,14 +17,14 @@ using static Poser.UI.Widgets.Themes;
 namespace Poser.UI;
 
 /// <summary>
-/// Equipment controls backed by Glamourer. Each slot exposes its item, dyes,
-/// and raw model ids; weapon slots also expose prop actions. Changes are
-/// journaled through <see cref="Poser.Application.Appearance.IWardrobeControl"/>.
-/// Controls are disabled with an explanation when Glamourer is unavailable.
+/// Gear and Equipment share Glamourer item, dye and weapon prop pickers.
+/// IWardrobeControl records changes so they can be undone.
 /// </summary>
 public sealed partial class AppearancePane
 {
-    private const float CardTile = 2f;
+    private static float GearIcon => ActiveTheme.Controls.FormRowHeight + ActiveTheme.Spacing.Three;
+    private static float GearRowHeight => GearIcon + ActiveTheme.Spacing.Six;
+    private static float DyeSize => ActiveTheme.Controls.SmallIconSize + ActiveTheme.Spacing.Two;
 
     /// <summary>The Equipment view's label column: its labels are short
     /// by design so the controls get the width.</summary>
@@ -51,7 +50,6 @@ public sealed partial class AppearancePane
     };
 
     private bool _openGear = true;
-    private bool _openModelIds;
 
     private static readonly TimeSpan WardrobeInterval = TimeSpan.FromSeconds(1);
     private ActorId? _wardrobeActor;
@@ -86,10 +84,6 @@ public sealed partial class AppearancePane
     /// <summary>A prop as a picker row: the search picker wants a class.</summary>
     private sealed record PropRow(string Name, string Key, string Detail, PropModel Model);
 
-    /// <summary>Raw model ids typed per slot, applied on commit.</summary>
-    private readonly Dictionary<EquipSlot, int[]> _idDrafts = new();
-    private ActorId? _idDraftActor;
-
     // ── the view ────────────────────────────────────────────────────────
 
     private void DrawEquipmentView(PageScope page, ActorId actor)
@@ -102,10 +96,13 @@ public sealed partial class AppearancePane
         page.Section("Gear", _openGear, next => _openGear = next, form =>
         {
             if (!ready && _appearanceAccess.CanEdit)
-                form.Status(blocked);
+                form.Status(blocked ?? "Glamourer is unavailable.");
             else if (ready && state is null && _wardrobeDetail is { } detail)
                 form.Status(detail);
-            form.PairRows();
+            var theme = ActiveTheme;
+            float minimum = GearIcon + theme.Page.ActionGap + theme.Form.VerbWidth
+                + 2f * (DyeSize + theme.Spacing.Two);
+            form.PairRows(minimumColumnWidth: minimum);
             if (form.TwoTrack)
             {
                 for (int i = 0; i < LeftTrack.Length; i++)
@@ -133,9 +130,8 @@ public sealed partial class AppearancePane
                 }
             }
             form.Divider();
-            form.FullLine();
-            FacewearRow(form, actor, state, ready, blocked);
             form.EndPair();
+            FacewearRow(form, actor, state, ready, blocked);
             form.Checkboxes("Show",
                 new CheckItem("Hat", state?.HatVisible ?? true,
                     on => Switch(actor, MetaSwitch.HatVisible, on),
@@ -146,7 +142,6 @@ public sealed partial class AppearancePane
                 new CheckItem("Weapon", state?.WeaponVisible ?? true,
                     on => Switch(actor, MetaSwitch.WeaponVisible, on),
                     ready ? "Show the weapons" : blocked, !ready));
-            // The outfits are a labelled row of verbs, not a section.
             form.Actions("Outfit", actions =>
             {
                 actions.Button("Remove all",
@@ -163,47 +158,50 @@ public sealed partial class AppearancePane
                     disabled: !ready, help: ready ? "Clothes that do not draw" : blocked);
             }, help: "Dress every slot at once");
         }, divider: false);
-
-        page.Section("Model ids", _openModelIds, next => _openModelIds = next, form =>
-        {
-            foreach (var slot in Stacked)
-                ModelIdRow(form, actor, slot, state, ready, blocked);
-        });
     }
 
     // ── rows ────────────────────────────────────────────────────────────
 
-    /// <summary>The slot's card: the icon two rows tall opens the item
-    /// picker; beside it the item's name reads on the first line and the
-    /// two dyes fill the second as colour boxes that open the dye picker.
-    /// The card holds no verbs: right-click on the icon takes the item
-    /// off and right-click on a dye box clears that dye, "None"
-    /// leads the dye list, and clothes come off through Remove all.</summary>
+    private static void GearLabel(FormRowScope row, string slot, string name, bool ready, bool dyes)
+    {
+        var theme = ActiveTheme;
+        float s = row.Scale;
+        float inset = (GearIcon + theme.Page.ActionGap) * s;
+        float width = row.Width - inset;
+        float half = GearIcon * s * 0.5f;
+        var origin = row.Origin + new Vector2(inset, (GearRowHeight - GearIcon) * s * 0.5f);
+        float titleWidth = width - (dyes ? 2f * (DyeSize + theme.Spacing.Two) * s : 0f);
+        TextInBand(origin, new Vector2(titleWidth, half), slot,
+            new TextStyle { Size = theme.Typography.CaptionSize, Color = theme.TextMuted },
+            TextConstraint.Truncate(titleWidth));
+        TextInBand(origin + new Vector2(0, half), new Vector2(width, half), name,
+            new TextStyle { Size = theme.Typography.LabelSize, Color = theme.Text, Disabled = !ready },
+            TextConstraint.Truncate(width));
+    }
+
     private void ItemRow(
         FormScope form, ActorId actor, EquipSlot slot,
         WardrobeState? state, bool ready, string? blocked)
     {
         var theme = ActiveTheme;
-        float tile = theme.Controls.FormRowHeight * CardTile;
-        form.Custom(SlotName(slot), tile, row =>
+        form.Custom(string.Empty, GearRowHeight, row =>
         {
             float s = row.Scale;
-            float gap = theme.Page.ActionGap * s;
-            float side = tile * s;
-            float half = side * 0.5f;
-            var origin = row.ControlOrigin;
+            var origin = row.Origin + new Vector2(0, (GearRowHeight - GearIcon) * s * 0.5f);
             WardrobeSlot? worn = state?.Slot(slot);
             var item = worn is { } w && WardrobeIds.IsSheetItem(w.ItemId)
                 ? _wardrobe.Item((uint)w.ItemId)
                 : null;
 
+            string name = worn is { } current ? WornName(current, item) : "Unavailable";
+            GearLabel(row, SlotName(slot), name, ready, dyes: true);
             ImGui.SetCursorScreenPos(origin);
             ImageTile(
                 $"wardrobe-{slot}-tile",
                 ResolveIcon(item?.Icon ?? FallbackIcon(slot)),
-                tile,
+                GearIcon,
                 () => OpenItemPicker(actor, slot),
-                help: ready ? "Choose an item. Right-click to remove it." : blocked,
+                help: ready ? $"{name}\nChoose an item. Right-click to remove it." : blocked,
                 disabled: !ready,
                 onRightClick: () =>
                 {
@@ -212,40 +210,24 @@ public sealed partial class AppearancePane
                             $"Remove {SlotName(slot).ToLowerInvariant()}");
                 });
 
-            float x = origin.X + side + gap;
-            float width = MathF.Max(1f, row.ControlWidth - side - gap);
-            var nameStyle = new TextStyle
-            {
-                Size = theme.Typography.LabelSize,
-                Color = theme.Text,
-                Disabled = !ready,
-            };
-            TextInBand(
-                new Vector2(x, origin.Y),
-                new Vector2(width, half),
-                TruncateText(
-                    worn is { } w2 ? WornName(w2, item) : "—", nameStyle, width),
-                nameStyle);
-
             bool empty = worn is not { } w3 || WardrobeIds.IsNothing(w3.ItemId);
             bool dyeable = ready && !empty;
             string? why = !ready ? blocked : empty ? "Nothing is worn here" : null;
-            float square = theme.Controls.WorkspaceHeight;
-            float second = origin.Y + half + (half - square * s) * 0.5f;
-            float dyeW = MathF.Max(1f, (width - gap) * 0.5f);
+            float step = (DyeSize + theme.Spacing.Two) * s;
+            float x = origin.X + row.Width - step - DyeSize * s;
             for (int which = 0; which < 2; which++)
             {
                 byte dyeId = worn is { } d ? (which == 0 ? d.Dye1 : d.Dye2) : (byte)0;
                 var dye = dyeId != 0 ? _wardrobe.Dye(dyeId) : null;
                 int index = which;
-                ImGui.SetCursorScreenPos(new Vector2(x + which * (dyeW + gap), second));
+                ImGui.SetCursorScreenPos(new Vector2(x + which * step, origin.Y));
                 ColorTile(
                     $"wardrobe-{slot}-dye{which}",
                     dye is { } paint ? DyeColor(paint.Color) : null,
-                    dyeW / s,
-                    square,
+                    DyeSize,
+                    DyeSize,
                     () => OpenDyePicker(actor, slot, index),
-                    label: dye is null ? "None" : null,
+                    outline: dyeId != 0 ? theme.Accent : theme.Chrome.ControlBorder,
                     help: dyeable ? (dye?.Name ?? (which == 0 ? "Choose the first dye" : "Choose the second dye"))
                         + ". Right-click to clear this dye." : why,
                     disabled: !dyeable,
@@ -254,10 +236,9 @@ public sealed partial class AppearancePane
                         if (dyeId != 0) SetDye(actor, slot, index, 0);
                     });
             }
-        }, help: SlotHelp(slot));
+        });
     }
 
-    /// <summary>Under a weapon's card, the one verb: a prop in its place.</summary>
     private void PropVerbRow(
         FormScope form, ActorId actor, EquipSlot slot,
         bool ready, string? blocked)
@@ -265,7 +246,8 @@ public sealed partial class AppearancePane
         var theme = ActiveTheme;
         form.Custom(string.Empty, theme.Controls.FormRowHeight, row =>
         {
-            ImGui.SetCursorScreenPos(row.CenterControl(theme.Controls.WorkspaceHeight));
+            ImGui.SetCursorScreenPos(row.Origin + new Vector2(GearIcon + theme.Page.ActionGap,
+                (theme.Controls.FormRowHeight - theme.Controls.WorkspaceHeight) * 0.5f) * row.Scale);
             Button("Prop",
                 () => OpenPropPicker(actor, slot),
                 style: ControlStyle.Workspace with { Width = UiWidth.Fixed(theme.Form.VerbWidth) },
@@ -279,15 +261,9 @@ public sealed partial class AppearancePane
         FormScope form, ActorId actor,
         WardrobeState? state, bool ready, string? blocked)
     {
-        var theme = ActiveTheme;
-        float tile = theme.Controls.FormRowHeight * CardTile;
-        form.Custom("Face", tile, row =>
+        form.Custom(string.Empty, GearRowHeight, row =>
         {
-            float s = row.Scale;
-            float gap = theme.Page.ActionGap * s;
-            float side = tile * s;
-            float half = side * 0.5f;
-            var origin = row.ControlOrigin;
+            var origin = row.Origin + new Vector2(0, (GearRowHeight - GearIcon) * row.Scale * 0.5f);
             ulong worn = state?.Facewear ?? 0;
             var entry = WardrobeIds.IsNoFacewear(worn) ? null : FacewearById(worn);
 
@@ -295,7 +271,7 @@ public sealed partial class AppearancePane
             ImageTile(
                 "wardrobe-facewear-tile",
                 ResolveIcon(entry?.Icon ?? FallbackIcon(null)),
-                tile,
+                GearIcon,
                 () => OpenFacewearPicker(actor),
                 help: ready ? "Choose facewear. Right-click to remove it." : blocked,
                 disabled: !ready,
@@ -305,63 +281,9 @@ public sealed partial class AppearancePane
                         SetFacewear(actor, 0, "Remove facewear");
                 });
 
-            float x = origin.X + side + gap;
-            float width = MathF.Max(1f, row.ControlWidth - side - gap);
-            var nameStyle = new TextStyle
-            {
-                Size = theme.Typography.LabelSize,
-                Color = theme.Text,
-                Disabled = !ready,
-            };
-            TextInBand(
-                new Vector2(x, origin.Y),
-                new Vector2(width, half),
-                TruncateText(
-                    state is null ? "—" : entry?.Name ?? "None", nameStyle, width),
-                nameStyle);
-        }, help: "Glasses and other facewear");
+            GearLabel(row, "Facewear", state is null ? "Unavailable" : entry?.Name ?? "None", ready, dyes: false);
+        });
     }
-
-    /// <summary>The raw ids behind a slot: model, weapon type on weapons,
-    /// variant. A committed well wears the ids as they stand.</summary>
-    private void ModelIdRow(
-        FormScope form, ActorId actor, EquipSlot slot,
-        WardrobeState? state, bool ready, string? blocked)
-    {
-        var theme = ActiveTheme;
-        bool weapon = slot is EquipSlot.MainHand or EquipSlot.OffHand;
-        form.Custom(SlotName(slot), theme.Controls.FormRowHeight, row =>
-        {
-            float s = row.Scale;
-            float tight = theme.Spacing.One * s;
-            float wellW = theme.Form.AxisWellMinimumWidth;
-            var draft = Draft(actor, slot, state);
-            var seat = row.CenterControl(theme.Controls.WorkspaceHeight);
-            float x = seat.X;
-            int count = weapon ? 3 : 2;
-            for (int i = 0; i < count; i++)
-            {
-                int index = weapon ? i : (i == 0 ? 0 : 2);
-                ImGui.SetCursorScreenPos(new Vector2(x, seat.Y));
-                AxisWell(
-                    $"wardrobe-{slot}-id{index}",
-                    string.Empty,
-                    draft[index],
-                    next => draft[index] = Math.Max(0, (int)MathF.Round(next)),
-                    () => ApplyDraft(actor, slot, draft),
-                    theme.FormValue,
-                    0.25f,
-                    "0",
-                    ControlStyle.Workspace with { Width = UiWidth.Fixed(wellW) },
-                    disabled: !ready);
-                x += wellW * s + tight;
-            }
-        }, help: ready
-            ? (weapon ? "Model, weapon type, variant" : "Model and variant")
-            : blocked);
-    }
-
-    // ── state ───────────────────────────────────────────────────────────
 
     private WardrobeState? ReadWardrobe(ActorId actor)
     {
@@ -377,61 +299,7 @@ public sealed partial class AppearancePane
         return _wardrobeState;
     }
 
-    private void InvalidateWardrobe()
-    {
-        _wardrobeAt = DateTime.MinValue;
-        _idDraftActor = null;
-    }
-
-    private int[] Draft(ActorId actor, EquipSlot slot, WardrobeState? state)
-    {
-        if (_idDraftActor is not { } owner || !owner.Equals(actor))
-        {
-            _idDrafts.Clear();
-            _idDraftActor = actor;
-        }
-        if (_idDrafts.TryGetValue(slot, out var draft))
-            return draft;
-        draft = new int[3];
-        if (state?.Slot(slot) is { } worn)
-        {
-            var (model, type, variant) = ModelIdsOf(worn);
-            draft[0] = model;
-            draft[1] = type;
-            draft[2] = variant;
-        }
-        _idDrafts[slot] = draft;
-        return draft;
-    }
-
-    private (int Model, int Type, int Variant) ModelIdsOf(WardrobeSlot worn)
-    {
-        if (WardrobeIds.IsCustom(worn.ItemId))
-        {
-            var (model, type, variant) = WardrobeIds.Split(worn.ItemId);
-            return (model, type, variant);
-        }
-        if (WardrobeIds.IsSheetItem(worn.ItemId) && _wardrobe.Item((uint)worn.ItemId) is { } item)
-            return (item.Model, item.WeaponType, item.Variant);
-        return (0, 0, 0);
-    }
-
-    private void ApplyDraft(ActorId actor, EquipSlot slot, int[] draft)
-    {
-        var worn = ReadWardrobe(actor)?.Slot(slot) ?? default;
-        if (draft[0] == 0)
-        {
-            SetItem(actor, slot, 0, worn.Dye1, worn.Dye2, $"Remove {SlotName(slot).ToLowerInvariant()}");
-            return;
-        }
-        ulong id = WardrobeIds.Custom(
-            (ushort)Math.Clamp(draft[0], 0, ushort.MaxValue),
-            (ushort)Math.Clamp(draft[1], 0, ushort.MaxValue),
-            (byte)Math.Clamp(draft[2], 0, byte.MaxValue));
-        SetItem(actor, slot, id, worn.Dye1, worn.Dye2, $"Set {SlotName(slot).ToLowerInvariant()} model");
-    }
-
-    // ── writes ──────────────────────────────────────────────────────────
+    private void InvalidateWardrobe() => _wardrobeAt = DateTime.MinValue;
 
     private void SetItem(ActorId actor, EquipSlot slot, ulong itemId, byte dye1, byte dye2, string description)
     {
@@ -686,13 +554,6 @@ public sealed partial class AppearancePane
         _ => "Slot",
     };
 
-    private static string SlotHelp(EquipSlot slot) => slot switch
-    {
-        EquipSlot.MainHand => "The main hand weapon",
-        EquipSlot.OffHand => "The off hand weapon or shield",
-        _ => $"What the {SlotName(slot).ToLowerInvariant()} wears",
-    };
-
     /// <summary>The game's own slot icons: what an empty slot shows.</summary>
     private static uint FallbackIcon(EquipSlot? slot) => slot switch
     {
@@ -719,11 +580,7 @@ public sealed partial class AppearancePane
         if (WardrobeIds.IsNothing(worn.ItemId))
             return "Nothing";
         if (WardrobeIds.IsCustom(worn.ItemId))
-        {
-            var (model, type, variant) = WardrobeIds.Split(worn.ItemId);
-            var culture = System.Globalization.CultureInfo.InvariantCulture;
-            return $"Model {model.ToString(culture)}·{type.ToString(culture)}·{variant.ToString(culture)}";
-        }
+            return "Custom model";
         return "Unknown item";
     }
 

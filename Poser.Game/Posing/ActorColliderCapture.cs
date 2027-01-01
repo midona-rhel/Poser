@@ -54,7 +54,7 @@ public sealed class ActorColliderCapture(
             {
                 if (!gpose.IsGPosing || !bindings.Resolve(actorId).Success)
                     throw new InvalidOperationException("The actor left the scene during collider capture.");
-                return lifecycle.BeginOverlayGroup(states, groupSteps);
+                return lifecycle.BeginOverlayGroup(states);
             });
             // New colliders get their scene identities when the scene next
             // publishes; the group and the bone parenting need those.

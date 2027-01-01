@@ -46,20 +46,28 @@ public sealed partial class GraphicalBonePane
     internal bool EditingMap(ActorId actor, BoneMapKind kind, Guid? preset) =>
         _editActor == actor && _draft?.Kind == kind && (preset == null || _draft.SourceId == preset);
 
-    private void DrawPresetActions(int page, ActorDescriptor actor, Vector2 origin, float width)
+    private static float PresetActionsWidth() =>
+        136f + InspectorStyle.ActionGap + InspectorStyle.EditWidth;
+
+    private void DrawPresetActions(int page, ActorDescriptor actor, Guid? presetId, Vector2 origin, float width, bool inspector)
     {
         float scale = ImGuiHelpers.GlobalScale;
-        var presets = EditorPresets(actor, (BoneMapKind)page);
-        var names = presets.Select(item => item.Name).ToArray();
-        int selected = Math.Max(0, Array.FindIndex(presets, item => item.Id == SelectedPreset(page, actor)?.Id));
-        ImGui.SetCursorScreenPos(origin + new Vector2(width - 200f * scale, 0f));
+        var style = ControlStyle.Workspace;
+        if (inspector) style = style with { Height = UiHeight.Fixed(InspectorStyle.FieldHeight) };
+        var presets = presetId.HasValue ? EditorPresets(actor, (BoneMapKind)page) : [];
+        string[] names = presetId.HasValue ? presets.Select(item => item.Name).ToArray() : ["Gear"];
+        int selected = presetId.HasValue ? Array.FindIndex(presets, item => item.Id == presetId) : 0;
+        string? hint = presetId.HasValue ? null : "Choose Body or Face to edit a map.";
+        float presetWidth = inspector ? width / scale - InspectorStyle.ActionGap - InspectorStyle.EditWidth : 136f;
+        ImGui.SetCursorScreenPos(inspector ? origin : origin + new Vector2(width - PresetActionsWidth() * scale, 0));
         Dropdown("##map-preset", names, selected,
             index => _selectedPresets[page] = presets[index].Id,
-            ControlStyle.Workspace with { Width = UiWidth.Fixed(136f) });
-        ImGui.SetCursorScreenPos(origin + new Vector2(width - 58f * scale, 0f));
-        if (Button("Edit", disabled: _draft != null,
-            help: _draft != null ? "Finish the open map editor first" : null,
-            style: ControlStyle.Workspace with { Width = UiWidth.Fixed(58f) }))
+            style with { Width = UiWidth.Fixed(presetWidth) },
+            disabled: !presetId.HasValue, help: hint);
+        ImGui.SetCursorScreenPos(origin + new Vector2(width - InspectorStyle.EditWidth * scale, 0));
+        if (Button("Edit", disabled: !presetId.HasValue || _draft != null,
+            help: hint ?? (_draft != null ? "Finish the open map editor first" : null),
+            style: style with { Width = UiWidth.Fixed(InspectorStyle.EditWidth) }))
         {
             _openEditorPage = page;
             _editActor = actor.Id;
@@ -103,7 +111,6 @@ public sealed partial class GraphicalBonePane
                 {
                     Title = $"Edit {_draft.Kind} map",
                     OnClose = CloseEditor,
-                    HostPaintsChrome = true,
                     BandHeight = 44f,
                     RailWidth = 284f,
                     FooterLeft = left => left.Label(_editError ?? (_editDefault
@@ -127,9 +134,8 @@ public sealed partial class GraphicalBonePane
     {
         if (_editDefault || _draft is not { } draft) return false;
         _editError = draft.Save(_configuration, out var saved);
-        if (_editError != null) return false;
-        _selectedPresets[(int)draft.Kind] = saved;
-        LoadEditorPreset(_configuration.Config.Skeleton.BoneMapPresets.First(item => item.Id == saved));
+        if (saved == null) return false;
+        LoadEditorPreset(saved);
         return true;
     }
 
@@ -141,9 +147,8 @@ public sealed partial class GraphicalBonePane
             ? BoneMapPresetDraft.CopyOf(current.Kind, _editorDefaults, store,
                 current.Name, current.Points, current.Background, current.Template)
             : BoneMapPresetDraft.New(current.Kind, _editorDefaults, store, current.Template);
-        _editError = created.Save(_configuration, out var id);
-        if (_editError != null) return;
-        LoadEditorPreset(store.First(item => item.Id == id));
+        _editError = created.Save(_configuration, out var saved);
+        if (saved != null) LoadEditorPreset(saved);
     }
 
     private void CloseEditor()
@@ -170,7 +175,7 @@ public sealed partial class GraphicalBonePane
         }
         float left = rail.Size.X - 24f * s;
         float height = MathF.Max(100f * s, rail.Size.Y - 24f * s);
-        FilterPill("##available-bones", _editFilter, value => _editFilter = value, "Search bones",
+        FilterPill("##available-bones", _editFilter, value => _editFilter = value, "Search",
             ControlStyle.Workspace with { Width = UiWidth.Region(left / s) });
         ImGui.SetCursorScreenPos(origin + new Vector2(0f, 36f * s));
         var availableBones = AvailableBones(actor);

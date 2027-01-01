@@ -224,7 +224,6 @@ internal sealed partial class SidebarComposer
             : label;
 
     private void EmitKtisisCategory(
-        ShellSidebarSection section,
         BuiltCategory category,
         string parentKey,
         int depth,
@@ -253,7 +252,7 @@ internal sealed partial class SidebarComposer
         var selectionIds = mergedBone == null
             ? ResolveGroupSelectionBones(category)
             : [];
-        section.Rows.Add(new ShellSidebarRow
+        _vm.SidebarRows.Add(new ShellSidebarRow
         {
             Label = categoryLabel,
             Count = "",
@@ -293,14 +292,14 @@ internal sealed partial class SidebarComposer
         // preserves each bone's position in the skeleton's input list.
         for (int c = 0; c < category.Children.Count; c++)
             EmitKtisisCategory(
-                section, category.Children[c], catKey, depth + 1, childLines,
+                category.Children[c], catKey, depth + 1, childLines,
                 c == category.Children.Count - 1 && bones.Count == 0,
                 filtering, underIvcs);
 
         for (int b = 0; b < bones.Count; b++)
         {
             var boneSelectionId = SelectionId.ForBone(bones[b].Id);
-            section.Rows.Add(new ShellSidebarRow
+            _vm.SidebarRows.Add(new ShellSidebarRow
             {
                 Label = underIvcs
                     ? PruneIvcsLead(bones[b].DisplayName)

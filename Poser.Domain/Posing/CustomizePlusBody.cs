@@ -54,12 +54,14 @@ public sealed class CustomizePlusBody
         try
         {
             using var document = JsonDocument.Parse(json);
-            if (!document.RootElement.TryGetProperty("Bones", out var bones) || bones.ValueKind != JsonValueKind.Object)
+            if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                !document.RootElement.TryGetProperty("Bones", out var bones) || bones.ValueKind != JsonValueKind.Object)
                 return null;
             var edits = new Dictionary<string, CustomizePlusBoneEdit>(StringComparer.Ordinal);
             foreach (var bone in bones.EnumerateObject())
             {
                 var value = bone.Value;
+                if (value.ValueKind != JsonValueKind.Object) return null;
                 bool independent = Flag(value, "ChildScaleIndependent");
                 var childScaling = Vector(value, "ChildScaling", Vector3.One);
                 // Customize+ reads a missing child scale as one unless it is in use.

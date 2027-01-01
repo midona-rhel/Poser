@@ -7,7 +7,6 @@ using Poser.Game.Journal;
 using Poser.Game.Scene;
 using Poser.Domain.Identity;
 using System.Numerics;
-using System.Reflection;
 using Poser.Application.Lifecycle;
 using Poser.Domain.Transforms;
 using Poser.Documents.Files;
@@ -15,22 +14,24 @@ using Poser.Application.Events;
 using Poser.Game.Core;
 using Poser.Game.Entities;
 using Poser.Game.Services;
+using NSubstitute;
 
 namespace Poser.Game.Tests.Runtime;
 
 public sealed class WorldActorDiscoveryTests
 {
     [Fact]
-    public void Gpose_exit_raises_capture_then_exiting_then_state_change()
+    public void Gpose_exit_finishes_autosaves_then_restores_and_removes_actors()
     {
-        var framework = new FakeFramework();
+        var framework = Substitute.For<IFramework>();
+        framework.IsInFrameworkUpdateThread.Returns(true);
         var inGpose = true;
-        var client = DispatchProxy.Create<IClientState, ExitProxy>();
-        ((ExitProxy)(object)client).Handle = name => name == "get_IsGPosing" ? inGpose : null;
-        var log = DispatchProxy.Create<IPluginLog, ExitProxy>();
+        var client = Substitute.For<IClientState>();
+        client.IsGPosing.Returns(_ => inGpose);
+        var log = Substitute.For<IPluginLog>();
         var bus = new EventBus(log);
         var order = new List<string>();
-        var lifecycle = new SessionLifecycleCoordinator(new ExitCapture(() => order.Add("capture")));
+        var lifecycle = new SessionLifecycleCoordinator(() => order.Add("cleanup"));
         using var gpose = new GPoseService(client, framework, bus, log, lifecycle);
 
         // Bindings are removed on the state-change event. Features put the
@@ -40,29 +41,13 @@ public sealed class WorldActorDiscoveryTests
             if (!evt.IsGPosing) order.Add("remove");
         });
         bus.Subscribe<GPoseExitingEvent>(_ => order.Add("restore"));
-        framework.RaiseUpdate();
+        framework.Update += Raise.Event<IFramework.OnUpdateDelegate>(framework);
         inGpose = false;
-        framework.RaiseUpdate();
+        framework.Update += Raise.Event<IFramework.OnUpdateDelegate>(framework);
         // Neither repeated observation nor the subsequent unload repeats exit.
-        framework.RaiseUpdate();
+        framework.Update += Raise.Event<IFramework.OnUpdateDelegate>(framework);
         gpose.ExitForUnload();
-        Assert.Equal(new[] { "capture", "restore", "remove" }, order);
-    }
-
-    private sealed class ExitCapture(Action capture) : IFinalCapturePort
-    {
-        public FinalCaptureResult CaptureForExit()
-        {
-            capture();
-            return FinalCaptureResult.Captured(1);
-        }
-    }
-
-    public class ExitProxy : DispatchProxy
-    {
-        public Func<string, object?>? Handle;
-        protected override object? Invoke(MethodInfo? method, object?[]? args) =>
-            Handle?.Invoke(method!.Name);
+        Assert.Equal(new[] { "cleanup", "restore", "remove" }, order);
     }
 
     [Fact]
@@ -126,8 +111,8 @@ public sealed class WorldActorDiscoveryTests
         private readonly Queue<Action> _pending = new();
         public void Pump() { while (_pending.TryDequeue(out var action)) action(); }
         public ActorState Read(object actor) => Current;
-        public void Restore(object actor, ActorState state, Func<bool>? stillCurrent = null) =>
-            _pending.Enqueue(() => { if (stillCurrent?.Invoke() != false) Current = state; });
+        public void Restore(object actor, ActorState state, Func<bool>? stillCurrent = null, Action<string?>? completed = null) =>
+            _pending.Enqueue(() => { if (stillCurrent?.Invoke() != false) Current = state; completed?.Invoke(null); });
         public void WhenPosable(object actor, Action<object> act) => _pending.Enqueue(() => act(actor));
         public string GetName(object actor) => ((IActor)actor).Name;
         public void SetName(object actor, string name) => ((IActor)actor).Name = name;
@@ -297,46 +282,5 @@ public sealed class WorldActorDiscoveryTests
         public void RefreshActors() { }
         public IActor? GetGPoseTarget() => null;
         public void SetGPoseTarget(IActor actor) { }
-    }
-
-    private sealed class FakeFramework : IFramework
-    {
-        public event IFramework.OnUpdateDelegate? Update;
-        public void RaiseUpdate() => Update?.Invoke(this);
-
-        public DateTime LastUpdate => DateTime.MinValue;
-        public DateTime LastUpdateUTC => DateTime.MinValue;
-        public TimeSpan UpdateDelta => TimeSpan.Zero;
-        public bool IsInFrameworkUpdateThread => true;
-        public bool IsFrameworkUnloading => false;
-        public TaskFactory GetTaskFactory() => throw new NotSupportedException();
-        public Task DelayTicks(long numTicks, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public Task Run(Action action, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public Task<T> Run<T>(Func<T> action, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public Task Run(Func<Task> action, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public Task<T> Run<T>(Func<Task<T>> action, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public Dalamud.Utility.IDebouncer CreateDebouncer(TimeSpan interval, Action action) =>
-            throw new NotSupportedException();
-        public Task RunOnFrameworkThread(Action action) =>
-            throw new NotSupportedException();
-        public Task<T> RunOnFrameworkThread<T>(Func<T> func) =>
-            throw new NotSupportedException();
-        public Task RunOnFrameworkThread(Func<Task> func) =>
-            throw new NotSupportedException();
-        public Task<T> RunOnFrameworkThread<T>(Func<Task<T>> func) =>
-            throw new NotSupportedException();
-        public Task RunOnTick(Action action, TimeSpan delay = default, int delayTicks = 0, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public Task<T> RunOnTick<T>(Func<T> func, TimeSpan delay = default, int delayTicks = 0, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public Task RunOnTick(Func<Task> func, TimeSpan delay = default, int delayTicks = 0, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-        public Task<T> RunOnTick<T>(Func<Task<T>> func, TimeSpan delay = default, int delayTicks = 0, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
     }
 }

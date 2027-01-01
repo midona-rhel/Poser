@@ -101,7 +101,7 @@ public enum CameraKind
 }
 
 /// <summary>
-/// Camera information for the scene list, including lock state and target.
+/// Camera identity and state for the scene list.
 /// </summary>
 public sealed record CameraDescriptor(
     CameraId Id,
@@ -109,10 +109,7 @@ public sealed record CameraDescriptor(
     CameraKind Kind,
     bool IsLive = false,
     bool IsDefault = false,
-    bool IsLocked = false,
-    ActorId? TargetActor = null,
-    BoneId? TargetBone = null,
-    Vector3 TargetOffset = default);
+    bool IsLocked = false);
 
 /// <summary>
 /// Prop name and visibility for the scene list.
@@ -146,69 +143,6 @@ public sealed record OverlayDescriptor(
     OverlayNodeKind Kind,
     bool Visible = true);
 
-[Flags]
-public enum EnvironmentSection
-{
-    None = 0,
-    Sky = 1 << 0,
-    Clouds = 1 << 1,
-    Lighting = 1 << 2,
-    Fog = 1 << 3,
-    Rain = 1 << 4,
-    Particles = 1 << 5,
-    Stars = 1 << 6,
-    Wind = 1 << 7,
-    All = Sky | Clouds | Lighting | Fog | Rain | Particles | Stars | Wind,
-}
-
-/// <summary>
-/// Observed time, weather, and environment sections held by Poser.
-/// </summary>
-public sealed record EnvironmentDescriptor(
-    int MinuteOfDay,
-    int DayOfMonth,
-    uint WeatherId,
-    bool IsTimeFrozen = false,
-    bool IsWeatherOverrideEnabled = false,
-    EnvironmentSection HeldSections = EnvironmentSection.None);
-
-public enum GazeMode
-{
-    Off,
-    Forward,
-    Camera,
-    Actor,
-    Position,
-}
-
-[Flags]
-public enum GazeParts
-{
-    None = 0,
-    Body = 1,
-    Head = 4,
-    Eyes = 8,
-    All = Body | Head | Eyes,
-}
-
-/// <summary>
-/// An actor's gaze mode, targets, and lock settings, without game-memory pointers.
-/// </summary>
-public sealed record GazeDescriptor(
-    ActorId Actor,
-    GazeMode Mode = GazeMode.Off,
-    GazeParts Parts = GazeParts.All,
-    GazeParts LockedParts = GazeParts.None,
-    ActorId? TargetActor = null,
-    Vector3 Anchor = default,
-    Vector3 EyesPosition = default,
-    Vector3 HeadPosition = default,
-    Vector3 BodyPosition = default)
-{
-    /// <summary>The shared Position-mode anchor used by the world gizmo.</summary>
-    public Vector3 Position => Anchor;
-}
-
 /// <summary>
 /// Scene information shared with application readers, without native pointers.
 /// Lists use ValueList so record equality compares their contents rather than list objects.
@@ -221,8 +155,6 @@ public sealed record SceneSnapshot
         IReadOnlyList<LightDescriptor> Lights,
         IReadOnlyList<CameraDescriptor> Cameras,
         IReadOnlyList<PropDescriptor> Props,
-        EnvironmentDescriptor? Environment = null,
-        IReadOnlyList<GazeDescriptor>? GazeStates = null,
         IReadOnlyList<OverlayDescriptor>? Overlays = null,
         IReadOnlyList<WorldObjectDescriptor>? WorldObjects = null)
     {
@@ -236,8 +168,6 @@ public sealed record SceneSnapshot
         this.Lights = Lights;
         this.Cameras = Cameras;
         this.Props = Props;
-        this.Environment = Environment;
-        this.GazeStates = GazeStates ?? Array.Empty<GazeDescriptor>();
         this.Overlays = Overlays ?? Array.Empty<OverlayDescriptor>();
         this.WorldObjects =
             WorldObjects ?? Array.Empty<WorldObjectDescriptor>();
@@ -316,18 +246,6 @@ public sealed record SceneSnapshot
         }
     }
 
-    public EnvironmentDescriptor? Environment { get; init; }
-
-    public IReadOnlyList<GazeDescriptor> GazeStates
-    {
-        get;
-        init
-        {
-            ArgumentNullException.ThrowIfNull(value);
-            field = Freeze(value);
-        }
-    }
-
     /// <summary>
     /// Compares revision and all stored content with record equality, without numeric tolerances.
     /// </summary>
@@ -342,36 +260,6 @@ public sealed record SceneSnapshot
             Array.Empty<CameraDescriptor>(),
             Array.Empty<PropDescriptor>());
 
-    public void Deconstruct(
-        out ulong revision,
-        out IReadOnlyList<ActorDescriptor> actors,
-        out IReadOnlyList<LightDescriptor> lights,
-        out IReadOnlyList<CameraDescriptor> cameras,
-        out IReadOnlyList<PropDescriptor> props)
-    {
-        revision = Revision;
-        actors = Actors;
-        lights = Lights;
-        cameras = Cameras;
-        props = Props;
-    }
-
-    public void Deconstruct(
-        out ulong revision,
-        out IReadOnlyList<ActorDescriptor> actors,
-        out IReadOnlyList<LightDescriptor> lights,
-        out IReadOnlyList<CameraDescriptor> cameras,
-        out IReadOnlyList<PropDescriptor> props,
-        out EnvironmentDescriptor? environment,
-        out IReadOnlyList<GazeDescriptor> gazeStates)
-    {
-        Deconstruct(out revision, out actors, out lights, out cameras, out props);
-        environment = Environment;
-        gazeStates = GazeStates;
-    }
-
-    // Descriptors copy their own nested lists into ValueLists on
-    // construction, so the snapshot only freezes its top-level lists.
     private static IReadOnlyList<T> Freeze<T>(IEnumerable<T> values) =>
         ValueList.From(values);
 }

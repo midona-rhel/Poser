@@ -4,19 +4,11 @@ using Poser.Domain.Posing;
 namespace Poser.Documents.Config;
 
 /// <summary>
-/// The stock bone filters, built from Ktisis's category tree so they name
-/// exactly the bones the sidebar files under those headings (asked
-/// 2026-09-03). Body is the spine from the hips to the head with the
-/// abdomen's muscle bones; Head excludes the independently toggled Face; the paired
-/// filters take both sides, and each takes the IVCS bones of its own
-/// region — fingers with the hands, toes with the feet, the arm and thigh
-/// muscles with the arms and legs — since a preset only ever shows the
-/// bones an actor carries.
+/// The built-in filters use the same bone categories as the sidebar.
 /// </summary>
 public static class DefaultBonePresets
 {
-    /// <summary>Bumped when a stock list changes; the seed then replaces
-    /// the stock presets by name.</summary>
+    /// <summary>Increment this when a stock list changes.</summary>
     public const int Version = 7;
 
     public static IReadOnlyList<BoneVisibilityPreset> Build() =>
@@ -42,7 +34,7 @@ public static class DefaultBonePresets
             foreach (var bone in part)
                 if (seen.Add(bone))
                     bones.Add(bone);
-        return new BoneVisibilityPreset { Name = name, Bones = bones };
+        return new BoneVisibilityPreset { StockId = name, Name = name, Bones = bones };
     }
 
     /// <summary>A category's own bones, not its children's.</summary>

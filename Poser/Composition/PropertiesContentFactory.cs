@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Extensions.DependencyInjection;
-using Poser.Application.Scene;
 using Poser.Application.Selection;
 using Poser.UI;
 using Poser.UI.Composition;
@@ -10,63 +9,22 @@ using Poser.UI.Controls;
 
 namespace Poser.Composition;
 
-/// <summary>Builds a fresh presentation graph using shared application and
-/// runtime services.</summary>
+/// <summary>Creates one set of panes for the main Inspector or a pop-out.</summary>
 internal sealed class PropertiesContentFactory(IServiceProvider services) : IPropertiesContentFactory
 {
     public PropertiesContentLease Create(PropertiesContext context)
     {
         var presentation = new PresentationScope(services, context);
-        var inspectorPresentation = new PresentationScope(services, context.PinEntities());
         try
         {
-            var content = presentation.Get<PropertiesContent>();
-            content.AttachInspector(
-                inspectorPresentation.Get<PropertiesContext>(),
-                inspectorPresentation.Get<PoseInspectorPane>(),
-                inspectorPresentation.Get<PoseRailPane>(),
-                inspectorPresentation.Get<CameraPane>());
-            return new(content, () =>
-            {
-                inspectorPresentation.Dispose();
-                presentation.Dispose();
-            });
+            return new(presentation.Get<PropertiesContent>(), presentation.Dispose);
         }
         catch
         {
-            inspectorPresentation.Dispose();
             presentation.Dispose();
             throw;
         }
     }
-}
-
-/// <summary>Presentation graph for the main window. Pop-out windows create
-/// independent graphs. Constructor resolution preserves reverse disposal
-/// order.</summary>
-internal sealed class MainPresentation : IDisposable
-{
-    private readonly PresentationScope _scope;
-
-    public MainPresentation(IServiceProvider services, SceneSession scene)
-    {
-        _scope = new PresentationScope(services, new PropertiesContext(scene));
-        try
-        {
-            Content = _scope.Get<PropertiesContent>();
-            Rail = _scope.Get<PoseRailPane>();
-        }
-        catch
-        {
-            _scope.Dispose();
-            throw;
-        }
-    }
-
-    public PropertiesContent Content { get; }
-    public PoseRailPane Rail { get; }
-
-    public void Dispose() => _scope.Dispose();
 }
 
 /// <summary>Panes for one properties surface. The surface creates and disposes
@@ -80,7 +38,7 @@ internal sealed class PresentationScope(IServiceProvider shared, PropertiesConte
         typeof(ScenePane), typeof(PropsPane), typeof(WorldObjectsPane), typeof(OverlayPane),
         typeof(PoseFileInspectorSection), typeof(GraphicalBonePane), typeof(ExpressionInspectorSection),
         typeof(ParentingSection), typeof(CompanionSection), typeof(EntityNameModal), typeof(IdleModExportDialog),
-        typeof(PoseRailPane), typeof(SelectionSection),
+        typeof(PoseRailPane),
     ];
     private readonly Dictionary<Type, object> _instances = new();
     private bool _disposed;

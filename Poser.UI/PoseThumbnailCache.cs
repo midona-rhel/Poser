@@ -10,6 +10,8 @@ using System.Threading.Tasks;
 using Dalamud.Interface.Textures.TextureWraps;
 using Dalamud.Plugin.Services;
 using Poser.Documents.Files;
+using Poser.Domain.Library;
+using Poser.Documents.Library;
 
 namespace Poser.UI;
 
@@ -58,16 +60,18 @@ public sealed class PoseThumbnailCache : IDisposable
     /// One tile's state. A reference type so the hit path can touch
     /// <see cref="LastTouch"/> without re-storing into the dictionary.
     /// </summary>
-    private sealed class Slot
+    private sealed class Slot(PoseLibraryEntry entry)
     {
+        public readonly string Path = entry.FilePath;
+        public readonly (long Length, DateTime Modified)? Version = entry.FileVersion;
+        public bool Retained;
         public IDalamudTextureWrap? Wrap;
         public nint Handle;
         /// <summary>The wrap's natural pixel size, read once on integration:
         /// an aspect fit needs it every frame and the wrap must not be
         /// re-queried on the hit path.</summary>
         public Vector2 Size;
-        public bool Failed;
-        public bool Loading;
+        public bool Loading = true;
         public long LastTouch;
     }
 
@@ -102,8 +106,7 @@ public sealed class PoseThumbnailCache : IDisposable
     /// under-budget <see cref="Tick"/> never has to count them.</summary>
     private int _liveTextures;
 
-    /// <summary>Bumped by <see cref="Clear"/>; loads carry the value they
-    /// started under so late arrivals from a cleared cache are discarded.</summary>
+    // Closing or replacing a listing retires outstanding decodes.
     private int _generation;
 
     private volatile bool _disposed;
@@ -118,54 +121,23 @@ public sealed class PoseThumbnailCache : IDisposable
     /// while it is loading and for files with no usable image. The first miss
     /// starts an asynchronous load; a hit marks the entry as recently used.
     /// </summary>
-    /// <remarks>
-    /// Call this only for tiles the clipper actually draws — visibility is
-    /// what drives both loading and eviction.
-    /// </remarks>
-    public nint Get(string filePath) => Get(filePath, out _);
-
-    /// <summary>
-    /// As <see cref="Get(string)"/>, and also answers the image's natural pixel
-    /// size — <see cref="Vector2.Zero"/> whenever the handle is 0. A handle
-    /// alone cannot be aspect-fitted, so the drawing caller asks for both.
-    /// </summary>
-    public nint Get(string filePath, out Vector2 size)
+    internal nint Get(PoseLibraryEntry entry, out Vector2 size)
     {
-        if (_slots.TryGetValue(filePath, out var slot))
+        if (!_slots.TryGetValue(entry.FilePath, out var slot))
         {
-            if (slot.LastTouch != _frame)
-            {
-                slot.LastTouch = _frame;
-                _touchedThisFrame++;
-            }
-
-            if (slot.Wrap is not null)
-            {
-                size = slot.Size;
-                return slot.Handle;
-            }
-
-            // Wrap-less and neither loading nor failed means the slot was
-            // evicted: the entry survives to keep its touch history, but the
-            // image has to be decoded again exactly like a fresh miss.
-            if (!slot.Loading && !slot.Failed)
-            {
-                slot.Loading = true;
-                StartLoad(filePath);
-            }
-
-            // Failed is memoized so a broken or image-less file is probed
-            // once, not once per frame. Loading simply has nothing yet.
-            size = Vector2.Zero;
-            return 0;
+            slot = new Slot(entry) { LastTouch = _frame };
+            _slots.Add(entry.FilePath, slot);
+            _touchedThisFrame++;
+            StartLoad(entry.FilePath);
         }
-
-        _slots[filePath] = new Slot { Loading = true, LastTouch = _frame };
-        _touchedThisFrame++;
-
-        StartLoad(filePath);
-        size = Vector2.Zero;
-        return 0;
+        else if (slot.LastTouch != _frame)
+        {
+            slot.LastTouch = _frame;
+            _touchedThisFrame++;
+        }
+        // A missing image stays at zero until the file changes or the user refreshes.
+        size = slot.Size;
+        return slot.Handle;
     }
 
     /// <summary>
@@ -187,23 +159,49 @@ public sealed class PoseThumbnailCache : IDisposable
         Evict();
     }
 
-    /// <summary>
-    /// Disposes every texture and resets the cache, including memoized
-    /// failures. In-flight loads are invalidated rather than awaited.
-    /// </summary>
-    public void Clear()
+    // A hidden window no longer ticks. Retire queued work without dropping finished images.
+    internal void Suspend()
     {
-        // Bump first: anything a worker enqueues from here on is already stale.
         Interlocked.Increment(ref _generation);
+        foreach (var (path, slot) in _slots)
+            if (slot.Loading)
+                _slots.Remove(path);
+        DrainAndDiscard();
+    }
 
+    internal void Retain(IReadOnlyList<PoseLibraryEntry> entries)
+    {
+        if (_slots.Count == 0)
+            return;
+        Suspend();
+        foreach (var entry in entries)
+            if (entry.FileVersion is { } version && _slots.TryGetValue(entry.FilePath, out var slot))
+                slot.Retained = slot.Version == version;
+
+        foreach (var (path, slot) in _slots)
+        {
+            if (!slot.Retained)
+            {
+                if (slot.Wrap != null)
+                {
+                    slot.Wrap.Dispose();
+                    _liveTextures--;
+                }
+                _slots.Remove(path);
+            }
+            slot.Retained = false;
+        }
+    }
+
+    internal void Clear()
+    {
+        Suspend();
         foreach (var slot in _slots.Values)
             slot.Wrap?.Dispose();
         _slots.Clear();
         _liveTextures = 0;
         _touchedThisFrame = 0;
         _touchedLastFrame = 0;
-
-        DrainAndDiscard();
     }
 
     public void Dispose()
@@ -234,10 +232,7 @@ public sealed class PoseThumbnailCache : IDisposable
         slot.Loading = false;
 
         if (wrap is null)
-        {
-            slot.Failed = true;
             return;
-        }
 
         slot.Wrap = wrap;
         slot.Handle = (nint)wrap.Handle.Handle;
@@ -248,7 +243,7 @@ public sealed class PoseThumbnailCache : IDisposable
 
     /// <summary>
     /// Drops the least recently touched textures until the cache is inside
-    /// budget. Failed, evicted and still-loading slots hold no texture, so they
+    /// budget. Failed and still-loading slots hold no texture, so they
     /// neither count against the budget nor get evicted.
     /// </summary>
     /// <remarks>
@@ -306,12 +301,8 @@ public sealed class PoseThumbnailCache : IDisposable
                 var slot = _evictionBuffer[i]!;
                 _evictionBuffer[i] = null;
 
+                _slots.Remove(slot.Path);
                 slot.Wrap?.Dispose();
-                slot.Wrap = null;
-                slot.Handle = 0;
-                slot.Size = Vector2.Zero;
-                slot.Loading = false;
-                slot.Failed = false;
                 _liveTextures--;
             }
         }
@@ -358,6 +349,8 @@ public sealed class PoseThumbnailCache : IDisposable
         await _decodeGate.WaitAsync().ConfigureAwait(false);
         try
         {
+            if (_disposed || generation != Volatile.Read(ref _generation))
+                return;
             byte[]? imageBytes = null;
             byte[]? rented = null;
 
@@ -417,7 +410,7 @@ public sealed class PoseThumbnailCache : IDisposable
             }
 
             // No image on this pose is an ordinary outcome, not an error.
-            if (imageBytes is { Length: > 0 })
+            if (imageBytes is { Length: > 0 } && generation == Volatile.Read(ref _generation))
             {
                 wrap = await _textureProvider
                     .CreateFromImageAsync(imageBytes, "Poser pose thumbnail")

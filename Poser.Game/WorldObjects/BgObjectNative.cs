@@ -21,9 +21,9 @@ namespace Poser.Game.WorldObjects;
 internal sealed unsafe class BgObjectNative
 {
     private readonly FurnitureLayoutDriver _furniture;
-    private readonly WorldNodeResolver _resolver;
+    private readonly WorldGraphWalker _resolver;
 
-    public BgObjectNative(FurnitureLayoutDriver furniture, WorldNodeResolver resolver)
+    public BgObjectNative(FurnitureLayoutDriver furniture, WorldGraphWalker resolver)
     {
         _furniture = furniture;
         _resolver = resolver;
@@ -40,19 +40,20 @@ internal sealed unsafe class BgObjectNative
         return resource != null && (byte)resource->LoadState == 7;
     }
 
-    /// <summary>Writes the stain buffer; false means the buffer is unavailable.
-    /// Converts each normalized channel to a square-root byte value as used by
-    /// Stagehand, with full alpha. Null writes white to clear the tint.</summary>
-    public bool WriteBgTint(nint address, System.Numerics.Vector3? tint)
+    public bool WriteBgTint(nint address, System.Numerics.Vector3? tint, ref uint? initialStain)
     {
-        if (_furniture.Contains(address)) return _furniture.SetTint(address, tint);
+        if (tint == null && initialStain == null) return true;
         var node = Resolve(address);
         if (node == null || node->GetObjectType() == ObjectType.VfxObject)
-            return true;
+            return false;
         var bg = (BgObject*)node;
         if (bg->StainBuffer == null)
             return false;
-        var stated = tint ?? System.Numerics.Vector3.One;
+        // Store the original bytes including alpha. Converting back through a
+        // linear RGB slider would lose alpha and round some channels down.
+        initialStain ??= bg->StainBuffer->SrgbByteColor.RGBA;
+        if (tint is not { } stated)
+            return bg->TrySetStainColor(new() { RGBA = initialStain.Value });
         var color = new FFXIVClientStructs.FFXIV.Client.Graphics.ByteColor
         {
             R = (byte)(Math.Sqrt(Math.Clamp(stated.X, 0f, 1f)) * 255f),

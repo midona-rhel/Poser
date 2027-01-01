@@ -115,7 +115,7 @@ public static class BoneMatrixView
             if (ImGui.IsItemHovered())
                 HoverHelp.Explain($"bmv-section-{sectionIndex}",
                     ImGui.GetItemRectMin(), ImGui.GetItemRectMax(),
-                    "Select every bone in this group · Ctrl adds to the selection");
+                    "Select every bone in this group. Ctrl-click to toggle each bone.");
             if (ImGui.IsItemClicked())
                 vm.OnSection?.Invoke(section, ImGui.GetIO().KeyCtrl);
             float lineY = y + 32f * s;

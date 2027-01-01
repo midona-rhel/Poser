@@ -45,7 +45,7 @@ public sealed class PoseFileInspectorSection : IDisposable
     private readonly IPoseImportCommands _imports;
     private readonly IPoseCommands _poseCommands;
     private readonly SceneSession _scene;
-    private readonly SelectionScope _selection;
+    private readonly CurrentSelection _selection;
     private readonly Application.Settings.ConfigurationService _config;
     private readonly Poser.Application.Library.AutoSaveLibrary _autoSave;
     private readonly IPosePreview _preview;
@@ -122,7 +122,7 @@ public sealed class PoseFileInspectorSection : IDisposable
         _preview = preview;
         _textures = textures;
         _library = library;
-        _importPreview = new PosePreviewController(previewRuntime, capture);
+        _importPreview = new PosePreviewController(previewRuntime, capture, dialog: true);
         _freeze = config.Config.FreezeActorOnPoseImport;
         _folder = new(config.Config.Library.EnsurePoseRootExists());
 
@@ -138,11 +138,11 @@ public sealed class PoseFileInspectorSection : IDisposable
     }
 
     /// <summary>Reports the import's final result when it was not applied.</summary>
-    private Action<OperationReceipt> TrackImport(ActorId expectedActor) =>
+    internal Action<OperationReceipt> TrackImport(ActorId expectedActor, string control = "Pose ▸ Import", Action? applied = null) =>
         OperationReceipt.WhenFinal(expectedActor, receipt =>
         {
-            if (receipt.State is not OperationReceiptState.Applied)
-                _notices.Report(new Poser.Domain.Outcome(false, receipt.Detail), "Pose ▸ Import");
+            if (receipt.State == OperationReceiptState.Applied) applied?.Invoke();
+            else _notices.Report(new Poser.Domain.Outcome(false, receipt.Detail), control);
         });
 
     public void DrawBrowsers()
@@ -444,7 +444,6 @@ public sealed class PoseFileInspectorSection : IDisposable
             {
                 Title = $"Import pose — {actorName}",
                 OnClose = () => _importMenuOpen = false,
-                HostPaintsChrome = true,
             });
         // The body starts at the page inset, like every other framed window.
         float inset = ActiveTheme.Page.Inset;
@@ -497,21 +496,20 @@ public sealed class PoseFileInspectorSection : IDisposable
 
     private bool _importPreviewOwned;
 
-    private bool _importPreviewPosed;
 
     private void DrawImportPreviewPanel(
         Vector2 origin, Vector2 size, string? highlighted)
     {
-        SyncImportPreview(highlighted);
+        var blockedReason = SyncImportPreview(highlighted);
         float scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
         var theme = ActiveTheme;
         DrawPreviewBlock(
             origin,
             size,
-            _importPreview.IsWaitingForBaseline
-                ? ImportPreviewRebaseText
+            highlighted != null && IsPoseFile(highlighted)
+                ? blockedReason ?? _importPreview.ReadError ?? (_importPreview.OwnsPreview ? null : ImportPreviewRebaseText)
                 : ImportPreviewIdleText,
-            showRender: _importPreviewPosed,
+            showRender: _importPreview.OwnsPreview,
             horizontalInset: theme.Page.Inset * scale,
             topPadding: PreviewTopPadding(theme) * scale,
             imageWidth: ImportPreviewImageWidth * scale);
@@ -597,35 +595,18 @@ public sealed class PoseFileInspectorSection : IDisposable
     private string? _faceWarningPath;
 
 
-    private (string Path, PoseFileReadOutcome Read)? _highlightedRead;
-
-    /// <summary>Reads the file highlighted in the import window once per
-    /// highlight. The face warning and the preview both use this read.</summary>
-    private PoseFileReadOutcome ReadHighlighted(string path)
-    {
-        if (_highlightedRead is not { } cached
-            || !string.Equals(cached.Path, path, StringComparison.Ordinal))
-        {
-            cached = (path, PoseFile.Read(path));
-            _highlightedRead = cached;
-        }
-        return cached.Read;
-    }
-
     private void SyncFaceWarning(string? highlighted)
     {
-        if (string.Equals(
-                highlighted, _faceWarningPath, StringComparison.Ordinal))
-            return;
-        _faceWarningPath = highlighted;
+        if (highlighted == _faceWarningPath) return;
+        _faceWarningPath = null;
         _faceWarning = null;
-        if (highlighted is null
-            || !IsPoseFile(highlighted)
-            || _importTarget is not { } actorId)
+        if (highlighted == null || !IsPoseFile(highlighted)
+            || _importTarget is not { } actorId
+            || (_typeExpression && !_typeBody && highlighted.EndsWith(".cmp", StringComparison.OrdinalIgnoreCase))
+            || _importPreview.ReadPreview(actorId, highlighted)?.Pose is not { } file)
             return;
 
-        if (ReadHighlighted(highlighted).Pose is not { } file)
-            return;
+        _faceWarningPath = highlighted;
         _faceWarning =
             _imports.InspectPose(actorId, file)?.FaceGeneration switch
             {
@@ -664,27 +645,27 @@ public sealed class PoseFileInspectorSection : IDisposable
         }
     }
 
-    private void SyncImportPreview(string? highlighted)
+    private string? SyncImportPreview(string? highlighted)
     {
         if (highlighted is null
             || !IsPoseFile(highlighted)
             || _importTarget is not { } source)
-            return;
+        {
+            _importPreview.Close(LibraryPreview);
+            return null;
+        }
 
-        var built = CmpImportOverride(highlighted, out bool blocked, out _);
+        var built = CmpImportOverride(highlighted, out bool blocked, out var notice);
         if (blocked)
-            return;
+        {
+            _importPreview.Close(LibraryPreview);
+            return notice;
+        }
+        if (_importPreview.ReadPreview(source, highlighted) is not { } read) return null;
         var candidate = PosePreviewController.Trim(built ?? BuildOptions());
         if (_importPreview.Begin(source, highlighted, candidate, ImGui.GetFrameCount()))
-        {
-            _importPreview.Pose(
-                highlighted,
-                ReadHighlighted(highlighted),
-                PosePreviewController.Trim(
-                    CmpImportOverride(highlighted, out _, out _)
-                        ?? BuildOptions()));
-            _importPreviewPosed = true;
-        }
+            _importPreview.Pose(highlighted, read, candidate);
+        return null;
     }
 
     private static bool IsPoseFile(string path) =>
@@ -704,95 +685,21 @@ public sealed class PoseFileInspectorSection : IDisposable
         SyncCmpComponentLock(null);
         _faceWarning = null;
         _faceWarningPath = null;
-        _highlightedRead = null;
         _importTarget = null;
-        if (PreviewClaimed)
-            _importPreview.StandDown();
-        else
-            _importPreview.Close();
+        _importPreview.Close(LibraryPreview);
     }
 
     public void SetPreviewVisible(bool visible, string? idleText = null)
     {
-        _previewVisible = visible;
+        if (!visible) _previewDelay = default;
+        PreviewVisible = visible;
         _previewIdleText = idleText;
     }
 
-    private bool _previewVisible;
+    internal bool PreviewVisible { get; private set; }
     private string? _previewIdleText;
 
-    public void SetCharacterFile(McdfSummary? summary, string? status)
-    {
-        _characterFile = summary;
-        _characterFileStatus = status;
-        _characterFileStated = summary != null || status != null;
-    }
-
-    private McdfSummary? _characterFile;
-    private string? _characterFileStatus;
-    private bool _characterFileStated;
-
-    private void DrawCharacterFileBody(FormScope form)
-    {
-        if (_characterFile is not { } file)
-        {
-            form.Status(_characterFileStatus ?? "Select a character file.");
-            return;
-        }
-
-        form.ReadOnly("File", file.FileName);
-        var carries = new List<string>(3);
-        if (file.HasAppearance)
-            carries.Add("Appearance");
-        if (file.HasBodyProfile)
-            carries.Add("Body profile");
-        if (file.HasManipulations)
-            carries.Add("Meta");
-        form.ReadOnly(
-            "Carries",
-            carries.Count > 0 ? string.Join(" · ", carries) : "Nothing",
-            help: "Appearance is the packaged Glamourer state, Body profile "
-                + "the Customize+ one, Meta the Penumbra manipulations");
-        form.ReadOnly(
-            "Mod files",
-            file.FileCount == 0
-                ? "None"
-                : $"{file.FileCount} ({FormatBytes(file.DeclaredBytes)})",
-            help: "The size the package DECLARES for its payloads — the "
-                + "header is all that was read");
-        if (file.SwapCount > 0)
-            form.ReadOnly("File swaps", file.SwapCount.ToString());
-        if (file.Description.Length > 0)
-            form.Status(file.Description);
-        form.Status(
-            "No render: applying a character file is a scene import, not a "
-            + "preview.");
-    }
-
-    private static string FormatBytes(long bytes)
-    {
-        if (bytes < 1024)
-            return $"{bytes} B";
-        double value = bytes / 1024d;
-        if (value < 1024d)
-            return $"{value:0.#} KiB";
-        value /= 1024d;
-        return value < 1024d
-            ? $"{value:0.#} MiB"
-            : $"{value / 1024d:0.##} GiB";
-    }
-
-    public void SetPreviewClaim(bool claimed)
-    {
-        _previewClaimed = claimed;
-        _previewClaimFrame = ImGui.GetFrameCount();
-    }
-
-    private bool _previewClaimed;
-    private int _previewClaimFrame = int.MinValue;
-
-    private bool PreviewClaimed =>
-        _previewClaimed && ImGui.GetFrameCount() - _previewClaimFrame <= 1;
+    internal PosePreviewController? LibraryPreview { get; set; }
 
     public bool IsImportPreviewActive => _importBrowser.IsOpen;
 
@@ -804,6 +711,7 @@ public sealed class PoseFileInspectorSection : IDisposable
 
     private ISharedImmediateTexture? _previewBacking;
     private bool _previewBackingFailed;
+
     private int _previewBackingPendingFrames;
     private const int PreviewBackingWarmFrames = 30;
 
@@ -841,6 +749,9 @@ public sealed class PoseFileInspectorSection : IDisposable
         }
         return true;
     }
+
+    private ProgressDelay _previewDelay;
+    private ProgressDelay _dialogDelay;
 
     private const string PreviewWaitingText = "Preparing preview…";
 
@@ -913,35 +824,14 @@ public sealed class PoseFileInspectorSection : IDisposable
     }
 
     private float DrawOptionsSections(
-        Vector2 origin, float width, bool withPresets, float previewCap = 0f,
+        Vector2 origin, float width, bool withPresets,
         bool withActions = true, bool dense = false)
     {
         float y = origin.Y;
 
-        bool preview = _previewVisible && previewCap > 0f;
-        bool leadSection = false;
-        if (preview)
-        {
-            y += MenuSection(
-                "##pose-preview", "Preview",
-                new Vector2(origin.X, y), width,
-                form => DrawPreviewBody(form, width, previewCap),
-                divider: false);
-            leadSection = true;
-        }
-        else if (previewCap > 0f && _characterFileStated)
-        {
-            y += MenuSection(
-                "##character-file", "Character file",
-                new Vector2(origin.X, y), width,
-                DrawCharacterFileBody,
-                divider: false);
-            leadSection = true;
-        }
-
         y += DrawImportTypeSection(
             new Vector2(origin.X, y), width,
-            divider: leadSection, dense: dense);
+            divider: false, dense: dense);
         y += DenseImportGroupGap(dense);
         y += DrawTransformSection(
             new Vector2(origin.X, y), width, divider: false, dense: dense);
@@ -988,8 +878,7 @@ public sealed class PoseFileInspectorSection : IDisposable
                         "Reapply last", ReapplyLastPose,
                         disabled: !HasLastImport,
                         help: HasLastImport
-                            ? "Import the last pose again, through the "
-                                + "options set here now"
+                            ? "Apply the last successful import with the current options. The file dialog’s selected bones are not reused."
                             : "Nothing has been imported yet");
                     actions.Button(
                         "From stash", ImportFromStash,
@@ -1342,9 +1231,9 @@ public sealed class PoseFileInspectorSection : IDisposable
             (min, _) => DrawPreviewImage(
                 min + new Vector2((width - box.X) * 0.5f, 0f),
                 new Vector2(box.X, box.Y), box.X, scale, theme,
-                ref _previewFadeRamp,
+                ref _previewFadeRamp, ref _previewDelay,
                 emptyText: mirror ? null : _previewIdleText,
-                showRender: !mirror));
+                showRender: !mirror && LibraryPreview?.OwnsPreview == true));
         form.Canvas(
             "preview-camera",
             PreviewCameraHeight(rows, theme),
@@ -1379,7 +1268,7 @@ public sealed class PoseFileInspectorSection : IDisposable
         DrawPreviewImage(
             new Vector2(x, y), new Vector2(box.X, box.Y), box.X,
             scale, theme,
-            ref _dialogFadeRamp, emptyText, showRender);
+            ref _dialogFadeRamp, ref _dialogDelay, emptyText, showRender);
         DrawPreviewCamera(
             new Vector2(x, y + box.Y + theme.Spacing.Three * scale),
             box.X, scale, theme, rows);
@@ -1402,7 +1291,7 @@ public sealed class PoseFileInspectorSection : IDisposable
 
     private void DrawPreviewImage(
         Vector2 min, Vector2 size, float boxWidth, float scale, Theme theme,
-        ref float fadeRamp,
+        ref float fadeRamp, ref ProgressDelay delay,
         string? emptyText = null, bool showRender = true)
     {
         var boxMin = theme.Optical.Snap(
@@ -1412,9 +1301,7 @@ public sealed class PoseFileInspectorSection : IDisposable
         var draw = ImGui.GetWindowDrawList();
         float radius = theme.Radii.Control * scale;
 
-        var handle = _preview.TextureHandle;
-        if (!showRender)
-            handle = 0;
+        var handle = showRender ? _preview.TextureHandle : 0;
         fadeRamp = Math.Clamp(
             fadeRamp
                 + (handle != 0 ? 1f : -1f) * ImGui.GetIO().DeltaTime
@@ -1440,6 +1327,11 @@ public sealed class PoseFileInspectorSection : IDisposable
                     ColorEx.ApplyAlpha(theme.Chrome.InputWell)),
                 radius);
 
+        string status = emptyText ?? (showRender ? _preview.StatusText : null) ?? PreviewWaitingText;
+        var refusal = showRender ? _preview.RefusalText ?? emptyText : null;
+        bool pending = refusal == null && handle == 0 && status is PreviewWaitingText or ImportPreviewRebaseText
+            or "Waiting for the preview body…";
+        bool showProgress = delay.Show(pending);
         if (handle != 0)
         {
             if (fade > 0f)
@@ -1453,12 +1345,12 @@ public sealed class PoseFileInspectorSection : IDisposable
                         ColorEx.ApplyAlpha(new Vector4(1f, 1f, 1f, fade))));
             DrawPreviewInput(boxMin, boxSize);
         }
-        else
+        else if (refusal == null && (!pending || showProgress))
         {
             TextInBand(
                 boxMin,
                 boxSize,
-                _preview.StatusText ?? emptyText ?? PreviewWaitingText,
+                status,
                 new TextStyle
                 {
                     Size = theme.Typography.CaptionSize,
@@ -1467,10 +1359,8 @@ public sealed class PoseFileInspectorSection : IDisposable
                 TextAlign.Center);
         }
 
-        if (showRender && handle != 0
-            && _preview.RefusalText is { Length: > 0 } notice)
-            DrawPreviewNotice(boxMin, boxSize, radius, scale, theme, notice);
-
+        if (refusal != null)
+            DrawPreviewNotice(boxMin, boxSize, radius, scale, theme, refusal);
         FloatingSurface.DrawBorder(boxMin, boxMax, radius);
     }
 
@@ -1765,15 +1655,15 @@ public sealed class PoseFileInspectorSection : IDisposable
 
         form.Actions("Import", actions =>
         {
-            actions.Button("Import", () => RequestImportMenu(actorId));
-            actions.Button("Import from file", () => OpenImportFromFile(actorId));
+            actions.Button("From file", () => OpenImportFromFile(actorId));
             actions.Button("From clipboard", () => ImportFromClipboard(actorId));
             actions.Button("Library", () => RequestLibrary(actorId));
+            actions.IconButton(TablerIcon.Dots, () => RequestImportMenu(actorId), help: "Open all import options");
         });
         form.Actions("Export", actions =>
         {
-            actions.Button("Export", () => RequestExportMenu(actorId));
-            actions.Button("Export to file", () => OpenExport(actorId));
+            actions.Button("To file", () => OpenExport(actorId));
+            actions.IconButton(TablerIcon.Dots, () => RequestExportMenu(actorId), help: "Open all export options");
         });
     }
 
@@ -1802,7 +1692,7 @@ public sealed class PoseFileInspectorSection : IDisposable
         _importMenuOpen = false;
         ConfigureImportBand();
         _importTarget = actorId;
-        _importPreviewPosed = false;
+        _dialogDelay = default;
         _dialogFadeRamp = 0f;
         OpenBrowser(() => _importBrowser.Open(initialPath, path =>
         {
@@ -1815,9 +1705,6 @@ public sealed class PoseFileInspectorSection : IDisposable
     private void ImportFromPath(ActorId actorId, string path, bool fromDialog = false)
     {
         string control = fromDialog ? "Pose ▸ Import" : "Reapply last";
-        _lastImportPath = path;
-        _lastImportPose = null;
-
         var read = PoseFile.Read(path);
         if (read.Pose is not { } file)
         {
@@ -1837,29 +1724,18 @@ public sealed class PoseFileInspectorSection : IDisposable
             return;
         }
 
-        NotePoseApplied();
-        var expectedActor = actorId;
         IReadOnlyList<BoneId>? frozenSelection = null;
         var options = cmp ?? BuildOptions();
         if (fromDialog && _selectiveImport)
         {
-            frozenSelection = FrozenSelectedBones(expectedActor);
+            frozenSelection = FrozenSelectedBones(actorId);
             if (!_selectiveDescendants && cmp == null)
                 options = RouteAsType(options, body: true, expression: false);
             options.FilterIncludesDescendants = _selectiveDescendants;
             options.AnchorSelectedPositions = _selectiveAnchor;
         }
-        var imported = _imports.ImportPose(
-            expectedActor,
-            file,
-            options,
-            $"Import {System.IO.Path.GetFileName(path)}",
-            TrackImport(expectedActor),
-            frozenSelection);
-        if (!imported.Success)
-            _notices.Report(imported.Outcome, control);
-        else if (notice.Length > 0)
-            _notices.Report(Poser.Domain.Outcome.Fail(notice), control, refusal: true);
+        ApplyImport(actorId, file, options, $"Import {System.IO.Path.GetFileName(path)}",
+            control, notice, path, frozenSelection);
     }
 
     private bool HasSelectedBonesForImportTarget()
@@ -1915,21 +1791,22 @@ public sealed class PoseFileInspectorSection : IDisposable
         if (_smartImport)
             notice = SmartRoute(actorId, pose);
 
-        _lastImportPose = pose;
-        _lastImportPath = null;
+        ApplyImport(actorId, pose, BuildOptions(), description, statusPrefix, notice);
+    }
 
+    private void ApplyImport(ActorId actor, PoseFile pose, PoseImportOptions options, string description,
+        string control, string notice, string? path = null, IReadOnlyList<BoneId>? selected = null)
+    {
         NotePoseApplied();
-        var expectedActor = actorId;
-        var imported = _imports.ImportPose(
-            expectedActor,
-            pose,
-            BuildOptions(),
-            description,
-            TrackImport(expectedActor));
+        var imported = _imports.ImportPose(actor, pose, options, description, TrackImport(actor, control, () =>
+        {
+            _lastImportPath = path;
+            _lastImportPose = path == null ? pose : null;
+        }), selected);
         if (!imported.Success)
-            _notices.Report(imported.Outcome, statusPrefix);
+            _notices.Report(imported.Outcome, control);
         else if (notice.Length > 0)
-            _notices.Report(Poser.Domain.Outcome.Fail(notice), statusPrefix, refusal: true);
+            _notices.Report(Poser.Domain.Outcome.Fail(notice), control, refusal: true);
     }
 
     private PoseImportOptions CmpImportOptions()
@@ -1980,7 +1857,7 @@ public sealed class PoseFileInspectorSection : IDisposable
                         _notices.Done($"Pose saved to {path}.");
                     else
                         _notices.Report(Poser.Domain.Outcome.Fail("The pose file could not be written."), "Pose ▸ Export");
-                });
+                }, createOnly: _exportBrowser.CreateOnly);
             if (!armed.Success)
                 _notices.Report(armed.Outcome, "Pose ▸ Export");
         }));
@@ -1995,10 +1872,6 @@ public sealed class PoseFileInspectorSection : IDisposable
 
     private string _libraryExportCandidate = string.Empty;
     private bool _libraryExportTaken;
-
-    private static string DisplayName(string name)
-        => System.Text.RegularExpressions.Regex.Replace(
-            name, @"\s*\(\d+\)$", "");
 
     private void OpenExportToLibrary(ActorId actorId)
     {
@@ -2028,9 +1901,7 @@ public sealed class PoseFileInspectorSection : IDisposable
             }
         }
 
-        _libraryExportName = FileNamePolicy.FilterInput(
-            _config.GetNickname(actorId.LogicalId)
-                ?? DisplayName(_scene.Snapshot.FindActor(actorId)?.Name ?? "Actor")).Trim();
+        _libraryExportName = FileNamePolicy.FilterInput(_config.GetNickname(actorId.LogicalId) ?? "Pose").Trim();
         _libraryExportCandidate = string.Empty;
         _libraryExportTaken = false;
         _libraryExportOpen = true;
@@ -2169,7 +2040,7 @@ public sealed class PoseFileInspectorSection : IDisposable
             }
             else
                 _notices.Report(Poser.Domain.Outcome.Fail("The pose file could not be written."), "Pose ▸ Export");
-        });
+        }, createOnly: true);
         if (!armed.Success)
         {
             _notices.Report(armed.Outcome, "Pose ▸ Export");

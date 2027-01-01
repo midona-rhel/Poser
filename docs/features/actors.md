@@ -1,6 +1,6 @@
 # Actors
 
-Actors are the characters in your scene: your own character, any extra actors you add, and the mounts, minions and ornaments attached to them. Each one shows up in the sidebar on the left of the main window.
+Actors are the characters in your scene: your own character, any extra actors you add, and the mounts, minions and ornaments attached to them. Each one shows up in the Scene sidebar.
 
 ## Adding actors
 
@@ -12,13 +12,15 @@ With **Anonymous mode** on in the settings, actors you haven't renamed show a ra
 
 A duplicate looks exactly like the original, with the same gear, body, colours and Customize+ profile.
 
+When you duplicate several selected items, one **Undo** removes the copies. For a group, **Redo** restores its copied members and their group. If you edit something else while the copies are still appearing, Poser keeps the group layout and that edit in separate history steps.
+
 ## Adding actors from around you
 
-The first of the four small buttons at the bottom of the sidebar marks the actors around you in the game view, such as other players and NPCs. Click a marker on one of them to add a copy of that actor to your scene.
+In the Scene sidebar, open **World markers** and enable **Actors**. Click a marker to pose the existing actor. Eligible NPCs and your own player character can appear here. Other players cannot. Choose **Release** to give control back to the game. Use **Duplicate** when you want a separate copy.
 
 ## The Actor tab
 
-The **Actor** tab, the third tab in the middle of the main window, changes the actor itself rather than its pose. It has three pages along its top. **General** is about the actor as a thing in the scene, while **Appearance** and **Equipment** change how it looks and what it wears, through Glamourer. Those two are described in [Appearance](appearance.md). A mount, minion or ornament only has the General page.
+Select an actor and open **Actor** at the right of the Inspector tabs. **General** controls the actor in the scene. The [Appearance and Equipment pages](appearance.md) change how the actor looks and what it wears. A mount, minion or ornament only has the General page.
 
 The **General** page starts with the actor's model. **Model** changes what the actor is drawn as. You can search the list or type a model number, and the arrows step to the previous and next number. **Reset** next to it goes back to the actor's own model.
 

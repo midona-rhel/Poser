@@ -44,7 +44,7 @@ public sealed partial class DebugBridge
             if (File.Exists(destination))
                 command = new { Success = false, Detail = "Refusing to overwrite an existing file." };
             else
-                command = _characterFiles.Export(id, destination, "Local compatibility check");
+                command = _characterFiles.Export(id, destination, "Local compatibility check", createOnly: true);
         }
         else if (query.TryGetValue("import", out var source))
         {
@@ -92,11 +92,11 @@ public sealed partial class DebugBridge
 
     private object McdfPresentation(McdfProgress? progress) => new
     {
-        visible = _characterFiles.Busy && progress is not null,
+        visible = _characterFiles.Busy,
         phaseLabel = progress is null ? null : global::Poser.UI.AppearancePane.PhaseLabel(progress.Phase),
         progress?.FileName,
-        cancelVisible = _characterFiles.Busy && progress is not null,
-        cancelEnabled = _characterFiles.Busy && progress?.Cancellable == true,
+        cancelVisible = _characterFiles.Busy,
+        cancelEnabled = _characterFiles.Busy && progress?.Cancellable != false,
         terminalState = _characterFiles.Receipt?.State.ToString(),
         terminalDetail = _characterFiles.Receipt?.Detail,
     };

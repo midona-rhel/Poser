@@ -86,13 +86,34 @@ internal sealed class McdfTeardown(
 
     // Keep files even if one history entry is discarded: other undo or redo
     // entries can still need the same imported files.
+    internal bool IsCommitted(string directory) =>
+        _packages.TryGetValue(directory, out var package) && package.Session == sessions.ActiveSessionGeneration;
+
+    // Keep the active package until its replacement commits or rolls back. Its history
+    // ID stays valid even when rollback puts the same extracted package back.
+    internal McdfPackage? Replacing { get; private set; }
+
+    internal bool BeginReplacement(string path)
+    {
+        if (!IsCommitted(path)) return false;
+        Replacing = _packages[path].Package;
+        return true;
+    }
+
+    internal string? EndReplacement()
+    {
+        if (Replacing is not { } previous) return null;
+        Replacing = null;
+        var path = previous.OperationDirectory;
+        return ownership.UsesDirectory(path) ? null : DeleteOperationDirectory(path).Detail;
+    }
+
     internal IntegrationValue<Guid> RetainHistory(string directory)
     {
-        if (!_packages.TryGetValue(directory, out var package)
-            || package.Session != sessions.ActiveSessionGeneration)
+        if (!IsCommitted(directory))
             return IntegrationValue<Guid>.Fail("The imported appearance resources are no longer available.");
         _historyDirectories.Add(directory);
-        return IntegrationValue<Guid>.Ok(package.Id);
+        return IntegrationValue<Guid>.Ok(_packages[directory].Id);
     }
 
     /// <summary>The retained package a history step names, or null when it
@@ -322,6 +343,7 @@ internal sealed class McdfTeardown(
                 OperationDirectory = operationDirectory,
                 RedrawPending = redrawPending,
                 DrawResourcesLoaded = false,
+                SourcePath = null,
                 PendingGlamourerRecovery = pendingGlamourer,
                 PendingBodyRecoveryJson = pendingBody,
             },
@@ -401,7 +423,7 @@ internal sealed class McdfTeardown(
         if (!_directories.TryGetValue(path, out var ownership))
             return IntegrationResult.Fail(
                 "The extraction directory is not registered with Poser; cleanup was refused.");
-        if (_historyDirectories.Contains(path)) return IntegrationResult.Ok();
+        if (_historyDirectories.Contains(path) || path == Replacing?.OperationDirectory) return IntegrationResult.Ok();
         var result = files.DeleteOperationDirectory(ownership);
         if (result.Success)
         {

@@ -86,19 +86,18 @@ public sealed unsafe partial class TimelineSeekService
         if (_restores.TryGetValue(character, out var pending))
         {
             pending.Restart();
-            _work.Remove((character, 0));
-            _work.Remove((character, 1));
-            _work.Remove((character, 2));
+            foreach (var layer in pending.Slots)
+                _work.Remove((character, layer.Slot));
             return;
         }
         var sequencer = &((Character*)character)->Timeline.TimelineSequencer;
-        var slots = new List<(int, ushort, float)>(2);
-        // Base, Upper Body and a held facial expression: DisableDraw stops all.
-        foreach (int slot in new[] { 0, 1, 2 })
+        var slots = new List<(int, ushort, float)>(AnimationSlots.Selectable.Count);
+        foreach (var layer in AnimationSlots.Selectable)
         {
+            int slot = (int)layer;
             nint timeline = AnimationNativeState.SlotTimeline(sequencer, slot);
             ushort id = AnimationNativeState.RequestedId(sequencer, slot);
-            if (id == 0)
+            if (id == 0 || (layer == AnimationSlot.Lips && ((Character*)character)->Timeline.LipsOverride != id))
                 continue;
             var state = TimelineState.Of(timeline);
             if (state.IntegerFrame || state.Finished)
@@ -173,6 +172,9 @@ public sealed unsafe partial class TimelineSeekService
                 nint noBlend = 0;
                 foreach (var (slot, id, _) in restore.Slots)
                 {
+                    // The game restarts its Lips override. Only its clock needs restoring.
+                    if (slot == (int)AnimationSlot.Lips)
+                        continue;
                     var played = Poser.Domain.Outcome.Ok();
                     if (slot == 0 && restore.QueuedLoop != 0)
                         _native.ReplayIntro(chara, id, restore.QueuedLoop);
@@ -196,6 +198,11 @@ public sealed unsafe partial class TimelineSeekService
                 if (restore.Done[i])
                     continue;
                 var (slot, id, clock) = restore.Slots[i];
+                if (slot == (int)AnimationSlot.Lips && chara->Timeline.LipsOverride != id)
+                {
+                    restore.Done[i] = true;
+                    continue;
+                }
                 nint timeline = AnimationNativeState.SlotTimeline(sequencer, slot);
                 ushort live = AnimationNativeState.RequestedId(sequencer, slot);
                 if (timeline == 0 || live != id || !TimelineState.Of(timeline).Loaded)
@@ -209,12 +216,7 @@ public sealed unsafe partial class TimelineSeekService
                     LogOnce($"restore-speed:{TimelineState.Of(timeline).Speed}",
                         $"[TimelineSeek] redraw restore: replayed timeline born at speed {TimelineState.Of(timeline).Speed}");
                 }
-                var work = new TimelineSeekWork { AllowFire = true };
-                var refused = _engine.Seek(character, timeline, clock, work, wrapForward: false);
-                if (refused != null)
-                    LogOnce($"restore-seek:{id}:{refused}", $"[TimelineSeek] redraw restore of {id}: {refused}");
-                else
-                    _work[(character, slot)] = work;
+                RunSeek(character, slot, timeline, clock);
                 restore.Done[i] = true;
             }
             if (all)

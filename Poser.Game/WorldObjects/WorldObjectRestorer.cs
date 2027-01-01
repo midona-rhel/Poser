@@ -62,6 +62,7 @@ internal sealed class WorldObjectRestorer
         }
         if (!_isCurrent(handle))
         {
+            if (!_world.GraphComplete) return false;
             // The address was replaced by the game. Refuse all native writes,
             // then drop our stale claim without touching the replacement.
             handle.MarkReleased(handle.InitialPlacement);
@@ -69,6 +70,8 @@ internal sealed class WorldObjectRestorer
         }
         try
         {
+            if (handle.InitialStain != null && !_world.WriteBgTint(handle.Address, null, ref handle.InitialStain))
+                return false;
             _world.Write(handle.Address, handle.InitialPlacement);
             _world.WriteFlags(handle.Address, handle.InitialFlags);
             if (handle.InitialNightState is { } dressing)

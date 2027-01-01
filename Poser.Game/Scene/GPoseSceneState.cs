@@ -63,16 +63,9 @@ internal sealed class GPoseSceneState : IDisposable
         _environmentControl = environmentControl;
         _rendering = rendering;
         _animation = animation;
-        _framework.Update += SynchronizeHandles;
     }
 
-    private void SynchronizeHandles(IFramework _) => _handles.Synchronize();
-
-    public void Dispose()
-    {
-        _framework.Update -= SynchronizeHandles;
-        _handles.Clear();
-    }
+    public void Dispose() => _handles.Clear();
 
     /// <summary>The GPose session running now, or null outside GPose.</summary>
     public SessionGeneration? ActiveSession => _sessions.ActiveSessionGeneration;

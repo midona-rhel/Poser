@@ -56,13 +56,12 @@ These assemblies are copied into the plugin output and therefore ship to users. 
 |---|---|---|---|---|
 | BepuPhysics / BepuUtilities | 2.4.0 | **Apache-2.0** | Direct / transitive (`Poser.Game.csproj`) | Bepu Entertainment's package metadata and [v2.4.0 license](https://github.com/bepu/bepuphysics2/blob/v2.4.0/LICENSE.md); bundled as `Data/Licenses/Bepu-Apache-2.0.txt`. Headless IK collision backend; no upstream source is modified. |
 | KamiToolKit | 2.2.27 | **MIT** | Direct (`Poser.Game.csproj`) | Package `.nuspec` declares no license, but its `<repository url>` is `https://github.com/MidoriKami/KamiToolKit`; that repo's `LICENSE` reads "MIT License / Copyright (c) 2024 MidoriKami". Fetched from `raw.githubusercontent.com/MidoriKami/KamiToolKit/master/LICENSE`. |
-| K4os.Compression.LZ4.Legacy | 1.3.8 | **MIT** | Direct (`Poser.Game.csproj`) | The `.nuspec` carries only a `licenseUrl` pointing at `github.com/MiloszKrajewski/K4os.Compression.LZ4/blob/master/LICENSE`; that file reads "MIT License / Copyright (c) 2017 Milosz Krajewski". Fetched. |
+| K4os.Compression.LZ4.Legacy | 1.3.8 | **MIT** | Direct (`Poser.Documents.csproj`) | The `.nuspec` carries only a `licenseUrl` pointing at `github.com/MiloszKrajewski/K4os.Compression.LZ4/blob/master/LICENSE`; that file reads "MIT License / Copyright (c) 2017 Milosz Krajewski". Fetched. |
 | K4os.Compression.LZ4 | 1.3.8 | **MIT** | Transitive, via `.Legacy` | Same repository and LICENSE file. |
 | Blake3 | 2.2.1 | **BSD-2-Clause**; native BLAKE3 **CC0-1.0** | Direct (`Poser.Documents.csproj`) | NuGet license and upstream `license.txt`; notice shipped in `Data/Licenses/Blake3.txt`. |
 | Microsoft.Extensions.DependencyInjection | 10.0.10 | **MIT** | Direct (`Poser.csproj`) | `.nuspec` in the NuGet cache: `<license type="expression">MIT</license>`. |
-| Microsoft.Extensions.DependencyInjection.Abstractions | 10.0.10 | **MIT** | Transitive | `.nuspec`: `<license type="expression">MIT</license>`. |
+| Microsoft.Extensions.DependencyInjection.Abstractions | 10.0.10 | **MIT** | Direct (`Poser.Game.csproj`) | `.nuspec`: `<license type="expression">MIT</license>`. |
 
-Stagehand.Definitions 0.4.10 (UniversalConquistador) is also redistributed, under AGPL-3.0-or-later, as declared in its NuGet metadata. Its corresponding source is https://github.com/universalconquistador/Stagehand/tree/f0769049294e1e314b9316089bd9c0db15049c47. The bundled AGPL text is from that commit. GPLv3 section 13 permits combining GPLv3 and AGPLv3 code; the AGPL network-interaction provisions apply to the combination. Poser source remains GPL-3.0-only; the Stagehand library retains its own license. MIT notices remain applicable to the other shipped packages.
 
 ImageSharp is no longer in the resolved runtime graph or the release archive. The older split-license determination is superseded by this package inventory.
 
@@ -74,7 +73,8 @@ Listed for completeness; Poser conveys none of these.
 
 | Component | Role | License |
 |---|---|---|
-| Dalamud, `Dalamud.NET.SDK` 15.0.0, `DalamudPackager` | Plugin host and packaging SDK. Dalamud supplies `Dalamud.dll`, `FFXIVClientStructs`, `Lumina`, `Newtonsoft.Json`, `Serilog`, the ImGui bindings and `Microsoft.Extensions.ObjectPool` at runtime; Poser references them with `Private=false` and ships none of them. | **AGPL-3.0** — `raw.githubusercontent.com/goatcorp/Dalamud/master/LICENSE`, "GNU AFFERO GENERAL PUBLIC LICENSE / Version 3, 19 November 2007". Fetched. Components per their own repositories. |
+| `DalamudPackager` 15.0.0 | Build tool that packages the plugin. | **EUPL-1.2** in the restored package manifest. |
+| Dalamud, `Dalamud.NET.SDK` 15.0.0 | Plugin host and packaging SDK. Dalamud supplies `Dalamud.dll`, `FFXIVClientStructs`, `Lumina`, `Newtonsoft.Json`, `Serilog`, the ImGui bindings and `Microsoft.Extensions.ObjectPool` at runtime; Poser references them with `Private=false` and ships none of them. | **AGPL-3.0** — `raw.githubusercontent.com/goatcorp/Dalamud/master/LICENSE`, "GNU AFFERO GENERAL PUBLIC LICENSE / Version 3, 19 November 2007". Fetched. Components per their own repositories. |
 | DotNet.ReproducibleBuilds 1.2.39 | Build-time only. | MIT (`.nuspec` license expression) |
 | xunit.v3 2.0.3, xunit.runner.visualstudio 3.1.1 | Test projects only; never in the plugin output. | Apache-2.0 (`.nuspec` license expression) |
 | Microsoft.NET.Test.Sdk 17.14.1 | Test projects only. | MIT (`.nuspec` license expression) |
@@ -116,7 +116,6 @@ The release archive carries these files, and the release manifest records the ha
 | File | Where it comes from and what it covers |
 |---|---|
 | `THIRD-PARTY-LICENSES.md` | This attribution file, including the MIT notices above. |
-| `Data/Licenses/Stagehand-AGPL-3.0.txt` | AGPLv3 text from the exact Stagehand source commit above. |
 | `Data/Licenses/Geist-OFL.txt` | Complete SIL OFL notice supplied with the Geist fonts. |
 | `Data/Licenses/KamiToolKit-MIT.txt` | MIT notice from package 2.2.27 repository commit `1a7682a106d0a71340c7aa11de76fae9a41041e5`. |
 | `Data/Licenses/THIRD-PARTY-NOTICES.txt` | One byte-identical copy from Microsoft.Extensions.DependencyInjection 10.0.10 or Microsoft.Extensions.DependencyInjection.Abstractions 10.0.10; the manifest names both package IDs and versions. |

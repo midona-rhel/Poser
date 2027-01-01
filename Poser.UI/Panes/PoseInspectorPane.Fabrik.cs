@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using Poser.Domain.Identity;
 using Poser.Domain.Posing;
 using static Poser.UI.Widgets.PageForm;
@@ -11,36 +10,35 @@ public partial class PoseInspectorPane
     // Bone or Scene entity was chosen in the Target dropdown and nothing is picked yet.
     private (TransformTargetId Target, IkTargetMode Mode)? _targetPicking;
 
-    /// <summary>The Target dropdown and, under it, the bone or scene entity to follow.
-    /// Choosing Bone or Scene entity only shows the picker: the chain keeps its target,
-    /// and the limb stays where it is, until something is picked.</summary>
+    /// <summary>The current target stays in effect until the user picks a bone or scene entity.</summary>
     private void DrawIkTarget(FormScope form, BoneId endpoint, TransformTargetId target,
-        IkTargetMode current, bool fabrik, Action<IkTargetMode> set)
+        IkChainConfig config, Action<IkTargetMode> set, Action<bool> keepRotation)
     {
-        var shownMode = _targetPicking is { } pick && pick.Target == target ? pick.Mode : current;
-        form.Dropdown("Target", TargetModeItems, (int)shownMode, next =>
+        bool fabrik = config.Solver is IkSolver.Fabrik or IkSolver.Rope && config.Fabrik != null;
+        var current = fabrik ? config.Fabrik!.Handle.Mode : config.TargetMode;
+        var shown = _targetPicking is { } pick && pick.Target == target ? pick.Mode : current;
+        void Choose(int next)
         {
             var mode = (IkTargetMode)next;
             if (mode is IkTargetMode.Bone or IkTargetMode.Entity)
-                _targetPicking = (target, mode);
-            else
             {
-                _targetPicking = null;
-                set(mode);
+                _targetPicking = (target, mode);
+                return;
             }
-        }, help: "Actor follows the actor; World holds a point; Bone or Scene entity follows the chosen target");
-        if (shownMode == IkTargetMode.Bone) DrawIkBoneTarget(form, endpoint, target, fabrik);
-        else if (shownMode == IkTargetMode.Entity) DrawIkEntityTarget(form, target, fabrik);
-    }
+            _targetPicking = null;
+            if (fabrik) _notices.Report(_ikPort.SetFabrikTarget(target, mode), "Target");
+            else set(mode);
+        }
 
-    private void DrawFabrikTargets(FormScope form, BoneId endpoint,
-        TransformTargetId target, IkChainConfig config)
-    {
-        var point = config.Fabrik!.Handle;
-        DrawIkTarget(form, endpoint, target, point.Mode, fabrik: true,
-            mode => _notices.Report(_ikPort.SetFabrikTarget(target, mode), "IK ▸ Target"));
-        form.Switch("Keep rotation", config.HoldRotation,
-            value => _ikPort.Set(target, config with { HoldRotation = value }),
-            disabled: point.Mode == IkTargetMode.Actor);
+        const string help = "Follow the actor, hold a world position or follow a bone or scene entity.";
+        if (config.Solver == IkSolver.TwoJoint)
+            form.Dropdown("Target", TargetModeItems, (int)shown, Choose, help: help);
+        else
+            form.Pair("Target", cell => cell.Dropdown("##ik-target", TargetModeItems, (int)shown, Choose, help: help),
+                "Keep rotation", cell => cell.Switch("##ik-rotation", config.HoldRotation, keepRotation,
+                    disabled: current == IkTargetMode.Actor, help: "Keep the tip aligned with the target."));
+
+        if (shown == IkTargetMode.Bone) DrawIkBoneTarget(form, endpoint, target, fabrik);
+        else if (shown == IkTargetMode.Entity) DrawIkEntityTarget(form, target, fabrik);
     }
 }

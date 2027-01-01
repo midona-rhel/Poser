@@ -74,12 +74,15 @@ internal sealed class McdfImport(
 
     internal async Task Run(
         McdfOperation operation, string path, CancellationToken cancellation, McdfPackage? retained, McdfOperationDirectory? retainedDirectory,
-        bool preservePose)
+        bool preservePose, Action<string>? captureDigest)
     {
         var actor = operation.Target;
         string fileName = operation.FileName;
         int filesTotal = 0;
         long bytesTotal = 0;
+        ActorSnapshot? savedPose = null;
+        McdfOwnership? previous = null;
+        McdfOperation? restore = null;
         const string cancelledDetail = "The import was cancelled.";
 
         void Step(McdfPhase phase, int filesDone, long bytesDone, bool cancellable = true) =>
@@ -107,29 +110,26 @@ internal sealed class McdfImport(
             flight.PublishTerminal(operation, progress, receipt);
         }
 
-        // Actor-changing callbacks check this before applying the package.
-        // Cleanup callbacks have different rules because they must run after cancellation.
-        string? Guard()
-        {
-            if (operation.Invalidated || cancellation.IsCancellationRequested)
-                return cancelledDetail;
-            if (sessions.ActiveSessionGeneration is not { } live
-                || live != operation.Session)
-            {
-                operation.Invalidated = true;
-                return "The GPose session ended before the import completed.";
-            }
-            return null;
-        }
-
-        async Task<string?> RollbackRegistered()
+        async Task<string?> RollbackRegistered(McdfOperation failed)
         {
             try
             {
-                // Idempotent: invalidation may already have cleaned pieces;
-                // each nulls out as it is released, so this only touches
-                // what remains.
-                return await actors.OnFrameworkThread(() => Rollback(operation));
+                return await actors.OnFrameworkThread(() =>
+                {
+                    var failure = Rollback(failed);
+                    // Reset or removal can invalidate the actor during the redraw wait.
+                    if (failed == operation && !operation.Invalidated && previous != null)
+                    {
+                        restore = new McdfOperation
+                        {
+                            Target = actor, Session = operation.Session, Epoch = operation.Epoch,
+                            OperationId = operation.OperationId, Kind = operation.Kind,
+                            FileName = previous.FileName, SourcePath = previous.SourcePath,
+                        };
+                        Track(restore);
+                    }
+                    return failure;
+                });
             }
             catch (Exception ex)
             {
@@ -142,7 +142,7 @@ internal sealed class McdfImport(
         async Task FailAsync(string failure)
         {
             Step(McdfPhase.RollingBack, filesTotal, bytesTotal, cancellable: false);
-            var leftover = await RollbackRegistered();
+            var leftover = await RollbackRegistered(operation);
             // Cleanup may need a redraw before files can be deleted. Use the disposal
             // token for that wait so a user cancellation does not skip cleanup.
             var retention = await teardown.ReleaseRetainedDirectory(actor, flight.Disposal);
@@ -151,6 +151,36 @@ internal sealed class McdfImport(
                 detail += $" Rollback also failed: {leftover} Reset MCDF retries the cleanup.";
             if (retention != null)
                 detail += $" {retention} Reset MCDF retries the cleanup.";
+            // Only a live, unchanged actor can take back the previous package. User cancellation
+            // stops the replacement, but must not interrupt restoring what it displaced.
+            if (previous != null)
+            {
+                try
+                {
+                    var package = await actors.OnFrameworkThread(() =>
+                    {
+                        if (restore == null || restore.Invalidated || operation.Session != sessions.ActiveSessionGeneration
+                            || !actors.IsResolvable(actor) || ownership.OverridesFor(actor).Mcdf != null
+                            || teardown.Replacing is not { } old) return null;
+                        restore.OperationDirectory = teardown.Directory(old.OperationDirectory);
+                        return old;
+                    });
+                    if (package != null && await Apply(restore!, package, flight.Disposal, recovering: true) is { } error)
+                        detail += $" Restoring the previous character file failed: {error}";
+                }
+                catch (Exception ex)
+                {
+                    detail += $" Restoring the previous character file failed: {ex.Message}";
+                }
+                if (restore != null && ReferenceEquals(_inFlight, restore))
+                {
+                    var rollback = await RollbackRegistered(restore);
+                    var release = await teardown.ReleaseRetainedDirectory(actor, flight.Disposal);
+                    detail = $"{detail} {rollback} {release}".TrimEnd();
+                }
+                var cleanup = await actors.OnFrameworkThread(teardown.EndReplacement);
+                if (cleanup != null) detail += " " + cleanup;
+            }
             Finish(detail, success: false);
         }
 
@@ -179,7 +209,7 @@ internal sealed class McdfImport(
                 filesTotal = step.FilesTotal;
                 bytesTotal = step.BytesTotal;
                 Step(step.Phase, step.FilesDone, step.BytesDone);
-            }, cancellation);
+            }, cancellation, captureDigest);
             if (!read.Success || read.Value is not { } package)
             {
                 await FailAsync(read.Detail ?? "The package could not be read.");
@@ -187,6 +217,31 @@ internal sealed class McdfImport(
             }
             filesTotal = package.FileCount;
             bytesTotal = package.TotalBytes;
+
+            if (await Apply(operation, package, cancellation, recovering: false) is { } failure)
+                await FailAsync(failure);
+        }
+        catch (Exception ex)
+        {
+            await FailAsync($"The import failed unexpectedly: {ex.Message}");
+        }
+
+        async Task<string?> Apply(McdfOperation attempt, McdfPackage package, CancellationToken token, bool recovering)
+        {
+            // Actor-changing callbacks check this before applying the package.
+            // Cleanup callbacks have different rules because they must run after cancellation.
+            string? Guard()
+            {
+                if (attempt.Invalidated || token.IsCancellationRequested)
+                    return cancelledDetail;
+                if (sessions.ActiveSessionGeneration is not { } live
+                    || live != attempt.Session)
+                {
+                    attempt.Invalidated = true;
+                    return "The GPose session ended before the import completed.";
+                }
+                return null;
+            }
 
             string? bodyJson = null;
             if (package.CustomizePlusData.Length > 0)
@@ -198,18 +253,18 @@ internal sealed class McdfImport(
                 }
                 catch (FormatException)
                 {
-                    await FailAsync("The package's Customize+ payload is not valid base64.");
-                    return;
+                    return "The package's Customize+ payload is not valid base64.";
                 }
             }
 
             // Preserve the posed result across a change of race, face, or skeleton.
             // The old bone offsets were calculated against the previous appearance.
-            var savedPose = await actors.OnFrameworkThread(() =>
-                preservePose && Guard() == null ? poses?.Value.CaptureForAppearanceChange(actor.LogicalId) : null);
+            if (preservePose && !recovering)
+                savedPose = await actors.OnFrameworkThread(() =>
+                    Guard() == null ? poses?.Value.CaptureForAppearanceChange(actor.LogicalId) : null);
 
             // Check provider availability on the framework thread before applying data.
-            Step(McdfPhase.Preparing, filesTotal, bytesTotal);
+            if (!recovering) Step(McdfPhase.Preparing, filesTotal, bytesTotal);
             var prepared = await actors.OnFrameworkThread(() =>
             {
                 if (Guard() is { } stop)
@@ -226,34 +281,19 @@ internal sealed class McdfImport(
 
                 // Remove a previous MCDF and capture restore values for the new import.
                 // Preparation can change the actor while removing the previous MCDF.
-                var (baseline, detail) = PrepareImport(operation, package);
+                var (baseline, detail) = PrepareImport(attempt, package, ref previous);
                 if (detail != null || baseline == null)
                     return detail ?? "The import could not be prepared.";
-                operation.Baseline = baseline;
-                operation.Prepared = true;
+                attempt.Baseline = baseline;
+                attempt.Prepared = true;
                 return null;
             });
-            if (prepared != null)
-            {
-                await FailAsync(prepared);
-                return;
-            }
+            if (prepared != null) return prepared;
 
-            // Finish any redraw required by the previous MCDF before applying this one.
-            // If that cleanup fails, keep its resources recorded and stop the import.
-            bool priorRetained = await actors.OnFrameworkThread(() =>
-                ownership.OverridesFor(actor).Mcdf
-                    is { RedrawPending: true, OperationDirectory: not null });
-            if (priorRetained)
+            if (!recovering && previous != null)
             {
-                Step(McdfPhase.Preparing, filesTotal, bytesTotal);
-                var release = await teardown.ReleaseRetainedDirectory(actor, cancellation);
-                if (release != null)
-                {
-                    await FailAsync(
-                        "Tearing down the active character file failed: " + release);
-                    return;
-                }
+                var release = await teardown.ReleaseRetainedDirectory(actor, token);
+                if (release != null) return "Tearing down the active character file failed: " + release;
             }
 
             // Apply each component and record resources as they are created.
@@ -262,7 +302,7 @@ internal sealed class McdfImport(
 
             if (package.HasResources)
             {
-                Step(McdfPhase.ApplyingResources, filesTotal, bytesTotal);
+                if (!recovering) Step(McdfPhase.ApplyingResources, filesTotal, bytesTotal);
                 failure = await actors.OnFrameworkThread(() =>
                 {
                     if (Guard() is { } stop)
@@ -276,12 +316,12 @@ internal sealed class McdfImport(
                     if (ownership.ForeignTemporaryCollectionDetail(
                             actor, ownership.OverridesFor(actor), collectionState) is { } foreign)
                         return foreign;
-                    var created = penumbra.CreateTemporaryCollection($"Poser MCDF {fileName}");
+                    var created = penumbra.CreateTemporaryCollection($"Poser MCDF {attempt.FileName}");
                     if (!created.Success)
                         return created.Detail;
                     // Record the collection before assigning it, so rollback can delete it
                     // even when assignment fails.
-                    operation.TemporaryCollection = created.Value;
+                    attempt.TemporaryCollection = created.Value;
                     var assigned = penumbra.AssignTemporaryCollection(created.Value, actor);
                     if (!assigned.Success)
                         return assigned.Detail;
@@ -298,28 +338,28 @@ internal sealed class McdfImport(
 
             if (failure == null && package.GlamourerData.Length > 0)
             {
-                Step(McdfPhase.ApplyingAppearance, filesTotal, bytesTotal);
+                if (!recovering) Step(McdfPhase.ApplyingAppearance, filesTotal, bytesTotal);
                 failure = await actors.OnFrameworkThread(() =>
                 {
                     if (Guard() is { } stop)
                         return stop;
                     var applied = glamourer.HoldGlamourerState(actor, package.GlamourerData);
                     if (applied.Success)
-                        operation.GlamourerLocked = true;
+                        attempt.GlamourerLocked = true;
                     return applied.Success ? null : applied.Detail;
                 });
             }
 
             if (failure == null && package.HasResources)
             {
-                Step(McdfPhase.AwaitingRedraw, filesTotal, bytesTotal);
+                if (!recovering) Step(McdfPhase.AwaitingRedraw, filesTotal, bytesTotal);
                 var redraw = await penumbra.RedrawAndWait(
-                    actor, McdfTeardown.RedrawBarrierTimeout, cancellation);
+                    actor, McdfTeardown.RedrawBarrierTimeout, token);
                 if (!redraw.Success)
                     failure = redraw.Detail;
             }
 
-            if (failure == null && operation.TemporaryCollection != null)
+            if (failure == null && attempt.TemporaryCollection != null)
             {
                 failure = await actors.OnFrameworkThread(() =>
                 {
@@ -329,13 +369,13 @@ internal sealed class McdfImport(
                     // subsequent animations resolve against the normal collection.
                     // The loaded draw object still owns references to our files.
                     return teardown.ReleaseTemporaryCollection(
-                        ref operation.TemporaryCollection, ref operation.RedrawPending);
+                        ref attempt.TemporaryCollection, ref attempt.RedrawPending);
                 });
             }
 
             if (failure == null && bodyJson != null)
             {
-                Step(McdfPhase.ApplyingBodyProfile, filesTotal, bytesTotal);
+                if (!recovering) Step(McdfPhase.ApplyingBodyProfile, filesTotal, bytesTotal);
                 failure = await actors.OnFrameworkThread(() =>
                 {
                     if (Guard() is { } stop)
@@ -343,19 +383,15 @@ internal sealed class McdfImport(
                     var applied = customizePlus.ApplyTemporaryBodyProfile(actor, bodyJson);
                     if (applied.Success)
                     {
-                        operation.TemporaryProfile = applied.Value;
-                        operation.BodyJson = bodyJson;
+                        attempt.TemporaryProfile = applied.Value;
+                        attempt.BodyJson = bodyJson;
                         return null;
                     }
                     return applied.Detail;
                 });
             }
 
-            if (failure != null)
-            {
-                await FailAsync(failure);
-                return;
-            }
+            if (failure != null) return failure;
 
             if (savedPose != null)
             {
@@ -364,18 +400,15 @@ internal sealed class McdfImport(
                     Guard() == null && poses!.Value.Restore(savedPose,
                         () => Guard() == null && actors.IsResolvable(actor),
                         ok => restored.TrySetResult(ok)));
-                if (!started || !await restored.Task.WaitAsync(cancellation))
-                {
-                    await FailAsync("The character's pose could not be restored after applying its appearance.");
-                    return;
-                }
+                if (!started || !await restored.Task.WaitAsync(token))
+                    return "The character's pose could not be restored after applying its appearance.";
             }
 
             // After all components succeed, check cancellation and actor identity again.
             // Transfer resources to persistent MCDF state while retaining the original
             // restore values. Replaced components no longer use their selector state.
-            Step(McdfPhase.Committing, filesTotal, bytesTotal, cancellable: false);
-            var committed = await actors.OnFrameworkThread(() =>
+            if (!recovering) Step(McdfPhase.Committing, filesTotal, bytesTotal, cancellable: false);
+            return await actors.OnFrameworkThread(() =>
             {
                 if (Guard() is { } stop)
                     return stop;
@@ -385,69 +418,44 @@ internal sealed class McdfImport(
                 if (!actors.IsResolvable(actor))
                     return "The actor is no longer available.";
                 var current = ownership.OverridesFor(actor);
-                teardown.Commit(package, operation.Session);
+                if (!recovering) teardown.Commit(package, attempt.Session);
                 bool replacedGlamourer = package.GlamourerData.Length > 0;
                 bool replacedBody = bodyJson != null;
                 ownership.Mutate(actor, current with
                 {
-                    Baseline = operation.Baseline,
+                    Baseline = attempt.Baseline,
                     Mcdf = new McdfOwnership(
-                        fileName, operation.TemporaryCollection,
-                        operation.OperationDirectory?.Path, operation.GlamourerLocked,
-                        operation.TemporaryProfile, operation.BodyJson,
-                        ActorName: operation.ActorName,
-                        SourcePath: operation.SourcePath,
-                        DrawResourcesLoaded: operation.RedrawPending),
+                        attempt.FileName, attempt.TemporaryCollection,
+                        attempt.OperationDirectory?.Path, attempt.GlamourerLocked,
+                        attempt.TemporaryProfile, attempt.BodyJson,
+                        ActorName: attempt.ActorName,
+                        SourcePath: attempt.SourcePath,
+                        DrawResourcesLoaded: attempt.RedrawPending),
                     DesignOwned = !replacedGlamourer && current.DesignOwned,
                     DesignName = replacedGlamourer ? null : current.DesignName,
                     TemporaryBodyProfile = replacedBody ? null : current.TemporaryBodyProfile,
                     BodyProfileName = replacedBody ? null : current.BodyProfileName,
                     BodyProfileJson = replacedBody ? null : current.BodyProfileJson,
                 });
-                if (ReferenceEquals(_inFlight, operation))
+                if (ReferenceEquals(_inFlight, attempt))
                     _inFlight = null;
                 // Publish success in the same framework callback as the commit, before
                 // a later Reset callback can change the recorded state.
-                Finish($"Imported {fileName}.", success: true);
+                if (!recovering)
+                {
+                    var cleanup = teardown.EndReplacement();
+                    Finish($"Imported {attempt.FileName}. {cleanup}".TrimEnd(), success: true);
+                }
                 return null;
             });
-            if (committed != null)
-            {
-                await FailAsync(committed);
-                return;
-            }
-        }
-        catch (Exception ex)
-        {
-            // The unexpected-exception path rolls back the registered
-            // mutations too; it never merely reports.
-            var leftover = await RollbackRegistered();
-            var retention = await teardown.ReleaseRetainedDirectory(actor, flight.Disposal);
-            string detail = $"The import failed unexpectedly: {ex.Message}";
-            if (leftover != null)
-                detail += $" Rollback also failed: {leftover} Reset MCDF retries the cleanup.";
-            if (retention != null)
-                detail += $" {retention} Reset MCDF retries the cleanup.";
-            Finish(detail, success: false);
         }
     }
 
     private (IntegrationBaseline? Baseline, string? Detail) PrepareImport(
-        McdfOperation operation, McdfPackage package)
+        McdfOperation operation, McdfPackage package, ref McdfOwnership? previous)
     {
         var actor = operation.Target;
         var current = ownership.OverridesFor(actor);
-        if (current.Mcdf is { } mcdf)
-        {
-            var failures = new List<string>();
-            bool stillThere = actors.IsResolvable(actor);
-            current = teardown.TearDown(actor, current, mcdf, stillThere, failures);
-            ownership.Mutate(actor, current);
-            if (failures.Count > 0)
-                return (null, "Tearing down the active MCDF failed: "
-                    + string.Join("; ", failures));
-        }
-
         if (!actors.IsResolvable(actor))
             return (null, "The actor is no longer available.");
 
@@ -467,6 +475,18 @@ internal sealed class McdfImport(
                 return (null, assignment.Detail ?? "The Penumbra assignment could not be read.");
             if (ownership.ForeignTemporaryCollectionDetail(actor, current, collectionState) is { } foreign)
                 return (null, foreign);
+        }
+
+        if (current.Mcdf is { } mcdf)
+        {
+            if (mcdf.RedrawPending || mcdf.SourcePath == null || mcdf.OperationDirectory is not { } path || !teardown.BeginReplacement(path))
+                return (null, "Reset MCDF to finish cleaning up the previous character file.");
+            previous = mcdf;
+            var failures = new List<string>();
+            current = teardown.TearDown(actor, current, mcdf, true, failures);
+            ownership.Mutate(actor, current);
+            if (failures.Count > 0)
+                return (null, "Tearing down the active MCDF failed: " + string.Join("; ", failures));
         }
 
         var baseline = current.Baseline;
@@ -613,8 +633,7 @@ internal sealed class McdfImport(
                 operation.RedrawPending,
                 operation.PendingGlamourerRecovery,
                 operation.PendingBodyRecoveryJson,
-                operation.ActorName,
-                operation.SourcePath),
+                operation.ActorName),
         });
         return failures.Count == 0 ? null : string.Join("; ", failures);
     }

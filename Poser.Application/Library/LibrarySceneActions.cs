@@ -6,13 +6,6 @@ using Poser.Documents.Files;
 
 namespace Poser.Application.Library;
 
-public interface ILibrarySceneActions
-{
-    Outcome LoadScene(string path, ObjectPlacementMode placement);
-    Outcome SpawnEntry(string path, PoseLibraryEntryKind kind, ObjectPlacementMode placement);
-    Outcome SpawnPose(PoseFile pose, PoseImportOptions options, string description);
-}
-
 /// <summary>
 /// Loads scenes and saved entries for the Library, file dialogs and spawn browser.
 /// Placement uses the current camera or actor when the load starts.
@@ -21,39 +14,45 @@ public sealed class LibrarySceneActions(
     ISceneWorkflow scenes, SceneLoadPreferences preferences, IPlacementAnchorSource anchors,
     ISceneCreation creation, IPendingSceneCreation pending,
     Poser.Application.World.IPlaceService? place = null,
-    Poser.Application.AutoSave.SceneAutoSaveService? autoSaves = null) : ILibrarySceneActions
+    Poser.Application.AutoSave.SceneAutoSaveService? autoSaves = null)
 {
+    private static readonly SceneLoadOptions Snapshot = new() { ClearExistingScene = true };
+
+    /// <summary>A snapshot restores every category. Ordinary files use the choices in the dialog.</summary>
+    public SceneLoadOptions? ForcedOptions(string? path) =>
+        !string.IsNullOrEmpty(path) && autoSaves != null && CharacterFileLibrary.IsInside(autoSaves.RootDirectory, path)
+            ? Snapshot : null;
+
     public Outcome LoadScene(string path, ObjectPlacementMode placement)
     {
-        var options = preferences.ForLoad(path, place?.Current.TerritoryId ?? 0, placement, anchors);
-        // An autosave is the whole scene as it was, so loading one replaces the
-        // scene instead of adding to it. The clear removes every kind, so every
-        // kind comes back, whatever the last load picked.
-        if (autoSaves != null && CharacterFileLibrary.IsInside(autoSaves.RootDirectory, path))
-            options = options with
-            {
-                ClearExistingScene = true,
-                IncludeActors = true,
-                IncludeProps = true,
-                IncludeLights = true,
-                IncludeCameras = true,
-                IncludeEnvironment = true,
-                IncludeOverlays = true,
-                IncludeWorldObjects = true,
-            };
-        return scenes.BeginLoad(path, options);
+        var options = preferences.ForLoad(path, place?.Current.TerritoryId ?? 0, placement, ForcedOptions(path));
+        return LoadAtAnchor(path, options.Placement, options);
     }
+
+    // A camera can replace the current view and a map object can refer to an existing object.
+    public Outcome AddScene(string path, ObjectPlacementMode placement) =>
+        LoadAtAnchor(path, placement, SceneLoadOptions.Only(SceneCategories.Actors | SceneCategories.Props |
+            SceneCategories.Lights | SceneCategories.Overlays) with { ReuseExistingActors = false });
 
     public Outcome SpawnEntry(string path, PoseLibraryEntryKind kind, ObjectPlacementMode placement)
     {
         // Entry loads add to the scene. The full-scene clear option stays separate.
-        var options = new SceneLoadOptions { ReuseExistingActors = false };
+        var options = new SceneLoadOptions { ReuseExistingActors = false, IncludeEnvironment = false, SpawnWorldObjectCopies = true };
         if (kind == PoseLibraryEntryKind.Overlay)
             options = SceneLoadOptions.Only(SceneCategories.Overlays);
         else if (kind == PoseLibraryEntryKind.Environment)
             return scenes.BeginLoad(path, SceneLoadOptions.Only(SceneCategories.Environment));
+        return LoadAtAnchor(path, placement, options);
+    }
+
+    private Outcome LoadAtAnchor(string path, ObjectPlacementMode placement, SceneLoadOptions options)
+    {
+        if (placement == ObjectPlacementMode.AsSaved)
+            return scenes.BeginLoad(path, options);
         if (anchors.TryCurrentFor(placement, out var position, out var yaw, out var refusal))
             options = options with { Placement = placement, PlacementPosition = position, PlacementYaw = yaw };
+        else if (options.DefaultPlacementTerritory != null)
+            options = options with { Placement = ObjectPlacementMode.AsSaved };
         else
             return Outcome.Fail(refusal ?? "The placement anchor is unavailable.");
         return scenes.BeginLoad(path, options);

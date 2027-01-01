@@ -20,6 +20,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Reference Include="TerraFX.Interop.Windows" Private="false" />
     <InternalsVisibleTo Include="Poser.Game.Tests" />
   </ItemGroup>
   <ItemGroup>

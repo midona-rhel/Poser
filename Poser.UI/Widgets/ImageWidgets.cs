@@ -80,7 +80,7 @@ public static class ImageWidgets
     public static bool ColorTile(
         string id, Vector4? color, float width, float height,
         Action? onClick = null, string? label = null, string? help = null,
-        bool disabled = false, Action? onRightClick = null)
+        bool disabled = false, Action? onRightClick = null, Vector4? outline = null)
     {
         var theme = ActiveTheme;
         float scale = ImGuiHelpers.GlobalScale;
@@ -88,11 +88,27 @@ public static class ImageWidgets
         var hit = Interactive.Reserve(id, new Vector2(width * scale, height * scale), disabled);
         var draw = ImGui.GetWindowDrawList();
         var fill = color is { } paint ? paint with { W = 1f } : theme.Chrome.InputWell;
+        if (disabled) fill = fill.Fade(theme.Chrome.DisabledOpacity);
+        float swatchInset = outline.HasValue && color.HasValue ? theme.Spacing.One : 0f;
         BoxRenderer.Draw(draw, hit.ScreenMin, hit.ScreenMax, new BoxStyle
         {
-            BackgroundColor = disabled ? fill.Fade(theme.Chrome.DisabledOpacity) : fill,
+            BackgroundColor = swatchInset > 0f ? theme.Chrome.InputWell : fill,
             BorderRadius = theme.Radii.Control,
+            BorderWidth = outline.HasValue ? 1f : 0f,
+            BorderTopColor = outline.GetValueOrDefault(),
+            BorderBottomColor = outline.GetValueOrDefault(),
+            BorderLeftColor = outline.GetValueOrDefault(),
+            BorderRightColor = outline.GetValueOrDefault(),
         });
+        if (swatchInset > 0f)
+        {
+            var gap = new Vector2(swatchInset * scale);
+            BoxRenderer.Draw(draw, hit.ScreenMin + gap, hit.ScreenMax - gap, new BoxStyle
+            {
+                BackgroundColor = fill,
+                BorderRadius = MathF.Max(0f, theme.Radii.Control - swatchInset),
+            });
+        }
         if (!disabled && (hit.Hovered || hit.Active))
             BoxRenderer.Draw(draw, hit.ScreenMin, hit.ScreenMax, new BoxStyle
             {

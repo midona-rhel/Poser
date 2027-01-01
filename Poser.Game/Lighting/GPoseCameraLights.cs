@@ -133,7 +133,7 @@ internal sealed unsafe class GPoseCameraLights : IDisposable
         }
 
         if (changed)
-            _events.Publish(new LightListChangedEvent());
+            _events.Publish(new SceneBindingsChangedEvent());
     }
 
     /// <summary>Finds camera lights the toggle hook didn't see, such as the

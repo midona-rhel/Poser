@@ -14,6 +14,9 @@ public sealed class PosePreviewController
     private sealed class PreviewSeat { public PosePreviewController? Owner; }
     private static readonly ConditionalWeakTable<IPosePreviewRuntime, PreviewSeat> Seats = new();
     private readonly PreviewSeat _seat;
+    private readonly bool _dialog;
+    private string? _file;
+    private Task<PoseFileReadOutcome>? _read;
     private const string BaselineKey = "##preview-baseline";
 
     private const int BaselineRetryFrames = 60;
@@ -40,23 +43,53 @@ public sealed class PosePreviewController
     private Capture? _captured;
     private int _baselineArmedAt = -1000;
 
-    public PosePreviewController(IPosePreviewRuntime preview, IPoseFileCapture poses)
+    public PosePreviewController(IPosePreviewRuntime preview, IPoseFileCapture poses, bool dialog = false)
     {
+        _dialog = dialog;
         _preview = preview;
         _seat = Seats.GetOrCreateValue(preview);
         _poses = poses;
     }
 
-    public bool IsOpen => _source is not null;
+    public bool OwnsPreview => _seat.Owner == this && _source != null;
 
-    public bool IsWaitingForBaseline => _source is not null && _baseline is null;
+    public string? ReadError => _read switch
+    {
+        { IsFaulted: true } => "The pose file could not be read.",
+        { IsCompletedSuccessfully: true } ready => ready.Result.Failure?.Detail,
+        _ => null,
+    };
+
+    // A worker never publishes into the next selection. A stable highlight
+    // shares one read between the face warning and preview option changes.
+    public PoseFileReadOutcome? ReadPreview(ActorId source, string path)
+    {
+        if (OwnsPreview && _source != source)
+        {
+            _preview.Supersede(keepFrame: false);
+            _source = null;
+            InvalidateBaseline();
+        }
+        if (_file != path)
+        {
+            if (OwnsPreview) _preview.Supersede(keepFrame: true);
+            _sent = null;
+            _path = null;
+            _file = path;
+            _read = Task.Run(() => PoseFile.Read(path));
+        }
+        return _read is { IsCompletedSuccessfully: true } ready ? ready.Result : null;
+    }
 
     /// <summary>Returns true when the caller must build options and call Pose. Frame is the UI clock.</summary>
     public bool Begin(ActorId source, string path, PoseImportOptions candidate, int frame)
     {
+        // An independent pinned Inspector can own a file dialog too.
+        if (!_dialog && _seat.Owner?._dialog == true) return false;
         if (_seat.Owner != this)
         {
-            _seat.Owner?.StandDown();
+            if (_seat.Owner != null) _preview.Supersede(keepFrame: false);
+            _seat.Owner?.InvalidateBaseline();
             _seat.Owner = this;
             InvalidateBaseline();
         }
@@ -119,6 +152,13 @@ public sealed class PosePreviewController
         _preview.ShowSequence(sequence.Item1, sequence.Item2);
     }
 
+    public void InvalidateFile()
+    {
+        _file = null;
+        _read = null;
+        InvalidateBaseline();
+    }
+
     public void InvalidateBaseline()
     {
         _baseline = null;
@@ -130,24 +170,21 @@ public sealed class PosePreviewController
         _sent = null;
     }
 
-    // Another surface owns the single native preview; forget our baseline without closing it.
-    public void StandDown()
-    {
-        if (_seat.Owner == this) _seat.Owner = null;
-        InvalidateBaseline();
-    }
+    /// <summary>When the whole UI is hidden, release whichever surface owns this preview.</summary>
+    public void CloseActive() => _seat.Owner?.Close();
 
-    public void Close()
+    /// <summary>Hand the shared preview back to a visible Library, or release it if nobody needs it.</summary>
+    public void Close(PosePreviewController? resume = null)
     {
-        if (_source is null)
-            return;
+        _file = null;
+        _read = null;
+        if (_source is null && _seat.Owner != this) return;
         _source = null;
         InvalidateBaseline();
-        if (_seat.Owner == this)
-        {
-            _seat.Owner = null;
-            _preview.Close();
-        }
+        if (_seat.Owner != this) return;
+        _seat.Owner = resume?._seat == _seat ? resume : null;
+        if (_seat.Owner == null) _preview.Close();
+        else _preview.Supersede(keepFrame: false);
     }
 
     private void TakeCapture()

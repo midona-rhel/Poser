@@ -3,8 +3,7 @@ using System.Collections.Generic;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
-using static Poser.UI.Widgets.ButtonWidgets;
-using static Poser.UI.Widgets.TextWidgets;
+using static Poser.UI.Widgets.WindowFrameWidgets;
 using static Poser.UI.Widgets.Themes;
 
 namespace Poser.UI.Widgets;
@@ -60,7 +59,7 @@ public static class DialogWidgets
             DialogSize.Large => ActiveTheme.Floating.LargeWidth,
             _ => ActiveTheme.Floating.SmallWidth,
         } * scale;
-        float barHeight = ActiveTheme.Floating.ModalBarHeight * scale;
+        float barHeight = ActiveTheme.Floating.BarHeight * scale;
         // Auto-height settles after the first visible frame. Do not hide the
         // measurement frame with Alpha=0: ImGui skips that window's contents,
         // so no height is recorded and the dialog would stay invisible forever.
@@ -73,7 +72,6 @@ public static class DialogWidgets
                     barHeight + measuredBody + (footer != null ? barHeight : 0f),
                     ImGui.GetIO().DisplaySize.Y - 2f * barHeight)
                 : ActiveTheme.Floating.DefaultModalHeight * scale;
-        float rounding = ActiveTheme.Radii.Surface * scale;
 
         // After measurement, place once. Subsequent content
         // changes must not recenter the window or undo the user's dragging.
@@ -85,16 +83,11 @@ public static class DialogWidgets
             measuringFrame || placeAfterMeasurement ? ImGuiCond.Always : ImGuiCond.Appearing);
         ImGui.SetNextWindowSize(new Vector2(width, totalHeight));
 
-        ImGui.PushStyleColor(ImGuiCol.WindowBg, Vector4.Zero);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, rounding);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f); // border trio drawn manually
-
-        bool closedThisFrame = false;
+        FloatingSurface.PushPanelStyle();
         bool keepOpen = open;
         bool visible = ImGui.Begin(popupId, ref keepOpen,
             ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove
-            | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoSavedSettings);
+            | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoBackground);
         // Restore the window and style stacks even if a content callback throws.
         try
         {
@@ -104,15 +97,10 @@ public static class DialogWidgets
         finally
         {
             ImGui.End();
-            ImGui.PopStyleVar(3);
-            ImGui.PopStyleColor(1);
+            FloatingSurface.PopPanelStyle();
         }
-        if (!keepOpen)
-        {
-            onOpenChanged(false);
-            closedThisFrame = true;
-        }
-        return closedThisFrame;
+        if (!keepOpen) onOpenChanged(false);
+        return !keepOpen;
 
         void DrawOpenModal()
         {
@@ -138,96 +126,30 @@ public static class DialogWidgets
             ImDrawListPtr dl, Vector2 winMin, Vector2 winMax)
         {
             bool canDismissWithEscape = DialogHasKeyboardFocus();
-            FloatingSurface.DrawChrome(
-                dl,
-                winMin,
-                winMax,
-                ActiveTheme.Radii.Surface);
-
-            var theme = ActiveTheme;
-
-            // Header dimensions come from the active theme.
-            float headerInset = ActiveTheme.Floating.HeaderInset * scale;
-            TextInBand(
-                new Vector2(winMin.X + headerInset, winMin.Y),
-                new Vector2(winMax.X - winMin.X - headerInset, barHeight),
-                title,
-                new TextStyle
-                {
-                    Size = ActiveTheme.Typography.SurfaceTitleSize,
-                    Weight = FontWeight.Medium,
-                    Color = theme.Text,
-                });
-
-            float closeSize = ActiveTheme.Floating.CloseActionSize * scale;
-            ImGui.SetCursorScreenPos(winMin);
-            var titleDrag = Interactive.Reserve(
-                $"{id}##move",
-                new Vector2(width - closeSize - theme.Floating.CloseInset * scale, barHeight),
-                disabled: false);
-            if (titleDrag.DragDelta != Vector2.Zero)
-                ImGui.SetWindowPos(winMin + titleDrag.DragDelta);
-
-            ImGui.SetCursorScreenPos(new Vector2(
-                winMax.X - ActiveTheme.Floating.CloseInset * scale - closeSize,
-                winMin.Y + (barHeight - closeSize) * 0.5f));
-            if (FloatingSurface.CloseButton($"{id}##close"))
-                keepOpen = false;
-
-            dl.AddRectFilled(
-                new Vector2(winMin.X, winMin.Y + barHeight - 1f * scale),
-                new Vector2(winMax.X, winMin.Y + barHeight),
-                ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(ActiveTheme.Chrome.WeakOverlay)));
-
-            // ── Footer chrome (drawn before body so its strip sits under nothing)
+            var start = WindowHeader(id, winMin, winMax, new WindowFrameProps
+            {
+                Title = title,
+                OnClose = () => keepOpen = false,
+            });
             float footerTop = winMax.Y - barHeight;
             if (footer != null)
-            {
-                dl.AddRectFilled(new Vector2(winMin.X, footerTop), winMax,
-                    ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(ActiveTheme.Chrome.ModalFooter)),
-                    rounding, ImDrawFlags.RoundCornersBottom);
-                dl.AddRectFilled(
-                    new Vector2(winMin.X, footerTop),
-                    new Vector2(winMax.X, footerTop + 1f * scale),
-                    ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(ActiveTheme.Chrome.WeakOverlay)));
-            }
+                DrawFooter(dl, new Vector2(winMin.X, footerTop), winMax, scale);
 
-            // ── Body: padding 16, scrollable between the bars.
-            float bodyHeight = totalHeight - barHeight - (footer != null ? barHeight : 0f);
-            ImGui.SetCursorScreenPos(winMin + new Vector2(0f, barHeight));
-            ImGui.PushStyleVar(
-                ImGuiStyleVar.WindowPadding,
-                new Vector2(
-                    ActiveTheme.Floating.ModalBodyPadding * scale,
-                    ActiveTheme.Floating.ModalBodyPadding * scale));
-            // AlwaysUseWindowPadding: borderless children ignore WindowPadding otherwise.
-            bool bodyVisible = ImGui.BeginChild(
-                $"{id}##body", new Vector2(width, bodyHeight), false,
-                ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.AlwaysUseWindowPadding);
-            try
+            var end = new Vector2(winMax.X, footer != null ? footerTop : winMax.Y);
+            ScrollRegionWidgets.WindowBody($"{id}##body", new WindowFrameRect(start, end), () =>
             {
-                if (bodyVisible)
-                {
-                    body();
-                    // What the body used, padding on both sides included;
-                    // the trailing item spacing is not content.
-                    float padding = ActiveTheme.Floating.ModalBodyPadding * scale;
-                    State.BodyHeights[popupId] = MathF.Max(
-                        2f * padding,
-                        ImGui.GetCursorPosY() - ImGui.GetStyle().ItemSpacing.Y + padding);
-                }
-            }
-            finally
-            {
-                ImGui.EndChild();
-                ImGui.PopStyleVar();
-            }
+                body();
+                float padding = ActiveTheme.Floating.ModalBodyPadding * scale;
+                State.BodyHeights[popupId] = MathF.Max(
+                    2f * padding,
+                    ImGui.GetCursorPosY() - ImGui.GetStyle().ItemSpacing.Y + padding);
+            });
 
             // ── Footer content: right-aligned via last frame's measured width.
             if (footer != null)
             {
                 State.FooterWidths.TryGetValue(popupId, out float lastWidth);
-                float footerInset = ActiveTheme.Floating.FooterInset * scale;
+                float footerInset = ActiveTheme.Floating.HeaderInset * scale;
                 float x = winMin.X + MathF.Max(
                     footerInset,
                     width - footerInset - lastWidth);

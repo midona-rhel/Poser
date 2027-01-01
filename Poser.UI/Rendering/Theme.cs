@@ -181,13 +181,9 @@ public readonly record struct Theme
         },
         Shell = new()
         {
-            TitlebarHeight = 48f,
-            ToolbarHeight = 44f,
-            StatusbarHeight = 26f,
-            SidebarMinimumWidth = 220f,
-            SidebarMaximumWidth = 400f,
-            SidebarDefaultWidth = 280f,
-            RailWidth = 280f,
+            SidebarDefaultWidth = SidebarStyle.Width,
+            RailWidth = 452f,
+            InspectorPageMinimumHeight = 150f,
         },
         Scrollbar = new() { GutterWidth = 12f, Radius = 4f },
         Typography = new() { ShortcutSize = 10f, CaptionSize = 11f, LabelSize = 12f, BodySize = 13f, SurfaceTitleSize = 14f, HeadingSize = 16f },
@@ -214,10 +210,9 @@ public readonly record struct Theme
             PopupPadding = 4f,
             DropdownRowGap = 2f,
             PopoverPadding = 8f,
-            ModalBarHeight = 44f,
+            BarHeight = 36f,
             ModalBodyPadding = 16f,
             HeaderInset = 16f,
-            FooterInset = 12f,
             CloseInset = 10f,
             CloseActionSize = 24f,
             ColorPickerWidth = 220f,
@@ -308,14 +303,10 @@ public readonly record struct Theme
             ModalDim = new(0f, 0f, 0f, 0.55f),
             ModalFooter = ColorTokens.Dark.Black10,
             RailFill = ColorTokens.Dark.Black10,
-            SegmentShadow = new(0f, 0f, 0f, 0.25f),
-            SegmentSelected = ColorTokens.Dark.Surface2,
             SidebarSelected = ColorTokens.Dark.SurfaceActive,
             SidebarHover = ColorTokens.Dark.SurfaceHover,
             SwitchOff = new(128f / 255f, 128f / 255f, 128f / 255f, 0.25f),
             SwitchKnob = new(1f, 1f, 1f, 1f),
-            SwitchShadow = new(0f, 0f, 0f, 0.08f),
-            SwitchHighlight = new(0f, 0f, 0f, 0.10f),
             IconHover = new(0.8f, 0.8f, 0.8f, 0.8f),
             IconOff = new(0.5f, 0.5f, 0.5f, 0.5f),
             DisabledOpacity = 0.40f,
@@ -410,7 +401,6 @@ public readonly record struct Theme
             Chrome = theme.Chrome with
             {
                 PickerWell = surface,
-                SegmentSelected = sunken,
             },
         };
     }
@@ -475,13 +465,9 @@ public readonly record struct Theme
                 ModalDim = new(0f, 0f, 0f, 0.35f),
                 ModalFooter = ColorTokens.Light.Black10,
                 RailFill = ColorTokens.Light.Black10,
-                SegmentShadow = new(0f, 0f, 0f, 0.12f),
-                SegmentSelected = sunken,
                 SidebarSelected = ColorTokens.Light.SurfaceActive,
                 SidebarHover = ColorTokens.Light.SurfaceHover,
                 SwitchOff = new(0f, 0f, 0f, 0.20f),
-                SwitchShadow = new(0f, 0f, 0f, 0.08f),
-                SwitchHighlight = new(1f, 1f, 1f, 0.10f),
                 IconHover = new(0f, 0f, 0f, 0.80f),
                 IconOff = new(0f, 0f, 0f, 0.50f),
             },
@@ -599,13 +585,9 @@ public readonly record struct Theme
 
     public readonly record struct ShellTokens
     {
-        public float TitlebarHeight { get; init; }
-        public float ToolbarHeight { get; init; }
-        public float StatusbarHeight { get; init; }
-        public float SidebarMinimumWidth { get; init; }
-        public float SidebarMaximumWidth { get; init; }
         public float SidebarDefaultWidth { get; init; }
         public float RailWidth { get; init; }
+        public float InspectorPageMinimumHeight { get; init; }
     }
 
     public readonly record struct ScrollbarTokens
@@ -662,10 +644,9 @@ public readonly record struct Theme
         public float PopupPadding { get; init; }
         public float DropdownRowGap { get; init; }
         public float PopoverPadding { get; init; }
-        public float ModalBarHeight { get; init; }
+        public float BarHeight { get; init; }
         public float ModalBodyPadding { get; init; }
         public float HeaderInset { get; init; }
-        public float FooterInset { get; init; }
         public float CloseInset { get; init; }
         public float CloseActionSize { get; init; }
         public float ColorPickerWidth { get; init; }
@@ -798,7 +779,6 @@ public readonly record struct Theme
         /// surface: on a glass window an opaque rail blots out the backdrop
         /// blur in that region while the rest of the window stays glass.</summary>
         public Vector4 RailFill { get; init; }
-        public Vector4 SegmentShadow { get; init; }
         public Vector4 SegmentSelected { get; init; }
         /// <summary>SidebarRow.module.css <c>.selected::before</c> /
         /// <c>.active::before</c> fill (--color-surface-active).</summary>
@@ -810,8 +790,6 @@ public readonly record struct Theme
         /// <summary>ToggleSwitch.module.css knob fill — white in every scheme
         /// (the spec's 16px white knob), so no theme overrides it.</summary>
         public Vector4 SwitchKnob { get; init; }
-        public Vector4 SwitchShadow { get; init; }
-        public Vector4 SwitchHighlight { get; init; }
         public Vector4 IconHover { get; init; }
         public Vector4 IconOff { get; init; }
         public float DisabledOpacity { get; init; }

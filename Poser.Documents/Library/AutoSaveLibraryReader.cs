@@ -14,8 +14,7 @@ public sealed class AutoSaveFolder
     /// <summary>Display date used to group this snapshot.</summary>
     public required string Day { get; init; }
 
-    /// <summary>The folder's scene autosaves and old pose backups, newest
-    /// first. A folder with neither is left out.</summary>
+    /// <summary>Scene autosaves and old pose backups in this folder.</summary>
     public required List<AutoSaveEntry> Entries { get; init; }
 }
 
@@ -29,6 +28,8 @@ public sealed class AutoSaveEntry
     public required string Name { get; init; }
 
     public required string NameLower { get; init; }
+
+    public DateTime Modified { get; init; }
 
     /// <summary>The modified stamp, already formatted.</summary>
     public required string Stamp { get; init; }
@@ -73,16 +74,6 @@ public static class AutoSaveLibraryReader
             catch (Exception) { }
         }
 
-        // Newest first, ties on name descending: the order the service's own
-        // retention uses, so what the browser lists last is what it prunes.
-        snapshots.Sort(static (a, b) =>
-        {
-            int byDate = b.At.CompareTo(a.At);
-            return byDate != 0
-                ? byDate
-                : string.CompareOrdinal(b.Directory.FullName, a.Directory.FullName);
-        });
-
         var read = new List<AutoSaveFolder>(snapshots.Count);
         var files = new List<FileInfo>();
         foreach (var (directory, at) in snapshots)
@@ -102,15 +93,6 @@ public static class AutoSaveLibraryReader
 
             if (files.Count == 0)
                 continue;
-            // Newest first, by the save time; the name only breaks ties.
-            files.Sort(static (a, b) =>
-            {
-                int byTime = b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc);
-                return byTime != 0
-                    ? byTime
-                    : string.Compare(a.FullName, b.FullName, StringComparison.OrdinalIgnoreCase);
-            });
-
             var entries = new List<AutoSaveEntry>(files.Count);
             foreach (var file in files)
             {
@@ -120,6 +102,7 @@ public static class AutoSaveLibraryReader
                     FilePath = file.FullName,
                     Name = name,
                     NameLower = name.ToLowerInvariant(),
+                    Modified = file.LastWriteTimeUtc,
                     Stamp = file.LastWriteTime.ToString(
                         StampFormat, CultureInfo.InvariantCulture),
                 });
@@ -133,6 +116,8 @@ public static class AutoSaveLibraryReader
             });
         }
 
+        // A folder's write time changes when a file is removed. Keep the listed days in order.
+        read.Sort(static (left, right) => string.CompareOrdinal(right.Day, left.Day));
         return read;
     }
 

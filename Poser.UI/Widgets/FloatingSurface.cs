@@ -12,11 +12,61 @@ namespace Poser.UI.Widgets;
 
 public static class FloatingSurface
 {
+    // Set these once per Poser frame so every window and popup uses the same native colors.
+    internal static void PushColors()
+    {
+        var theme = ActiveTheme;
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, Vector4.Zero);
+        ImGui.PushStyleColor(ImGuiCol.Text, theme.Text);
+        ImGui.PushStyleColor(ImGuiCol.TextDisabled, theme.TextDim);
+        ImGui.PushStyleColor(ImGuiCol.Border, theme.Border);
+        // Resize feedback — the grip and the lit border edge — is the
+        // theme's accent, never Dalamud's global highlight.
+        ImGui.PushStyleColor(ImGuiCol.ResizeGripHovered, theme.Accent);
+        ImGui.PushStyleColor(ImGuiCol.ResizeGripActive, theme.Accent);
+        ImGui.PushStyleColor(ImGuiCol.SeparatorHovered, theme.Accent);
+        ImGui.PushStyleColor(ImGuiCol.SeparatorActive, theme.Accent);
+        ImGui.PushStyleColor(ImGuiCol.Button, theme.SurfaceRaised);
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, theme.AccentHover);
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, theme.AccentActive);
+        ImGui.PushStyleColor(ImGuiCol.FrameBg, theme.SurfaceSunken);
+        ImGui.PushStyleColor(ImGuiCol.Header, theme.Accent);
+        ImGui.PushStyleColor(ImGuiCol.HeaderHovered, theme.AccentHover);
+        ImGui.PushStyleColor(ImGuiCol.HeaderActive, theme.AccentActive);
+    }
+
+    internal static void PopColors() => ImGui.PopStyleColor(15);
+
+    // Custom panels paint their own border and padding up to the window edge.
+    internal static void PushPanelStyle()
+    {
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, ActiveTheme.Radii.Window * ImGuiHelpers.GlobalScale);
+    }
+
+    internal static void PopPanelStyle() => ImGui.PopStyleVar(3);
+
     // This affects surface chrome only; controls keep their own paint.
     public static void ConfigureEffects(float fillOpacity, bool backdropBlur) =>
         GlassChrome.Configure(fillOpacity, backdropBlur);
 
     public static Vector4 FillColor => GlassChrome.BackgroundColor;
+
+    internal static void DrawTitleGlass(ImDrawListPtr draw, Vector2 min, Vector2 max, Vector2 end, bool collapsed)
+    {
+        DrawChrome(draw, min, max, ActiveTheme.Radii.Window, fill: false, border: false);
+        DrawTitleFill(draw, min, end, collapsed);
+    }
+
+    internal static void DrawTitleFill(ImDrawListPtr draw, Vector2 min, Vector2 end, bool collapsed)
+    {
+        var theme = ActiveTheme;
+        var color = InspectorStyle.TitleColor(theme) with { W = FillColor.W };
+        draw.AddRectFilled(min, end, ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(color)),
+            theme.Radii.Window * ImGuiHelpers.GlobalScale,
+            collapsed ? ImDrawFlags.RoundCornersAll : ImDrawFlags.RoundCornersTop);
+    }
 
     public static void DrawBorder(Vector2 min, Vector2 max, float radius) =>
         BoxRenderer.Draw(ImGui.GetWindowDrawList(), min, max, new BoxStyle
@@ -29,12 +79,6 @@ public static class FloatingSurface
             BorderBottomColor = ActiveTheme.Glass.BorderBottom,
         });
 
-    public static bool CloseButton(string id) =>
-        IconButton(
-            TablerIcon.X,
-            style: ControlStyle.Square(
-                ActiveTheme.Floating.CloseActionSize),
-            id: id);
     internal static void OpenPopup(string id)
     {
         Interactive.ClaimExclusive(PopupOwner(id));
@@ -160,8 +204,7 @@ public static class FloatingSurface
         ImGui.SetNextWindowPos(
             PlaceCentered(size),
             ImGuiCond.Appearing);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
+        PushPanelStyle();
         bool visible = ImGui.Begin(
             id,
             ref open,
@@ -185,11 +228,6 @@ public static class FloatingSurface
                     id, exclusive ? InteractionLayer.FloatingWindow : InteractionLayer.Window, min, max);
                 try
                 {
-                    DrawChrome(
-                        ImGui.GetWindowDrawList(),
-                        min,
-                        max,
-                        ActiveTheme.Radii.Window);
                     body(new FloatingSurfaceFrame(min, max, scale));
                 }
                 finally
@@ -201,7 +239,7 @@ public static class FloatingSurface
         finally
         {
             ImGui.End();
-            ImGui.PopStyleVar(2);
+            PopPanelStyle();
         }
         if (exclusive) ReleaseWhenClosed(id, open);
         return visible;
@@ -294,8 +332,7 @@ public static class FloatingSurface
                         if (i == selected)
                             ImGui.SetScrollHereY(0.5f);
                     }
-                },
-                gutterWidth: gutter);
+                });
             Interactive.EndOwner(owner);
         }
         ImGui.End();
@@ -317,7 +354,7 @@ public static class FloatingSurface
         for (int i = 0; i < items.Count; i++)
             widest = MathF.Max(widest, MeasureText(items[i], labelStyle).X);
         return Math.Clamp(
-            widest + padding * 2f + ActiveTheme.Spacing.Two * scale,
+            widest + padding + (ActiveTheme.Scrollbar.GutterWidth + ActiveTheme.Spacing.Two) * scale,
             ActiveTheme.Floating.MenuMinWidth * scale,
             ActiveTheme.Floating.MenuWidth * scale);
     }

@@ -25,7 +25,7 @@ public class GizmoConfiguration
     public float GizmoScale
     {
         get => _gizmoScale;
-        set => _gizmoScale = Math.Max(value, MinimumScale);
+        set => _gizmoScale = float.IsFinite(value) ? Math.Max(value, MinimumScale) : 1f;
     }
 
     /// <summary>Enables snapping while Ctrl is held. Rotation and linear changes

@@ -169,9 +169,10 @@ internal sealed class SceneLoadStructure(
                 return $"The parent bone '{name}' is not on the restored actor.";
             target = bone;
         }
+        var previous = parenting.Read(child);
         if (!parenting.Import(child, new(target, link.Offset)))
             return "The parent link was refused (the entity cannot be parented, or the link would form a cycle).";
-        operation.ImportedLinks.Add(child);
+        operation.ImportedLinks.Add((child, previous));
         return null;
     }
 

@@ -1,3 +1,5 @@
+using Poser.Domain.Scene;
+
 namespace Poser.Application.Scene;
 
 /// <summary>
@@ -6,40 +8,38 @@ namespace Poser.Application.Scene;
 /// </summary>
 public sealed class SceneLoadPreferences
 {
-    private readonly Dictionary<string, Poser.Domain.Scene.ObjectPlacementMode> _placements = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ObjectPlacementMode> _placements = new(StringComparer.OrdinalIgnoreCase);
 
-    public void SetPlacement(string path, Poser.Domain.Scene.ObjectPlacementMode mode) => _placements[path] = mode;
+    public void SetPlacement(string path, ObjectPlacementMode mode) => _placements[path] = mode;
 
-    public Poser.Domain.Scene.ObjectPlacementMode PlacementFor(string path, uint savedTerritory, uint currentTerritory,
-        Poser.Domain.Scene.ObjectPlacementMode fallback) =>
+    public ObjectPlacementMode PlacementFor(string path, uint savedTerritory, uint currentTerritory,
+        ObjectPlacementMode fallback) =>
         _placements.TryGetValue(path, out var chosen) ? chosen :
-        savedTerritory != 0 && savedTerritory == currentTerritory ? Poser.Domain.Scene.ObjectPlacementMode.AsSaved : fallback;
+        DefaultPlacement(savedTerritory, currentTerritory, fallback);
 
-    public SceneLoadOptions ForLoad(string path, uint currentTerritory, Poser.Domain.Scene.ObjectPlacementMode fallback)
+    private static ObjectPlacementMode DefaultPlacement(uint saved, uint current, ObjectPlacementMode fallback) =>
+        saved != 0 && saved == current ? ObjectPlacementMode.AsSaved : fallback;
+
+    public SceneLoadOptions ForLoad(string path, uint currentTerritory,
+        ObjectPlacementMode fallback, SceneLoadOptions? forced = null)
     {
         var explicitlyChosen = _placements.TryGetValue(path, out var chosen);
-        return Options with
+        return (forced ?? Options) with
         {
             Placement = explicitlyChosen ? chosen : fallback,
             PlaceRelativeToCurrentOrigin = false,
-            DefaultPlacementTerritory = explicitlyChosen ? 0 : currentTerritory,
+            DefaultPlacementTerritory = explicitlyChosen ? null : currentTerritory,
         };
     }
 
-    public SceneLoadOptions ForLoad(string path, uint currentTerritory,
-        Poser.Domain.Scene.ObjectPlacementMode fallback, IPlacementAnchorSource anchors)
-    {
-        var options = ForLoad(path, currentTerritory, fallback);
-        return options.Placement != Poser.Domain.Scene.ObjectPlacementMode.AsSaved &&
-            anchors.TryCurrentFor(options.Placement, out var position, out var yaw, out _)
-            ? options with { PlacementPosition = position, PlacementYaw = yaw }
-            : options with { Placement = Poser.Domain.Scene.ObjectPlacementMode.AsSaved };
-    }
-
     public static SceneLoadOptions ResolveDefault(SceneLoadOptions options, uint savedTerritory) =>
-        options.DefaultPlacementTerritory != 0 && options.DefaultPlacementTerritory == savedTerritory
-            ? options with { Placement = Poser.Domain.Scene.ObjectPlacementMode.AsSaved, PlaceRelativeToCurrentOrigin = false, DefaultPlacementTerritory = 0 }
-            : options with { DefaultPlacementTerritory = 0 };
+        options.DefaultPlacementTerritory is { } current
+            ? options with
+            {
+                Placement = DefaultPlacement(savedTerritory, current, options.Placement),
+                DefaultPlacementTerritory = null,
+            }
+            : options;
 
     /// <summary>Options used as the starting point for the next load.</summary>
     public SceneLoadOptions Options { get; set; } = SceneLoadOptions.Default;

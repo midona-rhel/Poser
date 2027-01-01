@@ -19,6 +19,7 @@ using Poser.Domain.Library;
 using Poser.Domain.Scene;
 using Poser.Documents.AutoSave;
 using Poser.Application.AutoSave;
+using Poser.Application.Library;
 
 namespace Poser.UI;
 
@@ -26,45 +27,40 @@ namespace Poser.UI;
 public sealed partial class PoseLibraryPane
 {
     private LibraryBrowseSort _sort;
-    private HashSet<string>? _sortSelection;
-    private string? _sortPrimary;
+    private LibraryBrowseSort _autoSort = LibraryBrowseSort.ModifiedNewest;
 
     private void SetSort(int selected)
     {
-        if (!Enum.IsDefined((LibraryBrowseSort)selected)
-            || selected == (int)_sort)
+        if (!Enum.IsDefined((LibraryBrowseSort)selected) || selected == (int)_vm.Sort)
             return;
-        _sortSelection = new HashSet<string>(StringComparer.Ordinal);
-        foreach (int index in _vm.SelectedSet)
-            if (index >= 0 && index < _vm.Tiles.Count)
-                _sortSelection.Add(_vm.Tiles[index].Id);
-        _sortPrimary = _vm.Selected >= 0 && _vm.Selected < _vm.Tiles.Count
-            ? _vm.Tiles[_vm.Selected].Id
-            : null;
-        _sort = (LibraryBrowseSort)selected;
-        _vm.Sort = _sort;
-        _seenRevision = -1;
+        _vm.Sort = (LibraryBrowseSort)selected;
+        if (_type == LibraryType.AutoSaves)
+            _autoSort = _vm.Sort;
+        else
+            _sort = _vm.Sort;
+        _refilter = true;
     }
 
-    private bool RestoreSortSelection()
+    // Sort the visible indices so selections and pending previews keep their file.
+    private int CompareTiles(int x, int y)
     {
-        if (_sortSelection is null)
-            return false;
-        _vm.Selected = -1;
-        _vm.SelectedSet.Clear();
-        for (int i = 0; i < _vm.Tiles.Count; i++)
+        var left = _vm.Tiles[x];
+        var right = _vm.Tiles[y];
+        if (_type == LibraryType.Scenes)
         {
-            string id = _vm.Tiles[i].Id;
-            if (_sortSelection.Contains(id))
-                _vm.SelectedSet.Add(i);
-            if (string.Equals(id, _sortPrimary, StringComparison.Ordinal))
-                _vm.Selected = i;
+            int day = right.SectionDay.CompareTo(left.SectionDay);
+            if (day != 0)
+                return day;
+            int place = string.CompareOrdinal(left.SectionKey, right.SectionKey);
+            if (place != 0)
+                return place;
         }
-        _sortSelection = null;
-        _sortPrimary = null;
-        if (_vm.Selected >= 0)
-            EnrichTile(_vm.Selected);
-        return true;
+        else if (_type != LibraryType.AutoSaves && left.Folder != right.Folder)
+            return left.Folder.CompareTo(right.Folder);
+
+        int order = LibraryBrowseOrdering.Compare(
+            left.LabelLower, left.ModifiedAt, right.LabelLower, right.ModifiedAt, _vm.Sort);
+        return order != 0 ? order : x.CompareTo(y);
     }
 
     private readonly HashSet<WorldAssetKind> _worldKindFilters =
@@ -86,7 +82,7 @@ public sealed partial class PoseLibraryPane
         }
         else if (!_kindFilter.Add(kind))
             _kindFilter.Remove(kind);
-        RebuildAfterFilterChange();
+        ApplyKindFilter();
     }
 
     /// <summary>The union toggle's off half: nothing admitted, so the
@@ -97,7 +93,7 @@ public sealed partial class PoseLibraryPane
         if (_kindFilter.Count == 0)
             return;
         _kindFilter.Clear();
-        RebuildAfterFilterChange();
+        ApplyKindFilter();
     }
 
     /// <summary>The union toggle: every kind admitted again — this IS
@@ -107,7 +103,7 @@ public sealed partial class PoseLibraryPane
         _worldKindFilters.UnionWith(Enum.GetValues<WorldAssetKind>());
         foreach (var kind in Enum.GetValues<PoseLibraryEntryKind>())
             _kindFilter.Add(kind);
-        RebuildAfterFilterChange();
+        ApplyKindFilter();
     }
 
     /// <summary>Shows one kind, or all kinds when the argument is null.</summary>
@@ -124,30 +120,19 @@ public sealed partial class PoseLibraryPane
         else
             foreach (var all in Enum.GetValues<PoseLibraryEntryKind>())
                 _kindFilter.Add(all);
-        RebuildAfterFilterChange();
+        ApplyKindFilter();
     }
 
-    private void RebuildAfterFilterChange()
+    private void ApplyKindFilter()
     {
-        _lastAppliedTile = -1;
         ClearTileSelection();
-        _seenRevision = -1;
-        _autoDirty = true;
+        ResetFileViews();
         _refilter = true;
     }
 
-    /// <summary>Whether the kind passes the Objects tab's toggle filter.
-    /// Every other tab is one kind and ignores it.</summary>
-    private bool KindAdmitted(
-        PoseLibraryEntry entry, PoseLibraryEntryKind primary) =>
-        primary != PoseLibraryEntryKind.Actor
-        || (_kindFilter.Contains(entry.Kind)
-            && (entry.Kind != PoseLibraryEntryKind.WorldObject
-                || _worldKindFilters.Contains(entry.WorldKind)));
-
     private void SyncQuery()
     {
-        _vm.ShowSort = _type != LibraryType.AutoSaves;
+        _vm.Sort = _type == LibraryType.AutoSaves ? _autoSort : _sort;
         _vm.OnSort ??= SetSort;
         if (string.Equals(_query, _vm.Query, StringComparison.Ordinal))
             return;
@@ -189,13 +174,16 @@ public sealed partial class PoseLibraryPane
     /// Rebuilds visible tiles and their groups. Search ignores folder selection
     /// in scanned libraries, but autosaves remain limited to the selected range.
     /// Favorites and tag filters apply alongside the query.
-    ///
-    /// <para>Grouping is free here: the tiles are already ordered by folder, so
-    /// a group closes the moment the folder changes and its count is known
-    /// without a second pass.</para>
     /// </summary>
     private void Refilter()
     {
+        if (!_searchPoses && _type == LibraryType.Poses && (_queryLower.Length > 0 || _tagLower != null))
+        {
+            _searchPoses = true;
+            _library.IndexMode = LibraryIndexMode.SearchPoses;
+            _library.RequestScan();
+        }
+
         _refilter = false;
         var visible = _vm.Visible;
         var tiles = _vm.Tiles;
@@ -204,8 +192,6 @@ public sealed partial class PoseLibraryPane
 
         bool query = _queryLower.Length > 0;
         int folder = _vm.SelectedFolder;
-        int selected = _vm.Selected;
-        bool kept = false;
         int groupCount = 0;
         int openFolder = -1;
         string openSection = string.Empty;
@@ -217,10 +203,16 @@ public sealed partial class PoseLibraryPane
         // Only a rail that HAS a favourites head can be standing on it; the
         // auto-save rail's row 1 is a day.
         int heads = _vm.RailHeads;
+        int total = 0;
+        int favored = 0;
 
         for (int i = 0; i < tiles.Count; i++)
         {
             var tile = tiles[i];
+            if (_type == LibraryType.Objects && !KindFilterContains(tile.Kind, tile.WorldKind))
+                continue;
+            total++;
+            if (tile.Favorite) favored++;
             if (_type == LibraryType.AutoSaves &&
                 (tile.Folder < _rangeStart || tile.Folder >= _rangeEnd))
                 continue;
@@ -228,12 +220,9 @@ public sealed partial class PoseLibraryPane
                 continue;
             if (query)
             {
-                // A query is a lookup across everything the entry SAYS about
-                // itself: the name, the author, and the tags — all matched
-                // against runs the snapshot already lowercased.
                 if (!tile.LabelLower.Contains(_queryLower, StringComparison.Ordinal)
-                    && !_tileAuthors[i].Contains(_queryLower, StringComparison.Ordinal)
-                    && !AnyTagContains(_tileTags[i], _queryLower))
+                    && tile.Author?.Contains(_queryLower, StringComparison.OrdinalIgnoreCase) != true
+                    && !AnyTagContains(tile.Tags, _queryLower))
                     continue;
             }
             else if (folder >= heads)
@@ -243,9 +232,27 @@ public sealed partial class PoseLibraryPane
                     continue;
             }
             if (_tagLower is { Length: > 0 } tag
-                && !HasTag(_tileTags[i], tag))
+                && !HasTag(tile.Tags, tag))
                 continue;
 
+            visible.Add(i);
+        }
+
+        if (heads > 1)
+        {
+            _vm.Folders[0].Count = total;
+            _vm.Folders[0].CountText = Count(total);
+            _vm.Folders[1].Count = favored;
+            _vm.Folders[1].CountText = Count(favored);
+            _vm.EmptyText = total == 0 ? EmptyTabText() : "No matches.";
+        }
+
+        // The scanner already returns each folder in name order.
+        if (sectioned || _type == LibraryType.AutoSaves || _vm.Sort != LibraryBrowseSort.NameAscending)
+            visible.Sort(CompareTiles);
+        for (int position = 0; position < visible.Count && _type != LibraryType.AutoSaves; position++)
+        {
+            var tile = tiles[visible[position]];
             if (sectioned)
             {
                 if (open is null || !string.Equals(
@@ -258,7 +265,7 @@ public sealed partial class PoseLibraryPane
                     open.Collapsed =
                         _collapsed.TryGetValue(tile.SectionKey, out var held)
                         && held;
-                    open.Start = visible.Count;
+                    open.Start = position;
                     open.Count = 0;
                 }
             }
@@ -271,14 +278,10 @@ public sealed partial class PoseLibraryPane
                 open.Label = source.Label;
                 open.Collapsed = _collapsed.TryGetValue(source.Key, out var set)
                     && set;
-                open.Start = visible.Count;
+                open.Start = position;
                 open.Count = 0;
             }
             open.Count++;
-
-            if (i == selected)
-                kept = true;
-            visible.Add(i);
         }
 
         if (groups.Count > groupCount)
@@ -294,10 +297,7 @@ public sealed partial class PoseLibraryPane
             && (groupCount > 1 || sectioned);
         _vm.LayoutRevision++;
 
-        // A selection the filter dropped is no longer on screen, so it stops
-        // being what the action row would act on.
-        if (!kept)
-            ClearTileSelection();
+        KeepVisibleSelection();
     }
 
     /// <summary>Reuses an existing group row or creates one when the list grows.</summary>
@@ -319,31 +319,26 @@ public sealed partial class PoseLibraryPane
         bool collapsed = !group.Collapsed;
         group.Collapsed = collapsed;
         _collapsed[group.Key] = collapsed;
+        KeepVisibleSelection();
         _vm.LayoutRevision++;
     }
 
-    private static bool HasTag(IReadOnlyList<string> tagsLower, string tagLower)
+    private static bool HasTag(IReadOnlyList<string> tags, string tag)
     {
-        for (int i = 0; i < tagsLower.Count; i++)
-            if (string.Equals(tagsLower[i], tagLower, StringComparison.Ordinal))
+        for (int i = 0; i < tags.Count; i++)
+            if (string.Equals(tags[i], tag, StringComparison.OrdinalIgnoreCase))
                 return true;
         return false;
     }
 
-    /// <summary>The query's tag test: a SUBSTRING match, unlike the tag
-    /// chip's exact filter — a query is a lookup, a chip is a selection.
-    /// </summary>
-    private static bool AnyTagContains(
-        IReadOnlyList<string> tagsLower, string queryLower)
+    private static bool AnyTagContains(IReadOnlyList<string> tags, string query)
     {
-        for (int i = 0; i < tagsLower.Count; i++)
-            if (tagsLower[i].Contains(queryLower, StringComparison.Ordinal))
+        for (int i = 0; i < tags.Count; i++)
+            if (tags[i].Contains(query, StringComparison.OrdinalIgnoreCase))
                 return true;
         return false;
     }
 
-    /// <summary>The flagged tile's minted diagnosis: the classification word,
-    /// then the codec's own detail.</summary>
     private static string StatusText(
         PoseLibraryMetadataStatus status, string detail)
     {
@@ -383,8 +378,9 @@ public sealed partial class PoseLibraryPane
         // reason to refuse its rescan — its own worker is both.
         bool scanning = _type == LibraryType.AutoSaves
             ? _autoPending
-            : _library.IsScanning;
+            : _library.IsScanning || _library.Snapshot.Revision != _seenRevision;
         _vm.IsScanning = scanning;
+        bool showScan = _scanDelay.Show(scanning);
 
         // A character file applied from HERE runs as a long transaction, and
         // the appearance pane's progress row is a pane away. State the live
@@ -406,17 +402,17 @@ public sealed partial class PoseLibraryPane
         }
 
         // Show failures from the current scene-autosave service.
-        if (_type == LibraryType.AutoSaves && !scanning)
+        if (_type == LibraryType.AutoSaves)
         {
             var result = _sceneAutoSave.LastResult;
-            _vm.Status = result.Status is SceneAutoSaveStatus.Failed or SceneAutoSaveStatus.RecoveryRequired
-                ? result.Detail : string.Empty;
-            return;
+            if (result.Status is SceneAutoSaveStatus.Failed or SceneAutoSaveStatus.RecoveryRequired)
+            {
+                _vm.Status = result.Detail;
+                return;
+            }
         }
 
-        // No counter (user: pointless beside the single action row). Source
-        // failures are presented beside their saved folders in Settings.
-        _vm.Status = scanning ? ScanningText : string.Empty;
+        _vm.Status = showScan ? ScanningText : string.Empty;
     }
 
     // ── the target actor ─────────────────────────────────────────────────
@@ -427,9 +423,18 @@ public sealed partial class PoseLibraryPane
             || index == _vm.SelectedFolder)
             return;
         _vm.SelectedFolder = index;
-        if (_type == LibraryType.AutoSaves) ClearTileSelection();
         SyncFolderRange();
-        _refilter = true;
+        if (_type == LibraryType.AutoSaves)
+        {
+            // The grid and footer draw after the folder list in this frame.
+            // Legacy poses and scene backups have different actions.
+            ClearTileSelection();
+            Refilter();
+            SyncTarget(CurrentApplyTarget());
+            SyncTabActions();
+        }
+        else
+            _refilter = true;
     }
 
     private void TagFilter(string? tag)

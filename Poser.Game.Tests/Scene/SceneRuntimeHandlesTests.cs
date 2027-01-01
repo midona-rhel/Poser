@@ -67,5 +67,33 @@ public sealed class SceneRuntimeHandlesTests
         Assert.Null(runtime.ResolveHistory(receipt));
     }
 
+    [Fact]
+    public async Task Rollback_waits_for_reused_actors_and_retries_only_failures()
+    {
+        var delayed = new TaskCompletionSource<string?>();
+        bool retry = false;
+        int completed = 0;
+        List<Func<Task<string?>>> actors =
+        [
+            () => { completed++; return delayed.Task; },
+            () => Task.FromResult(retry ? null : "Appearance refused"),
+            () => retry ? Task.FromResult<string?>(null) : throw new InvalidOperationException("Actor unavailable"),
+        ];
+        List<string> failures = [];
+        var rollback = SceneLoadRollback.RestoreActors(actors, failures);
+        Assert.False(rollback.IsCompleted);
+        delayed.SetResult(null);
+        await rollback;
+        Assert.Equal(2, actors.Count);
+        Assert.Contains("actor restore: Appearance refused", failures);
+        Assert.Contains("actor restore: Actor unavailable", failures);
+        retry = true;
+        failures.Clear();
+        await SceneLoadRollback.RestoreActors(actors, failures);
+        Assert.Empty(actors);
+        Assert.Empty(failures);
+        Assert.Equal(1, completed);
+    }
+
     private static readonly SessionGeneration Session = SessionGeneration.New();
 }

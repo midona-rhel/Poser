@@ -1,3 +1,4 @@
+using Poser.Application.Animation;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -23,17 +24,9 @@ namespace Poser.UI;
 /// call back into the window through, set once at construction.</summary>
 public partial class MainWindow
 {
-    private void WireShell(GraphicalBonePane graphicalBonePane, AnimationPane animationPane)
+    private void WireShell()
     {
-        _selection.Live.CompanionResolver = ResolveSiblingBone;
-        _vm.OnCollapse = collapsed =>
-        {
-            if (collapsed) _savedHeight = ImGui.GetWindowSize().Y / ImGuiHelpers.GlobalScale;
-            else _restorePending = true;
-            _collapsed = collapsed;
-        };
-        // Static shell wiring (rebuilt data lives in BuildViewModel each frame).
-        _vm.OnTab = OnTabClicked;
+        _selection.CompanionResolver = ResolveSiblingBone;
         _vm.OnRowDrop = OnRowDropped;
         // A click on the tree's open space drops the whole selection.
         _vm.OnEmptyClick = () => _selection.Clear();
@@ -69,97 +62,18 @@ public partial class MainWindow
         _vm.OnGizmoOperation = i => _editorState.TransformTool = (TransformTool)i;
         _vm.OnGizmoSpace = i => _editorState.TransformOrientation = (TransformOrientation)i;
         _vm.OnRotationPivot = i => _editorState.RotationPivot = (Domain.Preferences.RotationPivot)i;
-        _vm.OnSymmetry = i =>
-        {
-            var mode = (SymmetryMode)i;
-            var configuration =
-                _configuration.Config;
-            // With the per-bone sheet on, the toolbar EDITS the selected
-            // bones' own stated mode — clicking their stated value again
-            // clears it back to the toolbar's global. No bones selected
-            // (or sheet off) edits the global, as ever.
-            if (configuration.PerBoneSymmetry)
-            {
-                bool wroteAny = false;
-                foreach (var member in _scene.Selection.Selected)
-                {
-                    if (member.Bone is not { } stated)
-                        continue;
-                    wroteAny = true;
-                    if (configuration.BoneSymmetryOverrides.TryGetValue(
-                            stated.CanonicalName, out var current)
-                        && current == mode)
-                        configuration.BoneSymmetryOverrides.Remove(
-                            stated.CanonicalName);
-                    else
-                        configuration.BoneSymmetryOverrides[
-                            stated.CanonicalName] = mode;
-                }
-                if (wroteAny)
-                {
-                    _configuration.Save();
-                    return;
-                }
-            }
-            _editorState.SymmetryMode = mode;
-        };
-        // The switch's polarity is "animation playing"; off writes a zero
-        // speed override, on drops the override back to game speed.
-        _vm.OnAnimation = on =>
-        {
-            if (SelectedActorId() is { } actor)
-            {
-                if (on) _animation.ClearSpeed(actor);
-                else _animation.SetSpeed(actor, 0f);
-            }
-        };
-        // Physics freeze is process-global and independent of selection.
-        _vm.OnPhysics = on => _animation.SetScenePhysicsFrozen(!on);
-        // The footer's class glyphs are minted once and restated in place; the
-        // list never changes shape, so the shell never rebuilds it.
+        _vm.OnSymmetry = i => _editorState.SetSymmetry(_scene.Selection, (SymmetryMode)i);
+        // The menu reads the current marker state from these entries.
         foreach (var (_, entry) in _worldClasses)
             _vm.WorldClasses.Add(entry);
         _vm.OnWorldClassToggle = ToggleWorldClass;
-        _vm.OnUndo = Undo;
-        _vm.OnRedo = Redo;
+        _vm.OnUndo = () => _transformEditing.Undo();
+        _vm.OnRedo = () => _transformEditing.Redo();
         _vm.OnSettings = () => OnSettingsRequested?.Invoke();
         _vm.OnBurger = anchor =>
         {
             _shellMenuAnchor = anchor;
             _shellMenuOpenRequested = true;
-        };
-        // Detached: the X closes just this Inspector window — the strip
-        // reopens it. Attached: the X hides the whole UI as ever.
-        _vm.OnHideUi = () =>
-        {
-            if (_configuration.Config.UI.DetachedShell)
-                ContentHidden = true;
-            else
-                IsOpen = false;
-        };
-        _vm.OnSidebarAttachToggle = RequestDetachToggle;
-        _vm.OnInspectorAttachToggle =
-            () => OnInspectorSplitToggleRequested?.Invoke();
-        _vm.DrawFooterMiddle = DrawFooterMiddle;
-        // Each section plus opens the shared spawn browser on that section's
-        // tab, anchored to the button that opened it.
-        _vm.OnSectionPlus = (index, anchor) =>
-        {
-            if (index == PropsSectionIndex)
-                OnSpawnBrowserRequested?.Invoke(anchor, SpawnBrowserTab.Props);
-            else if (index == LightsSectionIndex)
-                OnSpawnBrowserRequested?.Invoke(anchor, SpawnBrowserTab.Lights);
-            else if (index == CamerasSectionIndex)
-                OnSpawnBrowserRequested?.Invoke(anchor, SpawnBrowserTab.Cameras);
-            else if (index == ActorsSectionIndex)
-                OnSpawnBrowserRequested?.Invoke(anchor, SpawnBrowserTab.Actors);
-            else if (index == OverlaysSectionIndex)
-                OnSpawnBrowserRequested?.Invoke(
-                    anchor, SpawnBrowserTab.Overlays);
-        };
-        // Section-header selection currently has no action.
-        _vm.OnSectionSelected = index =>
-        {
         };
         _vm.OnSpawn = anchor =>
             OnSpawnBrowserRequested?.Invoke(anchor, SpawnBrowserTab.All);
@@ -170,8 +84,6 @@ public partial class MainWindow
                 return;
             _sidebar.ToggleDisclosure(expandKey);
         };
-        _vm.OnSidebarResize = w => _sidebarWidth = w;
-        _vm.OnSidebarCollapse = v => _sidebarCollapsed = v;
         _vm.OnRowContextMenu = _contextMenus.OpenFor;
         _vm.OnActorTarget = row =>
         {
@@ -180,10 +92,8 @@ public partial class MainWindow
         };
         _vm.OnActorVisibility = row =>
         {
-            if (row.Tag is SelectionId { Actor: { } actorId }
-                && ResolveActorRow(row) is { } actor)
-                SetEntityVisible(SelectionId.ForActor(actorId),
-                    !(IsEntityVisible(SelectionId.ForActor(actorId)) ?? false));
+            if (row.Tag is SelectionId { Kind: SceneEntityKind.Actor } id)
+                _entityActions.ToggleVisibility(id);
         };
         _vm.OnActorPause = row =>
         {
@@ -192,10 +102,7 @@ public partial class MainWindow
                 return;
             if (!_animation.IsSupported(actor))
                 return;
-            if (_animation.AnyPlaying(actor))
-                _animation.Pause(actor);
-            else
-                _animation.Resume(actor);
+            _notices.Report(_animation.TogglePlayback(actor), "Animation playback");
         };
         // Handle toggles change only the overlay's presentation state.
         _vm.IsHandleShown = row => row.Tag switch
@@ -266,43 +173,8 @@ public partial class MainWindow
                 row.LightOn = nextShown;
                 return;
             }
-            // A prop row wears the same eye seat: its toggle is draw
-            // visibility rather than a light's on-state.
-            if (row.Tag is SelectionId
-                { Kind: SceneEntityKind.Prop, Prop: { } propId })
-            {
-                bool next = !(IsEntityVisible(SelectionId.ForProp(propId)) ?? false);
-                if (SetEntityVisible(SelectionId.ForProp(propId), next) > 0)
-                    row.LightOn = next;
-                return;
-            }
-            // An overlay row wears the same eye seat as a prop's: its toggle
-            // is whether the node is drawn.
-            if (row.Tag is SelectionId
-                { Kind: SceneEntityKind.Overlay, Overlay: { } overlayId })
-            {
-                bool next = !(IsEntityVisible(SelectionId.ForOverlay(overlayId)) ?? false);
-                if (SetEntityVisible(SelectionId.ForOverlay(overlayId), next) > 0)
-                    row.LightOn = next;
-                return;
-            }
-            // A borrowed map object wears the same eye seat as a prop's: its
-            // toggle is whether the map draws it. The release restores the
-            // captured state.
-            if (row.Tag is SelectionId
-                { Kind: SceneEntityKind.WorldObject, WorldObject: { } worldObjectId })
-            {
-                bool next = !(IsEntityVisible(SelectionId.ForWorldObject(worldObjectId)) ?? false);
-                if (SetEntityVisible(SelectionId.ForWorldObject(worldObjectId), next) > 0)
-                    row.LightOn = next;
-                return;
-            }
-            if (row.Tag is not SelectionId
-                { Kind: SceneEntityKind.Light, Light: { } lightId })
-                return;
-            bool visible = IsEntityVisible(SelectionId.ForLight(lightId)) ?? false;
-            if (SetEntityVisible(SelectionId.ForLight(lightId), !visible) > 0)
-                row.LightOn = !visible;
+            if (row.Tag is SelectionId id && _entityActions.ToggleVisibility(id) is { } visible)
+                row.LightOn = visible;
         };
         // The camera's inline verb, reachable without selecting it first:
         // make this the live camera, or step the live one back to the main
@@ -339,12 +211,11 @@ public partial class MainWindow
         };
         _vm.OverlayVisibilityOf =
             bones => (int)_overlayPresentation.Resolve(bones);
-        _vm.CanApplyDefaultBonePresets = _bonePresets.CanApplyDefaults;
+        _vm.CanApplyDefaultBonePresets = _overlayPresentation.CanApplyDefaults;
         _vm.OnDefaultBonePresets = row =>
         {
             if (row.DefaultBonePresetAction && row.OverlayBones is { } bones)
-                _bonePresets.ApplyDefaults(bones);
+                _overlayPresentation.ApplyPresets(bones);
         };
-        _vm.DrawContent = DrawTabContent;
     }
 }

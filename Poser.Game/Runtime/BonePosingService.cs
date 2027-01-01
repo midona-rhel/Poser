@@ -49,6 +49,7 @@ public unsafe class BonePosingService : IBonePosingService
     private readonly BoneApplyPass _apply;
     private readonly BoneSnapshotPass _snapshot;
     private readonly CustomizePlusPose _customizePlus;
+    private readonly IGPoseService _gpose;
 
     public BonePosingService(
         IPluginLog log,
@@ -68,6 +69,7 @@ public unsafe class BonePosingService : IBonePosingService
     {
         _log = log;
         _framework = framework;
+        _gpose = gPoseService;
         _eventBus = eventBus;
         _configuration = configuration;
         _transitive = new TransitiveActionScheduler(log);
@@ -108,37 +110,20 @@ public unsafe class BonePosingService : IBonePosingService
 
     private void OnFrameworkUpdate(IFramework framework)
     {
+        if (!_gpose.IsGPosing) return;
+        _transitive.Advance();
         _apply.Rebuild();
         _snapshot.ClearCacheRequests();
         _customizePlus.Refresh();
     }
 
-    /// <summary>
-    /// Brio's <c>SkeletonPosingCapability.RegisterTransitiveAction</c>
-    /// (SkeletonPosingCapability.cs:52-55). The action runs once for every
-    /// bone of this slot skeleton, inside the physics-detour apply pass, at
-    /// the point where the bone's existing stacks have been applied and its
-    /// transform caches refreshed.
-    /// </summary>
-    public void RegisterTransitiveAction(
-        ISkeleton skeleton,
-        Action<IBone, BonePoseInfo> action)
+    public void RegisterTransitiveAction(ISkeleton skeleton, Action<IBone, BonePoseInfo>? action,
+        Action<bool>? completed = null, bool byName = false)
     {
-        _transitive.Register(skeleton, action);
-
-        // Materialize the pose store so the per-frame rebuild can see the
-        // skeleton at all, and register directly for the pass that is still
-        // ahead of us this frame (registration from a framework update
-        // precedes this frame's detour; registration from UI draw follows it
-        // and is picked up by the next rebuild).
+        _transitive.Register(skeleton, action, completed, byName);
+        // Schedule this frame and let the next update find a slot with no edits.
         _stacks.GetPoseInfo(skeleton);
         _apply.Schedule(SkeletonKey.Of(skeleton));
-    }
-
-    public event Action<TransitiveActionOutcome>? TransitiveActionsEnded
-    {
-        add => _transitive.TransitiveActionsEnded += value;
-        remove => _transitive.TransitiveActionsEnded -= value;
     }
 
     public void RegisterSkeletonForCacheUpdate(ISkeleton skeleton) =>
@@ -192,6 +177,8 @@ public unsafe class BonePosingService : IBonePosingService
             _log.Information($"[GPoseLifetime] ik-cleanup-before chains={_ik.Count} poseSlots={_stacks.Count}");
             _transitive.EndTransitiveActions();
             _stacks.Clear();
+            _customizePlus.Clear();
+            _snapshot.ClearCacheRequests();
             _apply.ClearUpdateSet();
             _ik.ClearAll();
             _log.Information("[GPoseLifetime] ik-cleanup-complete chains=0");
@@ -200,9 +187,6 @@ public unsafe class BonePosingService : IBonePosingService
 
     public SkeletonPoseInfo GetPoseInfo(ISkeleton skeleton) => _stacks.GetPoseInfo(skeleton);
 
-    // Default OFF: the eye pair (BoneLinkCatalog j_f_eye_l/r) made a left-eye
-    // drag mirror into the right by default (user 2026-08-11: disable it).
-    // The Link symmetry mode remains the explicit way to couple edits.
     public bool LinkedBonesSuppressed { get; set; }
     public bool LinkedBonesEnabled => !LinkedBonesSuppressed && (_configuration?.Config.LinkSiblingBones ?? false);
 
@@ -212,8 +196,6 @@ public unsafe class BonePosingService : IBonePosingService
 
     public void ApplyTransform(IBone bone, Transform newTransform, Transform originalTransform)
     {
-        if (bone is VirtualBone)
-            return;
 
         newTransform = newTransform with { Position = originalTransform.Position
             + ClampIkTranslation(bone, newTransform.Position - originalTransform.Position,
@@ -273,7 +255,7 @@ public unsafe class BonePosingService : IBonePosingService
 
     }
 
-    // ── IK ───────────────────────────────────────────────────────────────
+    // â”€â”€ IK â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     public Poser.Domain.Posing.IkChainConfig? GetIkConfiguration(IBone bone) =>
         _ik.GetIkConfiguration(bone);
@@ -322,10 +304,6 @@ public unsafe class BonePosingService : IBonePosingService
 
     // ── stacks ───────────────────────────────────────────────────────────
 
-    public void ResetBone(IBone bone) => _stacks.ResetBone(bone);
-
-    public void ResetSkeleton(ISkeleton skeleton) => _stacks.ResetSkeleton(skeleton);
-
     public bool HasModifications(IBone bone) => _stacks.HasModifications(bone);
 
     public Transform? GetModification(IBone bone) => _stacks.GetModification(bone);
@@ -335,10 +313,6 @@ public unsafe class BonePosingService : IBonePosingService
 
     public void RestorePoseStacks(IBone bone, IReadOnlyList<BonePoseTransformInfo> stacks) =>
         _stacks.RestorePoseStacks(bone, stacks);
-
-    public void FlipBone(IBone bone) => _stacks.FlipBone(bone);
-
-    public string? GetMirrorBoneName(string boneName) => PoseMath.GetMirrorBoneName(boneName);
 
     public void Dispose()
     {

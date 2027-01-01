@@ -14,8 +14,8 @@ namespace Poser.UI;
 /// scene loads, scene saves and undo start are reported by those, and the
 /// Appearance tab's row keeps showing the last result.
 ///
-/// Every job's end is also written to the log, whoever started it, with how far
-/// it got, so an issue report shows why an import did not work.
+/// The log contains the operation type, progress and outcome. File names and
+/// error details appear only in the local notification.
 /// </summary>
 internal sealed class CharacterFileNotices(ICharacterFiles files, UserNotices notices,
     Dalamud.Plugin.Services.IPluginLog log)
@@ -38,19 +38,18 @@ internal sealed class CharacterFileNotices(ICharacterFiles files, UserNotices no
         var reached = _lastRunning is { } last && last.FileName == job.FileName && last.Target == job.Target
             ? last : null;
         _lastRunning = null;
-        string action = $"{(job.Kind == McdfOperationKind.Export ? "Export" : "Apply")} {job.FileName}";
+        string action = job.Kind == McdfOperationKind.Export ? "Export" : "Apply";
         string line = $"[MCDF] {action}: {receipt.State}"
             + (reached is { } step
                 ? $", last step {step.Phase}, {step.FilesDone}/{step.FilesTotal} files, "
                     + $"{Mb(step.BytesDone)}/{Mb(step.BytesTotal)} MB"
                 : $", {job.FilesTotal} files, {Mb(job.BytesTotal)} MB")
-            + (receipt.OperationId == files.Started ? "" : " (started by a scene or undo)")
-            + (string.IsNullOrWhiteSpace(receipt.Detail) ? "" : $". {receipt.Detail}");
+            + (receipt.OperationId == files.Started ? "" : " (started by a scene or undo)");
         if (receipt.State == OperationReceiptState.Failed) log.Warning(line); else log.Information(line);
         if (receipt.OperationId != files.Started
             || receipt.State is OperationReceiptState.Applied or OperationReceiptState.Cancelled)
             return;
-        notices.Report(new Outcome(false, receipt.Detail), action);
+        notices.Report(new Outcome(false, receipt.Detail), $"{action} {job.FileName}");
     }
 
     private static string Mb(long bytes) =>

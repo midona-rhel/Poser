@@ -23,11 +23,14 @@ public sealed partial class DebugBridge
 
     private async Task<string> CreateBodyColliders(Dictionary<string, string> query)
     {
+        string? refusal = null;
         var actor = await _framework.RunOnFrameworkThread(() =>
         {
+            refusal = HeldByRunningAction("/bodycolliders", query);
             var live = FindActor(query.GetValueOrDefault("actor", "0"));
             return live == null ? (ActorId?)null : _bindings.GetActorId(live);
         });
+        if (refusal != null) return refusal;
         if (actor == null) return Json(new { error = "No such actor." });
         var result = await _bodyColliders.CreateAsync(actor.Value, "Parenting test");
         var group = result.Group;

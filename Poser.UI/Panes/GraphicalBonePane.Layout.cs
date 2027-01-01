@@ -108,7 +108,7 @@ public sealed partial class GraphicalBonePane
         return presets.First(item => item.Id == id);
     }
 
-    public ContextMenuItem[] AddToPresetActions(BoneId bone)
+    public ContextMenuItem[] AddToPresetActions(BoneId bone, UserNotices notices)
     {
         if (_scene.Snapshot.FindActor(bone.Skeleton.Actor) is not { } actor || !IsHumanoid(actor.Id)) return [];
         if (!AvailableBones(actor).TryGetValue(PortableBoneId.From(bone), out var currentBone) || currentBone.Id != bone) return [];
@@ -142,7 +142,7 @@ public sealed partial class GraphicalBonePane
                 operation >= 2 ? TablerIcon.Trash : operation == 1 ? TablerIcon.SelectMirror : TablerIcon.Plus,
                 disabled: disabled, keepOpen: true, help: help)
             {
-                OnInvoke = () => owner.ApplyPresetAction(bone, preset.Id, preset.Kind, operation),
+                OnInvoke = () => owner.ApplyPresetAction(bone, preset.Id, preset.Kind, operation, label, notices),
             };
         }
         return actions.ToArray();
@@ -169,7 +169,7 @@ public sealed partial class GraphicalBonePane
         draft.Move(key, point.Section, x, parent == null ? .5f : parent.Y + .04f);
     }
 
-    private void ApplyPresetAction(BoneId bone, Guid presetId, BoneMapKind kind, int operation)
+    private void ApplyPresetAction(BoneId bone, Guid presetId, BoneMapKind kind, int operation, string label, UserNotices notices)
     {
         if (_scene.Snapshot.FindActor(bone.Skeleton.Actor) is not { } actor || !IsHumanoid(actor.Id)) return;
         var available = AvailableBones(actor);
@@ -197,10 +197,13 @@ public sealed partial class GraphicalBonePane
         if (operation == 2) draft.Remove(key);
         if (operation == 3) draft.RemoveWithChildren(key, available);
         if (before.SequenceEqual(draft.Points) || editor != null) return;
-        _editError = draft.Save(_configuration, out var saved);
-        if (_editError != null) return;
-        _selectedPresets[(int)kind] = saved;
+        if (draft.Save(_configuration, out var saved) is { } error)
+        {
+            notices.Report(Domain.Outcome.Fail(error), label);
+            return;
+        }
+        _selectedPresets[(int)kind] = saved!.Id;
         if (_editActor == actor.Id && _draft?.SourceId == presetId)
-            LoadEditorPreset(store.First(item => item.Id == saved));
+            LoadEditorPreset(saved);
     }
 }

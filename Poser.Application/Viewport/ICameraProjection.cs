@@ -6,7 +6,25 @@ namespace Poser.Application.Viewport;
 /// frame. Reuse it to project many points without repeated native reads.</summary>
 public readonly record struct ScreenProjection(Matrix4x4 ViewProjection, Vector2 Center)
 {
-    /// <summary>Projects a world point; false behind the camera.</summary>
+    /// <summary>Parallel rays start at different points on the camera plane.
+    /// Perspective rays all start at the camera.</summary>
+    public static (Vector3 Origin, Vector3 Direction, bool Parallel)? Ray(Matrix4x4 inverse, Vector2 ndc, Vector3 camera)
+    {
+        var near = Vector4.Transform(new Vector4(ndc, 0f, 1f), inverse);
+        var far = Vector4.Transform(new Vector4(ndc, 1f, 1f), inverse);
+        if (MathF.Abs(near.W) < 1e-6f || MathF.Abs(far.W) < 1e-6f) return null;
+        var point = new Vector3(near.X, near.Y, near.Z) / near.W;
+        var difference = new Vector3(far.X, far.Y, far.Z) / far.W - point;
+        if (difference.LengthSquared() < 1e-8f) return null;
+        var direction = Vector3.Normalize(difference);
+        bool parallel = near.W == far.W;
+        var origin = parallel
+            ? point - direction * Vector3.Dot(point - camera, direction)
+            : camera;
+        return (origin, direction, parallel);
+    }
+
+    /// <summary>Projects a world point. Returns false behind the camera.</summary>
     public bool Project(Vector3 v, out Vector2 screen)
     {
         var m = ViewProjection;
@@ -56,19 +74,6 @@ public interface ICameraProjection
     /// <param name="screenPos">The resulting screen position.</param>
     /// <returns>True if the conversion succeeded, false if the position is off-screen.</returns>
     bool WorldToScreen(Vector3 worldPos, out Vector2 screenPos);
-
-    /// <summary>
-    /// Converts screen coordinates to a world position at a specific depth from the camera.
-    /// </summary>
-    /// <param name="screenPos">The screen position (in pixels).</param>
-    /// <param name="depth">The distance from the camera.</param>
-    /// <returns>The world position.</returns>
-    Vector3 ScreenToWorld(Vector2 screenPos, float depth);
-
-    /// <summary>
-    /// Gets the distance from the camera to a world position.
-    /// </summary>
-    float GetDepthToPosition(Vector3 worldPos);
 
     /// <summary>
     /// The camera's world-space look direction, derived from the

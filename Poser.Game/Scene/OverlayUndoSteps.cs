@@ -82,10 +82,8 @@ internal sealed class OverlayUndoSteps
         _slots = new(
             overlay => new OverlayLifecycleSlot { Live = overlay },
             slot => slot.Live, (slot, live) => slot.Live = live,
-            RemoveOverlay, RestoreOverlay, retainAliases: true, history: history, transformTarget: overlayTarget);
+            RemoveOverlay, RestoreOverlay, history, overlayTarget);
     }
-
-    public IOverlayRemoveRestore Port => _overlays;
 
     public void Clear() => _slots.Clear();
 
@@ -107,34 +105,21 @@ internal sealed class OverlayUndoSteps
     public object? SpawnOverlay(OverlayNodeKind kind) =>
         SpawnOverlay(OverlayNodeService.DefaultState(kind));
 
-    /// <summary>Overlays created for a group that waits for their scene identities.</summary>
-    public sealed class PendingOverlayGroup
-    {
-        internal PendingOverlayGroup(GroupsSnapshot before, List<OverlayLifecycleSlot> slots)
-        {
-            Before = before;
-            Slots = slots;
-        }
-
-        internal GroupsSnapshot Before { get; }
-        internal List<OverlayLifecycleSlot> Slots { get; }
-    }
-
     /// <summary>Creates the group's overlays. They get their scene identities when
     /// the scene next publishes, so the group is formed by
     /// <see cref="TryCompleteOverlayGroup"/> once it has.</summary>
-    public PendingOverlayGroup BeginOverlayGroup(IReadOnlyList<OverlayNodeState> states, GroupSteps groupSteps)
+    public IReadOnlyList<OverlayLifecycleSlot> BeginOverlayGroup(IReadOnlyList<OverlayNodeState> states)
     {
-        var pending = new PendingOverlayGroup(groupSteps.Capture(), new List<OverlayLifecycleSlot>());
+        var pending = new List<OverlayLifecycleSlot>(states.Count);
         try
         {
             foreach (var state in states)
-                pending.Slots.Add(_slots.SlotFor(_overlays.Create(state)
+                pending.Add(_slots.SlotFor(_overlays.Create(state)
                     ?? throw new InvalidOperationException("A body collider could not be created.")));
         }
         catch
         {
-            RemoveOverlays(pending.Slots);
+            RemoveOverlays(pending);
             throw;
         }
         return pending;
@@ -144,23 +129,23 @@ internal sealed class OverlayUndoSteps
     /// so the groups are left as they are now: restoring the snapshot from
     /// before the wait would undo whatever changed meanwhile, such as GPose
     /// exit clearing every group.</summary>
-    public void AbortOverlayGroup(PendingOverlayGroup pending) =>
-        RemoveOverlays(pending.Slots);
+    public void AbortOverlayGroup(IReadOnlyList<OverlayLifecycleSlot> pending) =>
+        RemoveOverlays(pending);
 
     /// <summary>Forms the group once every overlay has its scene identity, and
     /// records the whole creation as one step. Null while an identity is still
     /// missing; a failure rolls everything back and throws.</summary>
-    public SceneGroup? TryCompleteOverlayGroup(PendingOverlayGroup pending, string name,
+    public SceneGroup? TryCompleteOverlayGroup(IReadOnlyList<OverlayLifecycleSlot> slots, string name,
         SceneGroups groups, GroupSteps groupSteps,
         Func<object, SelectionId?> selection,
         Action<SelectionId, int>? initialize = null)
     {
-        var slots = pending.Slots;
         var ids = slots.Select(s => _slots.CurrentInstance(s) is { } node ? selection(node) : null).ToArray();
         if (ids.Any(id => id == null))
             return null;
         var members = ids.Select(id => id!.Value).ToArray();
-        var before = pending.Before;
+        // Other groups can change while the new colliders wait for identities.
+        var before = groupSteps.Capture();
         SceneGroup group;
         try
         {
@@ -203,10 +188,7 @@ internal sealed class OverlayUndoSteps
         if (overlay == null)
             return null;
         var slot = _slots.SlotFor(overlay);
-        _history.Append(new SceneLifecyclePatch(
-            $"Add {KindName(state.Kind)} '{_overlays.Read(overlay).Name}'",
-            () => _slots.CaptureAndRemove(slot),
-            () => _slots.Restore(slot)));
+        _slots.RecordCreation(slot, $"Add {KindName(state.Kind)} '{_overlays.Read(overlay).Name}'");
         return overlay;
     }
 
@@ -216,12 +198,7 @@ internal sealed class OverlayUndoSteps
         string description =
             $"Remove {KindName(document.Kind)} '{document.Name}'";
         var slot = _slots.SlotFor(overlay);
-        if (!_slots.CaptureAndRemove(slot))
-            return;
-        _history.Append(new SceneLifecyclePatch(
-            description,
-            () => _slots.Restore(slot),
-            () => _slots.CaptureAndRemove(slot)));
+        _slots.Remove(slot, description);
     }
 
     private bool RemoveOverlay(OverlayLifecycleSlot slot)

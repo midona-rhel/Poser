@@ -1,120 +1,103 @@
-using System;
-using System.Collections.Generic;
-using System.Numerics;
-using System.Linq;
-using Dalamud.Game;
-using Dalamud.Hooking;
 using Dalamud.Plugin.Services;
-using FFXIVClientStructs.FFXIV.Client.Game.Character;
-using FFXIVClientStructs.FFXIV.Client.Graphics.Scene;
-using FFXIVClientStructs.Havok.Animation.Rig;
-using FFXIVClientStructs.Havok.Common.Base.Math.QsTransform;
-using FFXIVClientStructs.Havok.Common.Base.Math.Quaternion;
-using FFXIVClientStructs.Havok.Common.Base.Math.Vector;
 using Poser.Domain.Posing;
-using Poser.Domain.Transforms;
-using Poser.Domain.Identity;
 using Poser.Game.Entities;
-using Poser.Game.Services;
-
-using GameSkeleton = FFXIVClientStructs.FFXIV.Client.Graphics.Render.Skeleton;
 
 namespace Poser.Game;
 
-/// <summary>
-/// Holds one-shot bone actions until the apply pass runs. Each batch is keyed
-/// by actor and slot. The registering skeleton is retained for the outcome;
-/// the apply pass may execute the callbacks against a replacement skeleton.
-/// </summary>
-internal sealed class TransitiveActionSet
+/// <summary>Bone indices and cached transforms belong to one build of one slot.</summary>
+internal readonly record struct SkeletonBuild(ISkeleton Skeleton, long Revision)
 {
-    public required ISkeleton Skeleton;
-    public readonly List<Action<IBone, BonePoseInfo>> Actions = new();
+    public SkeletonBuild(ISkeleton skeleton) : this(skeleton, skeleton.BuildRevision) { }
 
-    /// <summary>Set by the pass that ran the actions. A false value at the end
-    /// of the interval means the batch expired without executing.</summary>
-    public bool Executed;
+    public bool Current => Skeleton.IsValid && Skeleton.BuildRevision == Revision;
 }
 
-/// <summary>
-/// The registered transitive-action batches, one per (actor, slot), and the
-/// end-of-interval report that tells each batch's owner whether a pass ran
-/// it.
-/// </summary>
-internal sealed class TransitiveActionScheduler
+/// <summary>One pass per slot. Imports look up bones by partial and name on the
+/// live skeleton. Captures that use cached transforms or indices require the
+/// same build from registration through completion.</summary>
+internal sealed class TransitiveActionScheduler(IPluginLog log)
 {
-    private readonly IPluginLog _log;
-    private readonly Dictionary<SkeletonKey, TransitiveActionSet> _transitiveActions = new();
+    internal sealed class Batch
+    {
+        internal readonly List<(SkeletonBuild? Required, Action<IBone, BonePoseInfo>? Apply, Action<bool>? Done)> Work = [];
+        internal SkeletonBuild? Started;
+        internal Action<IBone, BonePoseInfo>? Apply;
+        internal bool Executed;
+        internal bool Waited;
+    }
 
-    public TransitiveActionScheduler(IPluginLog log) => _log = log;
+    private readonly Dictionary<SkeletonKey, Batch> _batches = [];
 
-    public event Action<TransitiveActionOutcome>? TransitiveActionsEnded;
+    public bool Contains(SkeletonKey key) => _batches.ContainsKey(key);
 
-    public bool Contains(SkeletonKey key) => _transitiveActions.ContainsKey(key);
-
-    public bool TryGet(SkeletonKey key, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out TransitiveActionSet set) =>
-        _transitiveActions.TryGetValue(key, out set);
-
-    /// <summary>
-    /// Appends an action to the skeleton's batch, creating the batch on first
-    /// use.
-    /// </summary>
-    public void Register(
-        ISkeleton skeleton,
-        Action<IBone, BonePoseInfo> action)
+    public void Register(ISkeleton skeleton, Action<IBone, BonePoseInfo>? action,
+        Action<bool>? completed, bool byName)
     {
         var key = SkeletonKey.Of(skeleton);
-        if (!_transitiveActions.TryGetValue(key, out var set))
-            _transitiveActions[key] = set =
-                new TransitiveActionSet { Skeleton = skeleton };
-        set.Actions.Add(action);
-    }
-
-    /// <summary>Runs the registered actions for one bone.</summary>
-    public static void ExecuteTransitiveActions(
-        TransitiveActionSet set,
-        IBone bone,
-        BonePoseInfo poseInfo)
-    {
-        var actions = set.Actions;
-        for (var i = 0; i < actions.Count; i++)
-            actions[i](bone, poseInfo);
-    }
-
-    /// <summary>
-    /// Ends every registered batch, whether or not the apply pass consumed it.
-    /// The outcome lets owners such as IK baking commit history or roll back.
-    /// </summary>
-    public void EndTransitiveActions()
-    {
-        if (_transitiveActions.Count == 0)
+        if (!_batches.TryGetValue(key, out var batch))
+            _batches.Add(key, batch = new Batch());
+        if (batch.Started != null)
+        {
+            // A request made after the apply pass cannot claim its result.
+            completed?.Invoke(false);
             return;
-        var ended = _transitiveActions.Values.ToArray();
-        _transitiveActions.Clear();
-        foreach (var set in ended)
-            RaiseTransitiveActionsEnded(set);
+        }
+        batch.Work.Add((byName ? null : new SkeletonBuild(skeleton), action, completed));
     }
 
-    /// <summary>A batch registered against a skeleton that is going away can
-    /// never execute; it is reported so its owner can roll back instead of
-    /// waiting.</summary>
+    public Batch? Begin(SkeletonKey key, ISkeleton live)
+    {
+        if (!_batches.TryGetValue(key, out var batch) || batch.Started != null)
+            return null;
+        batch.Started = new SkeletonBuild(live);
+        foreach (var work in batch.Work)
+            if (work.Required == null || work.Required == batch.Started)
+                batch.Apply += work.Apply;
+        return batch;
+    }
+
+    // A registration made after rendering waits through the next framework
+    // update. If rendering never returns, retire it before a later pose can run it.
+    public void Advance()
+    {
+        List<Batch>? expired = null;
+        foreach (var (key, batch) in _batches)
+        {
+            if (batch.Waited)
+            {
+                _batches.Remove(key);
+                (expired ??= []).Add(batch);
+            }
+            else
+                batch.Waited = true;
+        }
+        if (expired != null)
+            foreach (var batch in expired)
+                Finish(batch, false);
+    }
+
+    public void EndTransitiveActions(bool success = false)
+    {
+        if (_batches.Count == 0)
+            return;
+        var ended = _batches.Values.ToArray();
+        _batches.Clear();
+        foreach (var batch in ended)
+            Finish(batch, success && batch.Executed && batch.Started is { Current: true });
+    }
+
     public void Orphan(SkeletonKey key)
     {
-        if (_transitiveActions.Remove(key, out var orphaned))
-            RaiseTransitiveActionsEnded(orphaned);
+        if (_batches.Remove(key, out var batch))
+            Finish(batch, false);
     }
 
-    private void RaiseTransitiveActionsEnded(TransitiveActionSet set)
+    private void Finish(Batch batch, bool success)
     {
-        try
+        foreach (var work in batch.Work)
         {
-            TransitiveActionsEnded?.Invoke(
-                new TransitiveActionOutcome(set.Skeleton, set.Executed));
-        }
-        catch (Exception ex)
-        {
-            _log.Warning(
-                $"BonePosingService: transitive action outcome handler threw: {ex.Message}");
+            try { work.Done?.Invoke(success && (work.Required == null || work.Required == batch.Started)); }
+            catch (Exception ex) { log.Warning($"Bone action completion failed: {ex.Message}"); }
         }
     }
 }

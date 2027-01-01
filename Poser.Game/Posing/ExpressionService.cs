@@ -2,7 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
-using System.Reflection;
+using Poser.Domain;
+using Poser.Application.Posing;
 using System.Text.Json;
 using Dalamud.Plugin.Services;
 using Poser.Domain.Posing;
@@ -15,40 +16,10 @@ using Poser.Documents.Files;
 
 namespace Poser.Game;
 
-/// <summary>
-/// Ktisis action-unit expression blending. Catalog deltas are weighted and
-/// written to one named parent-relative pose layer. The layer is
-/// replaced on every slider change and never clears interactive face-bone
-/// edits. Race/tribe resolve from customize bytes; a combination without a
-/// catalog is quietly unavailable instead of destructively applying another
-/// race's face data.
-/// </summary>
-public interface IExpressionService
+/// <summary>Blends expression weights into one parent-relative layer without changing manual face edits.</summary>
+public sealed class ExpressionService : IExpressionRuntimePort, IDisposable
 {
-    bool IsAvailable { get; }
-
-    /// <summary>Action units for the actor's race catalog (Id, Label,
-    /// Bidirectional, Available); empty when the actor's customize
-    /// combination has no catalog. A unit with zero resolvable target bones
-    /// on the actor's current skeleton reports Available = false — it is
-    /// reported unavailable. If the skeleton is not loaded, availability is
-    /// provisionally true; SetWeight still requires a valid skeleton.</summary>
-    IReadOnlyList<(string Id, string Label, bool Bidirectional, bool Available)> GetUnits(IActor actor);
-
-    float GetWeight(IActor actor, string unitId);
-
-    /// <summary>Sets a finite authored weight and re-blends. UI bounds are an
-    /// editing mode, not a constraint on saved values or history replay.</summary>
-    void SetWeight(IActor actor, string unitId, float weight);
-
-    /// <summary>Clears the expression layer, leaving the authored base pose.</summary>
-    void ResetExpression(IActor actor);
-
-    bool HasActiveExpression(IActor actor);
-}
-
-public class ExpressionService : IExpressionService, IDisposable
-{
+    private readonly IEntityBindings _bindings;
     private const string ExpressionLayer = "expression";
 
     private sealed class ActionUnit
@@ -99,8 +70,9 @@ public class ExpressionService : IExpressionService, IDisposable
 
     public bool IsAvailable => _catalogs.Count > 0;
 
-    public ExpressionService(IPluginLog log, ISkeletonService skeletons, IBonePosingService posing, IEventBus events)
+    public ExpressionService(IPluginLog log, ISkeletonService skeletons, IBonePosingService posing, IEventBus events, IEntityBindings bindings)
     {
+        _bindings = bindings;
         _log = log;
         _skeletons = skeletons;
         _posing = posing;
@@ -148,6 +120,10 @@ public class ExpressionService : IExpressionService, IDisposable
         _log.Info($"ExpressionService: {_catalogs.Count} race/face catalogs loaded (Ktisis 847f3673 data)");
     }
 
+    // A row of sliders reads the same face repeatedly. Reuse its resolved catalog key.
+    private (byte, byte, byte, byte)? _lastFace;
+    private string? _lastCatalog;
+
     /// <summary>Race/tribe/gender/face → catalog key. A combination
     /// without a catalog — or unreadable customize data — returns null: the UI
     /// shows a quiet unavailable state and no other race's face data is ever
@@ -161,6 +137,8 @@ public class ExpressionService : IExpressionService, IDisposable
                 return null;
 
             var customize = chara->DrawData.CustomizeData;
+            var face = (customize.Race, customize.Tribe, customize.Sex, customize.Face);
+            if (_lastFace == face) return _lastCatalog;
             byte race = customize.Race;
             byte sex = customize.Sex;      // 0 masculine, 1 feminine
             byte tribe = customize.Tribe;
@@ -180,7 +158,8 @@ public class ExpressionService : IExpressionService, IDisposable
                 _ => "",
             };
             var faceKey = $"{key}.{customize.Face}";
-            return _catalogs.ContainsKey(faceKey) ? faceKey : _catalogs.ContainsKey(key) ? key : null;
+            _lastFace = face;
+            return _lastCatalog = _catalogs.ContainsKey(faceKey) ? faceKey : _catalogs.ContainsKey(key) ? key : null;
         }
         catch
         {
@@ -196,15 +175,15 @@ public class ExpressionService : IExpressionService, IDisposable
     private string? _unitsKey;
     private IReadOnlyList<(string Id, string Label, bool Bidirectional, bool Available)>? _units;
 
-    public IReadOnlyList<(string Id, string Label, bool Bidirectional, bool Available)> GetUnits(IActor actor)
+    public IReadOnlyList<(string Id, string Label, bool Bidirectional, bool Available)> GetUnits(ActorId id)
     {
-        if (!IsAvailable || CatalogKeyFor(actor) is not { } key)
+        if (_bindings.Resolve(id).Value is not { } actor || CatalogKeyFor(actor) is not { } key)
             return Array.Empty<(string, string, bool, bool)>();
 
         var units = _catalogs[key];
         var skeleton = _skeletons.GetSkeleton(actor);
         if (skeleton is not { IsValid: true })
-            return units.Select(u => (u.Id, u.Label, false, true)).ToList();
+            return units.Select(u => (u.Id, u.Label, false, false)).ToList();
         if (_units is not null && ReferenceEquals(_unitsSkeleton, skeleton)
             && _unitsRevision == skeleton.BuildRevision && _unitsKey == key)
             return _units;
@@ -259,66 +238,63 @@ public class ExpressionService : IExpressionService, IDisposable
         return evaluated.Count > 0 ? evaluated : instances;
     }
 
-    public float GetWeight(IActor actor, string unitId)
-        => _sessions.TryGetValue(actor.Id, out var s) && s.Weights.TryGetValue(unitId, out var w) ? w : 0f;
+    public bool HasActor(ActorId id) => _bindings.Resolve(id).Value != null;
 
-    public bool HasActiveExpression(IActor actor)
-        => _sessions.TryGetValue(actor.Id, out var s) && s.Weights.Values.Any(w => MathF.Abs(w) > 0.001f);
+    private Session? Current(ActorId id) =>
+        _bindings.Resolve(id).Value is { } actor && _sessions.TryGetValue(actor.Id, out var session)
+        && session.CatalogKey == CatalogKeyFor(actor) ? session : null;
 
-    public void SetWeight(IActor actor, string unitId, float weight)
+    public float GetWeight(ActorId actor, string unitId) => Current(actor)?.Weights.GetValueOrDefault(unitId) ?? 0f;
+
+    public bool HasActiveExpression(ActorId actor) =>
+        Current(actor)?.Weights.Values.Any(w => MathF.Abs(w) > 0.001f) == true;
+
+    public Outcome Write(ActorId id, IReadOnlyList<(string Id, float Weight)> weights, bool reset)
     {
-        if (!float.IsFinite(weight))
-            return;
+        if (_bindings.Resolve(id).Value is not { } actor)
+            return Outcome.Fail("The actor is no longer available.");
         var skeleton = _skeletons.GetSkeleton(actor);
-        if (skeleton is not { IsValid: true })
-            return;
-
-        if (CatalogKeyFor(actor) is not { } catalogKey)
-            return; // unsupported customize combination — quiet unavailable
-        if (_sessions.TryGetValue(actor.Id, out var existing) && existing.CatalogKey != catalogKey)
+        if (weights.Count == 0)
         {
-            RemoveLayers(skeleton, _catalogs[existing.CatalogKey]);
-            _sessions.Remove(actor.Id);
+            if (reset && _sessions.Remove(actor.Id, out var previous) && skeleton is { IsValid: true })
+                RemoveLayers(skeleton, _catalogs[previous.CatalogKey]);
+            return Outcome.Ok();
         }
+        if (skeleton is not { IsValid: true } || CatalogKeyFor(actor) is not { } key)
+            return Outcome.Fail("The actor's face is unavailable.");
 
-        if (!_sessions.TryGetValue(actor.Id, out var session))
-            _sessions[actor.Id] = session = new Session { CatalogKey = catalogKey };
-
-        var units = _catalogs[session.CatalogKey];
-        var unit = units.FirstOrDefault(candidate => candidate.Id == unitId);
-        if (unit == null)
-            return;
-        // An unavailable unit (zero resolvable target bones) stores no weight:
-        // the UI presents it as unavailable and it must never look functional.
+        var units = _catalogs[key];
         var lookup = BuildBoneLookup(skeleton);
-        if (unit.Bones.Keys.All(name => ResolveExpressionBones(lookup, name).Count == 0))
-            return;
-
-        if (MathF.Abs(weight) < 0.0001f)
-            session.Weights.Remove(unitId);
-        else
-            session.Weights[unitId] = weight;
-
-        Blend(skeleton, session, units);
-        if (session.Weights.Count == 0)
-            _sessions.Remove(actor.Id);
-    }
-
-    public void ResetExpression(IActor actor)
-    {
-        if (!_sessions.Remove(actor.Id, out var session))
-            return;
-
-        var skeleton = _skeletons.GetSkeleton(actor);
-        if (skeleton is { IsValid: true })
-            RemoveLayers(skeleton, _catalogs[session.CatalogKey]);
+        // Check the whole gesture before changing either side of a linked pair.
+        foreach (var (unitId, weight) in weights)
+        {
+            if (!float.IsFinite(weight))
+                return Outcome.Fail("Expression weights must be finite.");
+            var unit = units.Find(candidate => candidate.Id == unitId);
+            if (unit == null || !unit.Bones.Keys.Any(name => lookup.ContainsKey(name)))
+                return Outcome.Fail("The selected expression is unavailable on this face.");
+        }
+        if (!_sessions.TryGetValue(actor.Id, out var session) || session.CatalogKey != key)
+        {
+            if (session != null) RemoveLayers(skeleton, _catalogs[session.CatalogKey]);
+            _sessions[actor.Id] = session = new Session { CatalogKey = key };
+        }
+        if (reset) session.Weights.Clear();
+        foreach (var (unitId, weight) in weights)
+        {
+            if (MathF.Abs(weight) < 0.0001f) session.Weights.Remove(unitId);
+            else session.Weights[unitId] = weight;
+        }
+        Blend(skeleton, session, units, lookup);
+        if (session.Weights.Count == 0) _sessions.Remove(actor.Id);
+        return Outcome.Ok();
     }
 
     /// <summary>
     /// Replaces parent-local deltas in catalog priority order. The native pass
     /// supplies the live parent frame; no posed parent is captured here.
     /// </summary>
-    private void Blend(ISkeleton skeleton, Session session, List<ActionUnit> units)
+    private void Blend(ISkeleton skeleton, Session session, List<ActionUnit> units, Dictionary<string, List<IBone>> byName)
     {
         var affected = new HashSet<string>(StringComparer.Ordinal);
         var blended = new Dictionary<string, Transform>(StringComparer.Ordinal);
@@ -350,8 +326,6 @@ public class ExpressionService : IExpressionService, IDisposable
             }
         }
 
-        var byName = BuildBoneLookup(skeleton);
-        DiagnoseResolutionOnce(session.CatalogKey, units, byName);
         var poseInfo = _posing.GetPoseInfo(skeleton);
         foreach (var boneName in affected)
         {
@@ -375,33 +349,5 @@ public class ExpressionService : IExpressionService, IDisposable
                 var info = poseInfo.GetPoseInfo(bone.BoneName, bone.PartialId);
                 info.RemoveLayer(ExpressionLayer);
             }
-    }
-
-    private readonly HashSet<string> _diagnosedCatalogs = new(StringComparer.Ordinal);
-
-    /// <summary>
-    /// Logs resolution details once per catalog for this service instance.
-    /// </summary>
-    private void DiagnoseResolutionOnce(
-        string catalogKey, List<ActionUnit> units, Dictionary<string, List<IBone>> byName)
-    {
-        if (!_diagnosedCatalogs.Add(catalogKey))
-            return;
-        foreach (var unit in units)
-        {
-            var parts = unit.Bones.Keys
-                .Select(name =>
-                {
-                    var resolved = ResolveExpressionBones(byName, name);
-                    return resolved.Count == 0
-                        ? $"{name}: unresolved"
-                        : $"{name}: [{string.Join(", ", resolved.Select(b => $"p{b.PartialId}"))}]";
-                });
-            var line = string.Join("  ", parts);
-            if (unit.Bones.Keys.All(name => ResolveExpressionBones(byName, name).Count == 0))
-                _log.Warning($"ExpressionService: unit {unit.Id} ({catalogKey}) has no resolvable bones — {line}");
-            else
-                _log.Debug($"ExpressionService: {unit.Id} ({catalogKey}) resolves {line}");
-        }
     }
 }

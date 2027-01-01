@@ -1,4 +1,5 @@
-using System.Reflection;
+using NSubstitute;
+using Poser.Domain;
 using Dalamud.Plugin.Services;
 using Poser.Application.Presentation;
 using Poser.Application.Transforms;
@@ -17,32 +18,26 @@ public sealed class SceneObjectControlTests
         var id = new PropId(Guid.NewGuid(), 0);
         var model = new PropModel("Test", 1, 1, 1, "");
         var original = model;
-        var prop = Stub<IPropHandle>((method, args) => method switch
+        var prop = Substitute.For<IPropHandle>();
+        prop.IsValid.Returns(true);
+        prop.Model.Returns(_ => model);
+        bool refuse = true;
+        prop.Respawn(Arg.Any<PropModel>(), out Arg.Any<string?>()).Returns(call =>
         {
-            "get_IsValid" or "get_Visible" => true,
-            "get_Name" => "Test",
-            "get_Model" => model,
-            "get_Tint" => System.Numerics.Vector4.One,
-            "Respawn" => Replace(args!),
-            _ => throw new InvalidOperationException(method),
+            call[1] = refuse ? "Creation failed." : "Previous model release unconfirmed.";
+            if (!refuse) model = call.Arg<PropModel>();
+            return !refuse;
         });
-        bool Replace(object?[] args)
-        {
-            model = (PropModel)args[0]!;
-            args[1] = null;
-            return true;
-        }
-        var bindings = Stub<IEntityBindings>((method, args) =>
-        {
-            Assert.Equal("Resolve", method);
-            Assert.Equal(id, args![0]);
-            return new BindingResult<IPropHandle>(BindingStatus.Success, prop);
-        });
+        var bindings = Substitute.For<IEntityBindings>();
+        bindings.Resolve(id).Returns(new BindingResult<IPropHandle>(BindingStatus.Success, prop));
         var history = new EditHistory();
         var control = Control(bindings, history);
         var reading = control.Read(id)!;
         var edited = model with { AnimationVariant = 3, Stain0 = 12 };
-        Assert.True(control.SetModel(id, edited).Success);
+        Assert.False(control.SetModel(id, edited).Success);
+        Assert.False(history.CanUndo);
+        refuse = false;
+        Assert.Equal(new Outcome(true, "Previous model release unconfirmed."), control.SetModel(id, edited));
         Assert.Equal(edited, model);
         Assert.Equal(original, reading.Model);
         var entry = Assert.IsType<JournalStep>(history.PeekUndo());
@@ -56,53 +51,41 @@ public sealed class SceneObjectControlTests
     public void Pausing_an_effect_adds_no_undo_step_and_fails_once_the_object_is_gone()
     {
         var id = WorldObjectId.New();
-        bool paused = false, current = true;
-        var effect = Stub<IWorldObject>((method, args) => method switch
-        {
-            "get_IsValid" => true,
-            "get_VfxPaused" => paused,
-            "set_VfxPaused" => paused = (bool)args![0]!,
-            _ => throw new InvalidOperationException(method),
-        });
-        var bindings = Stub<IEntityBindings>((method, args) => current
-            ? new BindingResult<IWorldObject>(BindingStatus.Success, effect)
-            : new BindingResult<IWorldObject>(BindingStatus.StaleTarget));
+        var effect = Substitute.For<IWorldObject>();
+        effect.IsValid.Returns(true);
+        var bindings = Substitute.For<IEntityBindings>();
+        bindings.Resolve(id).Returns(new BindingResult<IWorldObject>(BindingStatus.Success, effect));
         var history = new EditHistory();
         var control = Control(bindings, history);
 
         Assert.True(control.Set(id, WorldObjectProperties.VfxPaused, true).Success);
-        Assert.True(paused);
+        Assert.True(effect.VfxPaused);
         Assert.False(history.CanUndo);
 
-        current = false;
+        bindings.Resolve(id).Returns(new BindingResult<IWorldObject>(BindingStatus.StaleTarget));
         var stale = control.Set(id, WorldObjectProperties.VfxPaused, false);
         Assert.Equal((false, "The object is no longer available."), (stale.Success, stale.Detail));
-        Assert.True(paused);
+        Assert.True(effect.VfxPaused);
         Assert.False(history.CanUndo);
     }
 
     [Fact]
     public async Task World_object_model_replacement_is_one_undoable_step()
     {
-        // #493: a replaced furniture model added no step, so Undo reversed
-        // an earlier, unrelated action instead.
         var id = WorldObjectId.New();
         string path = "bgcommon/old.sgb";
         bool refuse = false;
-        var world = Stub<IWorldObject>((method, args) => method switch
+        var world = Substitute.For<IWorldObject>();
+        world.IsValid.Returns(true);
+        world.Path.Returns(_ => path);
+        world.Respawn(Arg.Any<string>(), Arg.Any<Func<bool>?>(), Arg.Any<CancellationToken>()).Returns(call =>
         {
-            "get_IsValid" => true,
-            "get_Path" => path,
-            "Respawn" => Respawn((string)args![0]!),
-            _ => throw new InvalidOperationException(method),
+            if (refuse) return Task.FromResult(Outcome.Fail("The game did not take it."));
+            path = call.Arg<string>();
+            return Task.FromResult(Outcome.Ok());
         });
-        Task<Poser.Domain.Outcome> Respawn(string next)
-        {
-            if (refuse) return Task.FromResult(new Poser.Domain.Outcome(false, "The game did not take it."));
-            path = next;
-            return Task.FromResult(Poser.Domain.Outcome.Ok());
-        }
-        var bindings = Stub<IEntityBindings>((_, _) => new BindingResult<IWorldObject>(BindingStatus.Success, world));
+        var bindings = Substitute.For<IEntityBindings>();
+        bindings.Resolve(id).Returns(new BindingResult<IWorldObject>(BindingStatus.Success, world));
         var history = new EditHistory();
         var control = Control(bindings, history);
 
@@ -126,71 +109,46 @@ public sealed class SceneObjectControlTests
     [Fact]
     public async Task Model_replay_forwards_validity_and_completes_when_respawn_faults()
     {
+        var id = WorldObjectId.New();
+        var pending = new TaskCompletionSource<Outcome>();
+        var world = Substitute.For<IWorldObject>();
+        world.IsValid.Returns(true);
         string path = "old";
-        bool replay = false;
-        var pending = new TaskCompletionSource<Poser.Domain.Outcome>();
-        Func<bool>? forwarded = null;
-        CancellationToken forwardedToken = default;
-        var world = Stub<IWorldObject>((method, args) => method switch
+        world.Path.Returns(_ => path);
+        world.Respawn("new").Returns(call =>
         {
-            "get_IsValid" => true,
-            "get_Path" => path,
-            "Respawn" => Respawn(args!),
-            _ => throw new InvalidOperationException(method),
+            path = call.Arg<string>();
+            return Task.FromResult(Outcome.Ok());
         });
-        Task<Poser.Domain.Outcome> Respawn(object?[] args)
-        {
-            if (!replay)
-            {
-                path = (string)args[0]!;
-                return Task.FromResult(Poser.Domain.Outcome.Ok());
-            }
-            forwarded = (Func<bool>?)args[1];
-            forwardedToken = (CancellationToken)args[2]!;
-            return pending.Task;
-        }
-        var bindings = Stub<IEntityBindings>((_, _) => new BindingResult<IWorldObject>(BindingStatus.Success, world));
+        world.Respawn("old", Arg.Any<Func<bool>?>(), Arg.Any<CancellationToken>()).Returns(pending.Task);
+        var bindings = Substitute.For<IEntityBindings>();
+        bindings.Resolve(id).Returns(new BindingResult<IWorldObject>(BindingStatus.Success, world));
         var history = new EditHistory();
         var control = Control(bindings, history);
-        await control.Respawn(WorldObjectId.New(), "new");
-        replay = true;
+        await control.Respawn(id, "new");
         using var cancellation = new CancellationTokenSource();
         Func<bool> current = () => !cancellation.IsCancellationRequested;
         var completed = new TaskCompletionSource<Poser.Domain.Transforms.GestureResult>();
         Assert.IsType<JournalStep>(history.PeekUndo()).CompleteReplay!(true, current, cancellation.Token,
             result => completed.SetResult(result));
-        Assert.Same(current, forwarded);
-        Assert.Equal(cancellation.Token, forwardedToken);
+        _ = world.Received().Respawn("old", current, cancellation.Token);
         cancellation.Cancel();
-        Assert.False(forwarded!());
         pending.SetException(new InvalidOperationException("test failure"));
         var result = await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(result.Success);
         Assert.Equal("test failure", result.Detail);
     }
 
-    /// <summary>The control as the game builds it, on the main thread, with no
-    /// entity replaced by undo yet.</summary>
-    private static SceneObjectControl Control(IEntityBindings bindings, EditHistory history) =>
-        new(bindings, new ValueJournal(history), new SameEntity<IPropHandle>(), new SameEntity<IWorldObject>(),
-            history, Stub<IFramework>((method, _) => method == "get_IsInFrameworkUpdateThread"
-                ? true : throw new InvalidOperationException(method)));
+    private static SceneObjectControl Control(IEntityBindings bindings, EditHistory history)
+    {
+        var framework = Substitute.For<IFramework>();
+        framework.IsInFrameworkUpdateThread.Returns(true);
+        return new(bindings, new ValueJournal(history), new SameEntity<IPropHandle>(), new SameEntity<IWorldObject>(),
+            history, framework);
+    }
 
     private sealed class SameEntity<TEntity> : IEntityHistoryResolver<TEntity> where TEntity : class
     {
         public TEntity? Resolve(TEntity original) => original;
-    }
-
-    private static T Stub<T>(Func<string, object?[]?, object?> call) where T : class
-    {
-        var proxy = DispatchProxy.Create<T, StubProxy>();
-        ((StubProxy)(object)proxy).Call = call;
-        return proxy;
-    }
-
-    public class StubProxy : DispatchProxy
-    {
-        public Func<string, object?[]?, object?> Call = null!;
-        protected override object? Invoke(MethodInfo? method, object?[]? args) => Call(method!.Name, args);
     }
 }

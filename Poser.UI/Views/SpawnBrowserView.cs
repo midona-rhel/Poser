@@ -169,10 +169,6 @@ public static class SpawnBrowserView
     private const string SearchId = "##spawn-browser-search";
     private const string ListId = "##spawn-browser-list";
 
-    /// <summary>The band under the title bar, which is also FilterPill's own
-    /// natural search height.</summary>
-    private const float SearchBandHeight = 36f;
-
     /// <summary>The tab strip's row above the search, inside the same band:
     /// the pill's own measured height plus one spacing step above and below,
     /// so the strip breathes off the title bar over it and the list under it
@@ -225,14 +221,6 @@ public static class SpawnBrowserView
     private static readonly Func<int, string?> TabHelp =
         static index => index == 0 ? null : TabLabels[index];
 
-    /// <summary>The freeze/pin/close side in the search row.</summary>
-    private const float HeaderButtonSide = 26f;
-
-    /// <summary>How many icons sit right of the search field: the freeze
-    /// toggle, the pin, and the frame's own close. The search field is sized
-    /// around this, so a fourth icon has to be counted here too.</summary>
-    private const int HeaderButtonCount = 3;
-
     /// <summary>The PILL's own height, and the 2px it breathes off each
     /// neighbour — together the pitch the clipper steps at.</summary>
     private const float RowHeight = 28f;
@@ -252,10 +240,6 @@ public static class SpawnBrowserView
     /// <summary>The list breathes against the band above and the footer below.
     /// </summary>
     private const float ListVPad = 4f;
-
-    /// <summary>FilterPill's own left pad; the band's margin tops it up to the
-    /// row content base.</summary>
-    private const float SearchInnerPad = 10f;
 
     private static readonly Action<string> IgnoreQuery = static _ => { };
 
@@ -357,24 +341,10 @@ public static class SpawnBrowserView
             itemHelp: TabHelp);
     }
 
-    /// <summary>The title bar's content: the search field, sized to leave
-    /// the frame's right icon cluster (pin + close) its room.</summary>
-    private static void DrawSearchInTitle(
-        SpawnBrowserViewModel vm, WindowFrameRect bar)
+    private static void DrawSearchInTitle(SpawnBrowserViewModel vm, WindowFrameRect bar)
     {
-        var theme = ActiveTheme;
         float scale = ImGuiHelpers.GlobalScale;
-        float width = bar.Size.X / scale;
-        float pillInset = theme.Scrollbar.GutterWidth * RowBarShare;
-        // The margin makes up FilterPill's own pad, so the search glyph sits
-        // over the row marks and the search text over the labels.
-        float margin = MathF.Max(0f, pillInset + RowPadding - SearchInnerPad);
-        float cluster = theme.Floating.HeaderInset
-            + HeaderButtonSide * HeaderButtonCount
-            + theme.Spacing.Three * HeaderButtonCount;
-        ImGui.SetCursorScreenPos(bar.Min + new Vector2(
-            margin * scale,
-            (bar.Size.Y - SearchBandHeight * scale) * 0.5f));
+        ImGui.SetCursorScreenPos(bar.Min + new Vector2(0, (bar.Size.Y - InspectorStyle.FieldHeight * scale) * 0.5f));
         if (vm.FocusSearch)
         {
             vm.FocusSearch = false;
@@ -387,7 +357,8 @@ public static class SpawnBrowserView
             "Search",
             new ControlStyle
             {
-                Width = UiWidth.Region(width - margin - cluster),
+                Width = UiWidth.Region(bar.Size.X / scale),
+                Height = UiHeight.Fixed(InspectorStyle.FieldHeight),
             });
     }
 
@@ -479,22 +450,8 @@ public static class SpawnBrowserView
         ImGui.SetCursorScreenPos(
             new Vector2(bandMin.X, bandMin.Y + RowPitch * scale));
 
-        // The keyboard highlight wears the selected fill; hover keeps its
-        // own weaker one.
-        if (index == vm.HighlightRow)
-            draw.AddRectFilled(
-                pillMin,
-                pillMin + pillSize,
-                ImGui.ColorConvertFloat4ToU32(
-                    ColorEx.ApplyAlpha(theme.Chrome.SidebarSelected)),
-                theme.Radii.Control * scale);
-        else if (hit.Hovered || hit.Active)
-            draw.AddRectFilled(
-                pillMin,
-                pillMin + pillSize,
-                ImGui.ColorConvertFloat4ToU32(
-                    ColorEx.ApplyAlpha(theme.Chrome.WeakOverlay)),
-                theme.Radii.Control * scale);
+        TreeRowWidgets.DrawChoiceHighlight(pillMin, pillMin + pillSize,
+            index == vm.HighlightRow, hit.Hovered || hit.Active);
 
         float gap = theme.Spacing.Three * scale;
         float x = pillMin.X + RowPadding * scale;

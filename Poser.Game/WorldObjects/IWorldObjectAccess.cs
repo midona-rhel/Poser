@@ -166,10 +166,9 @@ public interface IWorldModelAccess : IWorldNodeAccess
     IReadOnlyList<FurnitureLightState> ReadFurnitureLights(nint address) => [];
     void WriteFurnitureLights(nint address, IReadOnlyList<FurnitureLightState> lights) { }
 
-    /// <summary>Dyes a BG object; null clears to white. False while the
-    /// model has not produced its stain buffer yet — retry next tick.
-    /// </summary>
-    bool WriteBgTint(nint address, System.Numerics.Vector3? tint);
+    /// <summary>Saves the exact stain on the first write. Null restores it.
+    /// Returns false while the model has no stain buffer.</summary>
+    bool WriteBgTint(nint address, Vector3? tint, ref uint? initialStain);
 
     /// <summary>Whether a BG object's model has fully streamed in.</summary>
     bool IsBgReady(nint address);
@@ -320,4 +319,6 @@ public interface IWorldEffectAccess : IWorldNodeAccess
 /// </summary>
 public interface IWorldObjectAccess : IWorldGraphReader, IWorldModelAccess, IWorldEffectAccess
 {
+    /// <summary>Only a complete walk can establish that a borrowed object is gone.</summary>
+    bool GraphComplete { get; }
 }

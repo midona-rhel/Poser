@@ -35,7 +35,7 @@ internal sealed class SceneLoadHistory(
         var replay = options with { ClearExistingScene = false };
         history.Append(new JournalStep(
             $"Load {operation.FileName}",
-            () => Undo(load),
+            () => !workflow.Disposed && !workflow.Busy,
             () => workflow.BeginReplay(path, replay, load).Success)
         {
             RequiredAsset = path,
@@ -43,60 +43,45 @@ internal sealed class SceneLoadHistory(
             // pressing undo twice during a save must not discard the load.
             OnRefusal = () => workflow.Busy ? RefusalAction.Keep : RefusalAction.DropOnRepeat,
             CompleteReplay = (undo, _, _, completed) =>
-            {
-                if (undo)
-                    completed(GestureResult.Ok());
-                else
-                    _ = CompleteRedo(load.Current, workflow.Drain, completed);
-            },
+                _ = Complete(load, undo, completed),
         });
     }
 
-    /// <summary>Reports whether a redo worked once the load it started has
-    /// ended. Reports on the game's main thread, where the undo history
-    /// runs.</summary>
-    private async Task CompleteRedo(
-        SceneOperation operation, Task running, Action<GestureResult> completed)
+    private async Task Complete(SceneLoadReplay load, bool undo, Action<GestureResult> completed)
     {
-        // Never complete inside the redo call itself: history reads a
-        // synchronous completion as the redo's own answer.
-        await Task.Yield();
+        string? failure;
         try
         {
-            await running;
-        }
-        catch (Exception)
-        {
-            // The load's result is published before its task ends, whether
-            // the task ended normally or not.
-        }
-        var result = operation.Committed
-            ? GestureResult.Ok()
-            : GestureResult.Fail(
-                operation.TerminalDetail ?? $"Loading {operation.FileName} again did not complete.");
-        try
-        {
-            await sceneState.OnFramework(() =>
+            if (undo)
             {
-                completed(result);
-                return true;
-            });
+                RetainBindings(load);
+                failure = await rollback.Run(load.Current);
+            }
+            else
+            {
+                var operation = load.Current;
+                await workflow.Drain;
+                failure = operation.Committed ? null
+                    : operation.TerminalDetail ?? $"Loading {operation.FileName} again did not complete.";
+            }
         }
-        catch (Exception)
+        catch (Exception ex) { failure = ex.Message; }
+
+        if (workflow.Disposed) return;
+        await sceneState.OnFramework(() =>
         {
-            // The framework is gone (unload); history goes with it.
-        }
+            completed(failure is null ? GestureResult.Ok() : GestureResult.Fail(failure));
+            return true;
+        });
     }
 
-    private bool Undo(SceneLoadReplay load)
+    private void RetainBindings(SceneLoadReplay load)
     {
-        if (workflow.Disposed || workflow.Busy) return false;
         // Register before removal publishes missing bindings. Both transform
         // patches and group snapshots follow the same replacement on redo.
         foreach (var (key, token) in load.Entities)
             if (historyBinder.ResolveHistoryEntity(token) is { } entity)
                 history.RetainLifecycleEntity(entity, () =>
                     load.Entities.TryGetValue(key, out var current) ? historyBinder.ResolveHistoryEntity(current) : null);
-        return rollback.Run(load.Current) is null;
     }
 }
