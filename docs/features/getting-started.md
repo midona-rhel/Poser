@@ -20,7 +20,7 @@ To pose a single bone, you first select it. There are two ways to do that.
 
 Whichever way you select a bone, the gizmo in the game view moves to it, and from then on it only changes that bone.
 
-The **+** beside **Scene** adds actors, props, lights and cameras. Hover over **Scene** to see actor and bone counts, the frame rate and the build branch when available. **World markers** lets you mark actors, lights, objects and effects in the game view. The number shows how many categories are on. **Library** at the bottom of the sidebar opens your saved poses, scenes, MCDFs and objects. **Settings** sits beside **Library**.
+The **+** beside **Scene** adds actors, props, lights and cameras. Hover over **Scene** to see actor and bone counts, the frame rate and the build branch when available. **World markers** on the toolbar lets you mark actors, lights, objects and effects in the game view. The number shows how many categories are on. **Library** at the bottom of the sidebar opens your saved poses, scenes, MCDFs and objects. **Settings** sits beside **Library**.
 
 ## Scene controls
 

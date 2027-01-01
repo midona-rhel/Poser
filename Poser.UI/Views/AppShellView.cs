@@ -411,49 +411,12 @@ public static class AppShellView
         var theme = ActiveTheme;
         float height = SidebarStyle.LibraryHeight;
         float gap = theme.Page.ActionGap;
-        float top = max.Y - (height + theme.Controls.WorkspaceHeight + 3f * gap) * s;
+        float top = max.Y - (height + 2f * gap) * s;
         vm.Retained.Sidebar.Draw(vm, min, new Vector2(max.X - min.X, top - min.Y));
         dl.AddRectFilled(new Vector2(min.X, top), new Vector2(max.X, top + s), U32(BorderSecondary));
 
-        float x = min.X + inset * s;
-        float y = top + gap * s;
-        float side = theme.Controls.WorkspaceHeight;
-        const string menu = "##scene-world-markers";
-        int active = 0;
-        foreach (var category in vm.WorldClasses)
-            if (category.On) active++;
-        string label = active == 0 ? "World markers" : $"World markers ({active})";
-        float buttonWidth = MeasureButton("World markers (4)", ControlStyle.Workspace).X / s
-            + theme.Controls.SmallIconSize + gap;
-        if (vm.BranchLabel.Length == 0) buttonWidth = (max.X - min.X) / s - 2f * inset;
-        ImGui.SetCursorScreenPos(new Vector2(x, y));
-        bool pressed = IconTextButton("##marker-toggle", active == 0 ? "eye-off" : "eye", label,
-            new Vector2(buttonWidth, side), null, "Choose which objects to mark in the game view.");
-        if (pressed || FloatingMenu.IsOpen(menu))
-        {
-            var items = new ContextMenuItem[vm.WorldClasses.Count];
-            for (int i = 0; i < items.Length; i++)
-            {
-                var category = vm.WorldClasses[i];
-                items[i] = new ContextMenuItem(category.Label, category.Icon,
-                    shortcut: category.On ? "On" : "Off", keepOpen: true,
-                    help: category.On ? category.HideHelp : category.ShowHelp);
-            }
-            if (pressed)
-                FloatingMenu.Open(menu, new Vector2(x, y + side * s), items, FloatingMenu.MeasureWidth(items));
-            else FloatingMenu.Refresh(menu, items);
-            int clicked = FloatingMenu.Draw(menu);
-            if (clicked >= 0) vm.OnWorldClassToggle?.Invoke(clicked);
-        }
-        x += buttonWidth * s;
-        float remaining = max.X - inset * s - x - gap * s;
-        if (remaining > 0 && vm.BranchLabel.Length > 0)
-            TextInBand(new Vector2(x + gap * s, y), new Vector2(remaining, side * s),
-                vm.BranchLabel, new TextStyle { Size = theme.Typography.CaptionSize, Color = theme.TextMuted },
-                TextConstraint.Truncate(remaining));
-
         float width = ((max.X - min.X) / s - 2f * inset - gap) * 0.5f;
-        var at = new Vector2(min.X + inset * s, y + (side + gap) * s);
+        var at = new Vector2(min.X + inset * s, top + gap * s);
         if (vm.OnLibrary is { } openLibrary)
         {
             ImGui.SetCursorScreenPos(at);
@@ -758,6 +721,36 @@ public static class AppShellView
                     tools.Active(KeybindRegistry.Physics) ? "Physics On" : "Physics Off",
                     new Vector2(physicsWidth / s, controlHeight), null, ToolHelp[KeybindRegistry.Physics]))
                 vm.OnTool?.Invoke(KeybindRegistry.Physics);
+        }
+        const string markerMenu = "##scene-world-markers";
+        int active = 0;
+        foreach (var category in vm.WorldClasses)
+            if (category.On) active++;
+        string markerLabel = active == 0 ? "World markers" : $"World markers ({active})";
+        float buttonWidth = MeasureButton("World markers (4)", ControlStyle.Workspace).X / s
+            + theme.Controls.SmallIconSize + gap;
+        var marker = Place(buttonWidth * s) + new Vector2(0, (row - controlHeight * s) / 2);
+        if (draw)
+        {
+            ImGui.SetCursorScreenPos(marker);
+            bool pressed = IconTextButton("##marker-toggle", active == 0 ? "eye-off" : "eye", markerLabel,
+                new Vector2(buttonWidth, controlHeight), null, "Choose which objects to mark in the game view.");
+            if (pressed || FloatingMenu.IsOpen(markerMenu))
+            {
+                var items = new ContextMenuItem[vm.WorldClasses.Count];
+                for (int i = 0; i < items.Length; i++)
+                {
+                    var category = vm.WorldClasses[i];
+                    items[i] = new ContextMenuItem(category.Label, category.Icon,
+                        shortcut: category.On ? "On" : "Off", keepOpen: true,
+                        help: category.On ? category.HideHelp : category.ShowHelp);
+                }
+                if (pressed)
+                    FloatingMenu.Open(markerMenu, marker + new Vector2(0, controlHeight * s), items, FloatingMenu.MeasureWidth(items));
+                else FloatingMenu.Refresh(markerMenu, items);
+                int clicked = FloatingMenu.Draw(markerMenu);
+                if (clicked >= 0) vm.OnWorldClassToggle?.Invoke(clicked);
+            }
         }
         var labelStyle = new TextStyle { Size = theme.Typography.LabelSize, Color = theme.TextMuted };
         foreach (var (label, group) in ToolGroups)
