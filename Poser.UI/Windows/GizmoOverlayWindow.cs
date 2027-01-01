@@ -603,8 +603,15 @@ public class GizmoOverlayWindow : Window
         _beginSuppressed = ImGui.IsMouseDown(ImGuiMouseButton.Left);
     }
 
-    /// <summary>Draws the gizmo for the selection and handles dragging it.</summary>
-    private void DrawWorldGizmo(GizmoTargetType targetType, bool occluded)
+    // A limb press explicitly grabs the joint it selects. Ordinary selection presses
+    // still wait for a second click on the gizmo.
+    internal void GrabLimb()
+    {
+        if (IsOpen && _gesture == null && _gazeGesture == null && SelectionHandlesShown())
+            DrawWorldGizmo(GizmoTargetType.Bone, false, grabLimb: true);
+    }
+
+    private void DrawWorldGizmo(GizmoTargetType targetType, bool occluded, bool grabLimb = false)
     {
         if (EffectiveSelection() is not { } selection)
             return;
@@ -623,7 +630,7 @@ public class GizmoOverlayWindow : Window
             // keeps its gizmo whatever the overlay shows. With it off, hiding
             // the bone, or the whole armature when that option is set,
             // removes the gizmo. A running drag carries on either way.
-            if (!GizmoConfig.KeepGizmoWhenBonesHidden && _gesture == null)
+            if (!grabLimb && !GizmoConfig.KeepGizmoWhenBonesHidden && _gesture == null)
             {
                 if (!_presentation.IsVisible(primaryBoneId))
                     return;
@@ -698,7 +705,7 @@ public class GizmoOverlayWindow : Window
 
         // With Parent chosen, the rings sit on the joint above the bone, where
         // a drag will turn it around.
-        Vector3? restPivot = isBone && gesture == null
+        Vector3? restPivot = !grabLimb && isBone && gesture == null
             ? _transformEditing.ParentPivotFor(primaryBone!.Value)
             : null;
 
@@ -744,6 +751,15 @@ public class GizmoOverlayWindow : Window
 
         var io = ImGui.GetIO();
         var mouse = io.MousePos;
+        if (grabLimb)
+        {
+            if (layout != null)
+                BeginGesture(new(new(WorldHandleKind.TranslateCenter, 0), 0, null), layout,
+                    targetType, targets, primaryBone, tool, orientation, pivotChoice,
+                    pivotWorld, currentTransform, modelMatrix, actorRotation,
+                    translateFrame, scaleFrame, ringFrame, mouse);
+            return;
+        }
         WorldHandleHit? hover = null;
         // A window over the pointer prevents new grabs but does not stop a drag.
         if (gesture == null && layout != null && !occluded)
