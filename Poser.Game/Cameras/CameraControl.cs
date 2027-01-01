@@ -63,15 +63,13 @@ public sealed class CameraControl : ICameraControl
         return camera.Dolly;
     }
 
-    public Outcome DollyZoom(CameraId id, float offset, DollyFrame? start = null)
+    public Outcome DollyZoom(CameraId id, float offset, DollyFrame start)
     {
         if (Read(id) is not { CanDollyZoom: true } view || Resolve(id) is not VirtualCamera camera)
             return Outcome.Fail("Choose a live, unlocked perspective camera and unpin its position.");
 
-        if ((start ?? CaptureDolly(id, new Vector2(0.5f))) is not { } frame)
-            return Outcome.Fail("Point at a visible surface to set the dolly distance.");
         return _values.Set(id, CameraProperties.DollyZoom,
-            frame.Zoom(camera.ViewBack, view.BaseFoV, offset, view.ZoomLimits));
+            start.Zoom(camera.ViewBack, view.BaseFoV, offset, view.ZoomLimits));
     }
 
     public void Seal() => _values.Seal();
