@@ -677,45 +677,30 @@ public static class AppShellView
             var line = start + new Vector2(0, top);
             ImGui.GetWindowDrawList().AddLine(line, line + new Vector2(widest, 0), U32(theme.FormSeparator), s);
         }
-        float controlHeight = theme.Controls.WorkspaceHeight;
-        float menusWidth = 0;
-        foreach (var label in Menus)
-            menusWidth += MeasureButton(label, ControlStyle.Workspace).X;
-        var menuPos = Place(menusWidth) + new Vector2(0, (row - controlHeight * s) / 2);
-        if (draw)
+        Segments("##toolbar-menus", Menus, -1, index =>
+            vm.OnMenu?.Invoke(Menus[index], new Vector2(ImGui.GetItemRectMin().X, ImGui.GetItemRectMax().Y)));
+
+        var offset = new Vector2(0, (row - side * s) / 2);
+        var physics = Place(step + side * s) + offset;
+        var marker = physics + new Vector2(step, 0);
+        bool ToolButton(Vector2 at, TablerIcon icon, string id, string help)
         {
-            foreach (var label in Menus)
-            {
-                ImGui.SetCursorScreenPos(menuPos);
-                if (Button(label, style: ControlStyle.Workspace))
-                    vm.OnMenu?.Invoke(label, menuPos + new Vector2(0, controlHeight * s));
-                menuPos.X += MeasureButton(label, ControlStyle.Workspace).X;
-            }
+            ImGui.SetCursorScreenPos(at);
+            return IconTextButton(id, Tabler.NameFor(icon), "", new Vector2(side), null, help);
         }
-        float physicsWidth = MeasureButton("Physics Off", ControlStyle.Workspace).X
-            + (theme.Controls.SmallIconSize + theme.Page.ActionGap) * s;
-        var physics = Place(physicsWidth) + new Vector2(0, (row - controlHeight * s) / 2);
-        if (draw && tools != null)
-        {
-            ImGui.SetCursorScreenPos(physics);
-            if (IconTextButton("##scene-physics", "atom",
-                    tools.Active(KeybindRegistry.Physics) ? "Physics On" : "Physics Off",
-                    new Vector2(physicsWidth / s, controlHeight), null, ToolHelp[KeybindRegistry.Physics]))
-                vm.OnTool?.Invoke(KeybindRegistry.Physics);
-        }
+
         const string markerMenu = "##scene-world-markers";
-        int active = 0;
-        foreach (var category in vm.WorldClasses)
-            if (category.On) active++;
-        string markerLabel = active == 0 ? "World markers" : $"World markers ({active})";
-        float buttonWidth = MeasureButton("World markers (4)", ControlStyle.Workspace).X / s
-            + theme.Controls.SmallIconSize + gap;
-        var marker = Place(buttonWidth * s) + new Vector2(0, (row - controlHeight * s) / 2);
-        if (draw)
+        if (tools != null)
         {
-            ImGui.SetCursorScreenPos(marker);
-            bool pressed = IconTextButton("##marker-toggle", active == 0 ? "eye-off" : "eye", markerLabel,
-                new Vector2(buttonWidth, controlHeight), null, "Choose which objects to mark in the game view.");
+            if (ToolButton(physics, TablerIcon.Atom, "##scene-physics", tools.Active(KeybindRegistry.Physics)
+                    ? "Physics is on. Click to pause scene physics." : "Physics is off. Click to resume scene physics."))
+                vm.OnTool?.Invoke(KeybindRegistry.Physics);
+
+            int active = 0;
+            foreach (var category in vm.WorldClasses)
+                if (category.On) active++;
+            bool pressed = ToolButton(marker, active == 0 ? TablerIcon.EyeOff : TablerIcon.Eye, "##marker-toggle",
+                $"World markers ({active} categories on). Choose which objects to mark in the game view.");
             if (pressed || FloatingMenu.IsOpen(markerMenu))
             {
                 var items = new ContextMenuItem[vm.WorldClasses.Count];
@@ -727,36 +712,23 @@ public static class AppShellView
                         help: category.On ? category.HideHelp : category.ShowHelp);
                 }
                 if (pressed)
-                    FloatingMenu.Open(markerMenu, marker + new Vector2(0, controlHeight * s), items, FloatingMenu.MeasureWidth(items));
+                    FloatingMenu.Open(markerMenu, marker + new Vector2(0, side * s), items, FloatingMenu.MeasureWidth(items));
                 else FloatingMenu.Refresh(markerMenu, items);
                 int clicked = FloatingMenu.Draw(markerMenu);
                 if (clicked >= 0) vm.OnWorldClassToggle?.Invoke(clicked);
             }
         }
-        float toolWidth = MeasureButton("Reflections", ControlStyle.Workspace).X
-            + (theme.Controls.SmallIconSize + theme.Page.ActionGap) * s;
-        var pos = Place((toolWidth + gap * s) * ActionContext.ActorTools.Count - gap * s)
-            + new Vector2(0, (row - controlHeight * s) / 2);
+        var pos = Place(step * ActionContext.ActorTools.Count - theme.Spacing.Two * s) + offset;
         if (tools != null)
         {
             foreach (var id in tools.SelectionTools)
             {
                 if (!tools.Allows(id)) continue;
-                var (label, glyph) = QuickActions.Presentation(id);
-                bool pause = id == KeybindRegistry.Playback && tools.Active(id);
-                label = id switch
-                {
-                    KeybindRegistry.Playback => pause ? "Pause" : "Play",
-                    KeybindRegistry.GeneratePhysics => "Colliders",
-                    KeybindRegistry.Center => "Center",
-                    _ => label,
-                };
-                var icon = pause ? TablerIcon.PlayerPause : glyph!.Value;
-                ImGui.SetCursorScreenPos(pos);
-                if (IconTextButton("##tool-" + id, Tabler.NameFor(icon), label,
-                        new Vector2(toolWidth / s, controlHeight), null, ToolHelp[id]))
+                var icon = id == KeybindRegistry.Playback && tools.Active(id)
+                    ? TablerIcon.PlayerPause : QuickActions.Presentation(id).Icon!.Value;
+                if (ToolButton(pos, icon, "##tool-" + id, ToolHelp[id]))
                     vm.OnTool?.Invoke(id);
-                pos.X += toolWidth + gap * s;
+                pos.X += step;
             }
         }
         return new Vector2(widest + 2f * inset, top + row);
