@@ -164,10 +164,6 @@ public sealed class AppShellViewModel
     public bool AnimationOn;
     public bool AnimationAvailable;
 
-    /// <summary>Physics has no availability twin: the freeze is one
-    /// process-global patch, so its switch is live under every selection and
-    /// under none.</summary>
-
     public bool CanUndo = true;
     public bool CanRedo;
 
@@ -681,8 +677,9 @@ public static class AppShellView
             vm.OnMenu?.Invoke(Menus[index], new Vector2(ImGui.GetItemRectMin().X, ImGui.GetItemRectMax().Y)));
 
         var offset = new Vector2(0, (row - side * s) / 2);
-        var physics = Place(step + side * s) + offset;
-        var marker = physics + new Vector2(step, 0);
+        float physicsWidth = SwitchWidth("Physics", s);
+        var physics = Place(physicsWidth + gap + side * s);
+        var marker = physics + new Vector2(physicsWidth + gap, 0) + offset;
         bool ToolButton(Vector2 at, TablerIcon icon, string id, string help)
         {
             ImGui.SetCursorScreenPos(at);
@@ -692,9 +689,10 @@ public static class AppShellView
         const string markerMenu = "##scene-world-markers";
         if (tools != null)
         {
-            if (ToolButton(physics, TablerIcon.Atom, "##scene-physics", tools.Active(KeybindRegistry.Physics)
-                    ? "Physics is on. Click to pause scene physics." : "Physics is off. Click to resume scene physics."))
-                vm.OnTool?.Invoke(KeybindRegistry.Physics);
+            ActionBar("scene-physics", physics, new Vector2(physicsWidth, row),
+                bar => bar.Switch("Physics", tools.Active(KeybindRegistry.Physics),
+                    _ => vm.OnTool?.Invoke(KeybindRegistry.Physics), "Toggle physics for the whole scene"),
+                separator: ActionBarSeparator.None);
 
             int active = 0;
             foreach (var category in vm.WorldClasses)
