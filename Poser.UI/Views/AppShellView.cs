@@ -716,12 +716,19 @@ public static class AppShellView
                 if (clicked >= 0) vm.OnWorldClassToggle?.Invoke(clicked);
             }
         }
-        var pos = Place(step * ActionContext.ActorTools.Count - theme.Spacing.Two * s) + offset;
+        int slots = ActionContext.CameraTools.Count + ActionContext.ActorTools.Count;
+        var pos = Place(step * slots - theme.Spacing.Two * s) + offset;
         if (tools != null)
         {
-            foreach (var id in tools.SelectionTools)
+            DrawTools(ActionContext.CameraTools);
+            DrawTools(tools.SelectionTools);
+        }
+
+        void DrawTools(IReadOnlyList<string> actions)
+        {
+            foreach (var id in actions)
             {
-                if (!tools.Allows(id)) continue;
+                if (!tools!.Allows(id)) continue;
                 var icon = id == KeybindRegistry.Playback && tools.Active(id)
                     ? TablerIcon.PlayerPause : QuickActions.Presentation(id).Icon!.Value;
                 if (ToolButton(pos, icon, "##tool-" + id, ToolHelp[id]))

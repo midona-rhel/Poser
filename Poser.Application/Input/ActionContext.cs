@@ -32,8 +32,7 @@ public sealed class ActionContext(SceneSession scene, ICameraControl cameras,
             SceneEntityKind.Actor => ActorTools,
             SceneEntityKind.Bone => IkTools,
             SceneEntityKind.Light => LightTools,
-            SceneEntityKind.Camera when scene.Selection.Primary?.Camera == Live?.Id => CameraTools,
-            null => CameraTools,
+            SceneEntityKind.Camera or null => [],
             _ => MixedTools,
         };
 
