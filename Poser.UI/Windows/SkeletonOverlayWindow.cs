@@ -33,6 +33,12 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
     private readonly EditorState _editorState;
     private readonly SkeletonOverlayPresentation _presentation;
     private readonly GizmoOverlayWindow _gizmo;
+    private readonly Application.Transforms.ValueJournal _values;
+    private readonly UserNotices _notices;
+    private BendGuide? _bend;
+    private sealed record BendDrag(BendGuide Start, Controls.WorldGizmoProjection Projection,
+        Vector3 Grab, Matrix4x4 Inverse);
+    private BendDrag? _bendDrag;
     private readonly Controls.ManipulationState _manipulation;
     private readonly Controls.BonePick _bonePick;
     private readonly FrameProfiler _profiler;
@@ -179,7 +185,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         public readonly Dictionary<BoneId, int> Index = new(source.Count);
         public readonly int[] Parents = new int[source.Count];
         public readonly bool[] Visible = new bool[source.Count];
-        public int[]? LimbMarkers;
+        public Limb[]? LimbMarkers;
         public int? Version;
     }
 
@@ -391,6 +397,8 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         EditorState editorState,
         SkeletonOverlayPresentation presentation,
         GizmoOverlayWindow gizmo,
+        Application.Transforms.ValueJournal values,
+        UserNotices notices,
         Application.Posing.IIkConfigurationPort ikPort,
         WorldAdoptionSource adoption,
         Application.Scene.SceneGroups groups,
@@ -419,6 +427,8 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         _editorState = editorState;
         _presentation = presentation;
         _gizmo = gizmo;
+        _values = values;
+        _notices = notices;
         _ikPort = ikPort;
         _poseInteraction = poseInteraction;
         _adoption = adoption;
@@ -489,12 +499,35 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
     internal void PumpInteraction(bool hidden)
     {
         _bonePick.Pump(IsOpen && !hidden);
+        if (_bendDrag is { } drag)
+        {
+            bool cancel = hidden || !IsOpen || !_presentation.ShowLimbHandles
+                || _selection.Primary?.Bone != drag.Start.Endpoint || ImGui.IsKeyPressed(ImGuiKey.Escape);
+            if (cancel || !ImGui.IsMouseDown(ImGuiMouseButton.Left))
+            {
+                if (cancel) SetSwivel(drag.Start.Endpoint, drag.Start.Swivel);
+                _values.Seal();
+                _bendDrag = null;
+            }
+            else
+            {
+                _manipulation.HoldDrag();
+                if (drag.Projection.RayPlane(ImGui.GetMousePos(), drag.Projection.Pivot,
+                    drag.Projection.ViewDirection) is { } hit)
+                {
+                    var offset = Vector3.TransformNormal(hit - drag.Grab, drag.Inverse);
+                    SetSwivel(drag.Start.Endpoint, drag.Start.Angle(drag.Start.Offset + offset));
+                }
+            }
+        }
         if (!_bonePick.Active)
             _pressedWorldTarget = null;
     }
 
     internal void EndSession()
     {
+        _bend = null;
+        _bendDrag = null;
         _presentation.ShowLimbHandles = false;
         _boneCaches.Clear();
         _bonePick.Cancel();
@@ -906,11 +939,11 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
             }
             // Include the markers in the normal pose read, then remove any extra bones
             // before building the list used for picking and skeleton lines.
-            ReadOnlySpan<int> markers = markSlot ? cache.LimbMarkers ??= IkCommands.LimbMarkers(descriptors) : [];
+            ReadOnlySpan<Limb> markers = markSlot ? cache.LimbMarkers ??= IkCommands.LimbMarkers(descriptors) : [];
             for (int i = 0; i < markers.Length; i++)
             {
-                markerOnly[i] = !placed[markers[i]];
-                placed[markers[i]] = true;
+                markerOnly[i] = !placed[markers[i].End];
+                placed[markers[i].End] = true;
             }
             _viewport.ReadBonePositions(slotSkeleton.Id, descriptors, placed.AsSpan(0, count), world.AsSpan(0, count));
             for (int b = 0; b < count; b++)
@@ -929,7 +962,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
             }
             for (int i = 0; i < markers.Length; i++)
             {
-                int b = markers[i];
+                int b = markers[i].End;
                 if (!placed[b]) continue;
                 var id = descriptors[b].Id;
                 float radius = _gizmo.LimbHandleRadius;
@@ -941,6 +974,13 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
                     hoveredLimb = id;
                 }
                 DrawLimbHandle(drawList, id, screen[b], radius, selectedMask[b], hovered);
+                if (selectedMask[b] && _selection.Primary?.Bone == id &&
+                    DrawBendGuide(drawList, markers[i], descriptors, modelMatrix, world[b], radius,
+                        !pointerBlocked && !_popupOpen))
+                {
+                    pointerBlocked = true;
+                    hoveredLimb = null;
+                }
                 if (markerOnly[i]) placed[b] = false;
             }
             for (int b = 0; b < count; b++)
@@ -1916,6 +1956,50 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
             _selection.Toggle(id);
         else
             _selection.Select(id);
+    }
+
+    private void SetSwivel(BoneId endpoint, float angle)
+    {
+        var target = TransformTargetId.ForBone(endpoint);
+        if (_ikPort.Get(target) is { Enabled: true } config)
+            _notices.Report(_ikPort.Adjust(target, config with { SwivelDegrees = angle }), "Swivel");
+    }
+
+    private bool DrawBendGuide(ImDrawListPtr draw, Limb limb, IReadOnlyList<BoneDescriptor> bones,
+        Matrix4x4 model, Vector3 tip, float radius, bool canGrab)
+    {
+        var id = bones[limb.End].Id;
+        if (_ikPort.Get(TransformTargetId.ForBone(id)) is not { Enabled: true,
+                Solver: Domain.Posing.IkSolver.TwoJoint } config
+            || _viewport.GetBoneModelTransform(bones[limb.Root].Id) is not { } root
+            || _viewport.GetBoneModelTransform(bones[limb.Bend].Id) is not { } joint
+            || !Matrix4x4.Invert(model, out var inverse)) return false;
+        _bend = BendGuide.Fit(id, root.Position, joint.Position, Vector3.Transform(tip, inverse),
+            Vector3.Transform(config.HingeAxis, joint.Rotation), config.SwivelDegrees, _bend);
+        if (_bend is not { } guide) return false;
+        var point = Vector3.Transform(joint.Position + guide.Offset, model);
+        if (!_cameraService.TryGetProjection(out var view) || !view.Project(point, out var center)
+            || !view.Project(Vector3.Transform(joint.Position, model), out var origin)) return false;
+        center += ImGui.GetMainViewport().Pos;
+        origin += ImGui.GetMainViewport().Pos;
+        var mouse = ImGui.GetMousePos();
+        bool hover = canGrab && Vector2.Distance(center, mouse) <= radius;
+        uint tint = hover || _bendDrag != null ? HoveredBoneColor : SelectedBoneColor;
+        draw.AddLine(origin, center, tint, ImGuiHelpers.GlobalScale);
+        draw.AddCircleFilled(center, radius, OutlineColor, 4);
+        draw.AddCircle(center, radius, tint, 4, 2 * ImGuiHelpers.GlobalScale);
+        if (!hover && _bendDrag == null) return false;
+        ImGui.GetIO().WantCaptureMouse = true;
+        ImGui.SetNextFrameWantCaptureMouse(true);
+        _manipulation.HoldPointer();
+        if (hover && ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !Interactive.Blocked
+            && Controls.WorldGizmoProjection.Create(_cameraService, ImGui.GetIO().DisplaySize, point, radius) is { } projection
+            && projection.RayPlane(mouse, point, projection.ViewDirection) is { } grab)
+        {
+            _values.Seal();
+            _bendDrag = new(guide, projection, grab, inverse);
+        }
+        return true;
     }
 
     private void DrawLimbHandle(ImDrawListPtr draw, BoneId bone, Vector2 center, float radius,

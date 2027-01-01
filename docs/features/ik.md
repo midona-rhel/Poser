@@ -10,6 +10,8 @@ Turn on **Limb handles** under **Actor**. Circles mark wrists and rounded square
 
 Click a handle to select its bone. Turn on **Live IK** for that limb or use **Enable all**, then drag a handle to move it in the camera plane. Press Escape during a drag to cancel. Release to finish one undo step. To rotate a forearm or shin directly, turn off **Live IK** or use **Bake** first. Hiding the handles leaves IK and Bake available.
 
+With **Two Joint** and **Live IK** on, select a wrist or ankle to show a diamond beside the elbow or knee. Drag the diamond to adjust **Swivel**. For example, to turn a knee outward, select its ankle and drag the diamond toward the outside of the leg. The foot stays in place. If the leg is straight, bend it slightly to see the direction.
+
 ## Solvers
 
 - **Two Joint** is for arms and legs, and is only offered on a hand or foot. Hands and feet start on it.
