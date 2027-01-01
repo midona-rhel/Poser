@@ -1,156 +1,83 @@
 using System;
-using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
-using System.Numerics;
-using Dalamud.Bindings.ImGui;
-using Dalamud.Interface.Utility;
-using Dalamud.Interface.Windowing;
-using Poser.Application.Scene;
-using Poser.Application.Selection;
+using Poser.Application.Input;
 using Poser.Domain.Identity;
-using Poser.Domain.Presentation;
-using Poser.Domain.Scene;
-using Poser.Domain.Transforms;
-using Poser.Domain.Companions;
-using Poser.UI.Controls;
 using Poser.UI.Views;
 using Poser.UI.Widgets;
 
 namespace Poser.UI;
 
-/// <summary>The burger menu and the shell commands it issues.</summary>
 public partial class MainWindow
 {
-    /// <summary>The titlebar burger menu, anchored under its own button.</summary>
     private void DrawShellMenu()
     {
-        BuildShellMenu();
-        if (_shellMenuOpenRequested)
+        const string id = "##toolbar-menu";
+        if (_pendingMenu is { } menu)
         {
-            _shellMenuOpenRequested = false;
-            FloatingMenu.Open(
-                "##shell-burger-menu",
-                _shellMenuAnchor,
-                _shellMenuItems,
-                FloatingMenu.MeasureWidth(_shellMenuItems));
+            _pendingMenu = null;
+            _shellMenuItems = MenuItems(menu);
+            FloatingMenu.Open(id, _shellMenuAnchor, _shellMenuItems, FloatingMenu.MeasureWidth(_shellMenuItems));
         }
-        FloatingMenu.Refresh("##shell-burger-menu", _shellMenuItems);
-        int clicked = FloatingMenu.Draw("##shell-burger-menu");
-        if (clicked >= 0 && clicked < _shellMenuItems.Length)
-            InvokeShellCommand((ShellCommand)clicked);
-        int subClicked = FloatingMenu.ConsumeSubmenuClick(
-            out int subParent);
-        if (subClicked >= 0 && subParent >= 0
-            && subParent < _shellMenuItems.Length)
-            InvokeShellSubmenu((ShellCommand)subParent, subClicked);
+        if (!FloatingMenu.IsOpen(id)) return;
+        int clicked = FloatingMenu.Draw(id);
+        if (clicked >= 0) _shellMenuItems[clicked].OnInvoke?.Invoke();
+        int child = FloatingMenu.ConsumeSubmenuClick(out int parent);
+        if (child >= 0 && parent >= 0)
+            _shellMenuItems[parent].SubmenuItems![child].OnInvoke?.Invoke();
     }
 
-    /// <summary>Updates the shell menu when its visible state changes.</summary>
-    private void BuildShellMenu()
+    private ContextMenuItem[] MenuItems(string menu)
     {
-        // Pose-file commands need the selected actor's skeleton.
-        bool poseTarget = SelectedSkeleton() != null;
-        var poseActor = _selection.PrimaryActor;
-        if (_shellMenuRowsBuilt && poseTarget == _shellMenuPoseTarget && poseActor == _shellMenuActor)
-            return;
-        _shellMenuRowsBuilt = true;
-        _shellMenuPoseTarget = poseTarget;
-        _shellMenuActor = poseActor;
-        var items = _shellMenuItems;
-        items[(int)ShellCommand.ShowLibrary] =
-            new ContextMenuItem("Library", TablerIcon.LayoutGrid);
-        items[(int)ShellCommand.OpenSpawn] =
-            new ContextMenuItem("Add to scene", TablerIcon.Plus);
-        items[(int)ShellCommand.Pose] =
-            new ContextMenuItem(
-                "Pose", TablerIcon.Walk, disabled: !poseTarget,
-                submenuItems:
-                [
-                    new ContextMenuItem("Import", TablerIcon.Download),
-                    new ContextMenuItem("Import from clipboard", TablerIcon.Copy),
-                    new ContextMenuItem("Export", TablerIcon.Upload),
-                    new ContextMenuItem("Auto-saves", TablerIcon.DeviceFloppy),
-                ]);
-        items[(int)ShellCommand.Scene] =
-            new ContextMenuItem(
-                "Scene files", TablerIcon.Movie,
-                submenuItems:
-                [
-                    new ContextMenuItem("Load from file…", TablerIcon.Folder),
-                    new ContextMenuItem("Save to file…", TablerIcon.DeviceFloppy),
-                    new ContextMenuItem("Save to library…", TablerIcon.Upload),
-                ]);
-        items[(int)ShellCommand.LayoutSeparator] = ContextMenuItem.Separator;
-        items[(int)ShellCommand.Environment] = new("Environment", TablerIcon.Sun);
-        items[(int)ShellCommand.SceneTree] = new("Scene", TablerIcon.LayoutSidebarLeft);
-        items[(int)ShellCommand.Inspector] = new("Inspector", TablerIcon.LayoutSidebarRight);
-        items[(int)ShellCommand.Pose].SubmenuItems![2].SubmenuItems =
-            _poseFileSection.BuildExportSubmenu(poseActor);
-        items[(int)ShellCommand.SettingsSeparator] = ContextMenuItem.Separator;
-        items[(int)ShellCommand.ReportIssue] =
-            new ContextMenuItem("Report an issue", TablerIcon.Bug);
-        items[(int)ShellCommand.OpenSettings] =
-            new ContextMenuItem("Settings", TablerIcon.Settings);
-    }
-
-    /// <summary>Runs one row of a burger submenu, routed by its parent.</summary>
-    private void InvokeShellSubmenu(ShellCommand parent, int index)
-    {
-        switch (parent)
+        var tools = _vm.Tools?.Invoke();
+        ContextMenuItem Tool(string action)
         {
-            case ShellCommand.Pose:
-                if (_selection.PrimaryActor is not { } actorId)
-                    return;
-                switch (index)
-                {
-                    case 0:
-                        _poseFileSection.RequestImportMenu(actorId);
-                        break;
-                    case 1:
-                        _poseFileSection.ImportFromClipboard(actorId);
-                        break;
-                    case 3:
-                        _poseFileSection.OpenAutoSaves(actorId);
-                        break;
-                }
-                break;
-            case ShellCommand.Scene:
-                if (index == 0) _scenePane.OpenLoad();
-                else if (index == 1) _scenePane.OpenSave();
-                else if (index == 2) _scenePane.RequestLibrarySave();
-                break;
+            var (label, icon) = QuickActions.Presentation(action);
+            return new(label, icon ?? TablerIcon.Circle, disabled: tools?.Allows(action) != true)
+            {
+                OnInvoke = () => _vm.OnTool?.Invoke(action),
+            };
         }
-    }
 
-    /// <summary>Runs a top-level menu command using the current window state.</summary>
-    private void InvokeShellCommand(ShellCommand command)
-    {
-        switch (command)
+        return menu switch
         {
-            case ShellCommand.ShowLibrary:
-                ShowLibrary();
-                break;
-            case ShellCommand.OpenSpawn:
-                // The menu anchor is also the spawn browser's anchor.
-                OnSpawnBrowserRequested?.Invoke(
-                    _shellMenuAnchor, SpawnBrowserTab.All);
-                break;
-            case ShellCommand.Environment:
-                _vm.OnEnvironment?.Invoke();
-                break;
-            case ShellCommand.SceneTree:
-                _vm.OnShowScene?.Invoke();
-                break;
-            case ShellCommand.Inspector:
-                _vm.OnShowInspector?.Invoke();
-                break;
-            case ShellCommand.ReportIssue:
-                _issueReport.Open();
-                break;
-            case ShellCommand.OpenSettings:
-                OnSettingsRequested?.Invoke();
-                break;
+            "File" =>
+            [
+                new("Library", TablerIcon.LayoutGrid) { OnInvoke = () => ShowLibrary() },
+                new("Add to scene", TablerIcon.Plus) { OnInvoke = () => OnSpawnBrowserRequested?.Invoke(_shellMenuAnchor, SpawnBrowserTab.All) },
+                new("Pose", TablerIcon.Walk, disabled: SelectedSkeleton() == null, submenuItems:
+                [
+                    new("Import", TablerIcon.Download) { OnInvoke = () => WithActor(actor => _poseFileSection.RequestImportMenu(actor)) },
+                    new("Import from clipboard", TablerIcon.Copy) { OnInvoke = () => WithActor(actor => _poseFileSection.ImportFromClipboard(actor)) },
+                    new("Export", TablerIcon.Upload, submenuItems: _poseFileSection.BuildExportSubmenu(_selection.PrimaryActor)),
+                    new("Auto-saves", TablerIcon.DeviceFloppy) { OnInvoke = () => WithActor(actor => _poseFileSection.OpenAutoSaves(actor)) },
+                ]),
+                new("Scene files", TablerIcon.Movie, submenuItems:
+                [
+                    new("Load from file…", TablerIcon.Folder) { OnInvoke = () => _scenePane.OpenLoad() },
+                    new("Save to file…", TablerIcon.DeviceFloppy) { OnInvoke = () => _scenePane.OpenSave() },
+                    new("Save to library…", TablerIcon.Upload) { OnInvoke = () => _scenePane.RequestLibrarySave() },
+                ]),
+                ContextMenuItem.Separator,
+                new("Environment", TablerIcon.Sun) { OnInvoke = _vm.OnEnvironment },
+                new("Report an issue", TablerIcon.Bug) { OnInvoke = () => _issueReport.Open() },
+                new("Settings", TablerIcon.Settings) { OnInvoke = _vm.OnSettings },
+            ],
+            "Edit" =>
+            [
+                new("Undo", TablerIcon.ArrowBackUp, _vm.UndoShortcut, disabled: !_vm.CanUndo) { OnInvoke = _vm.OnUndo },
+                new("Redo", TablerIcon.ArrowBackUp, _vm.RedoShortcut, disabled: !_vm.CanRedo) { OnInvoke = _vm.OnRedo },
+                Tool("Deselect"),
+            ],
+            "Actor" => ActionContext.ActorTools.Select(Tool).ToArray(),
+            "Camera" => ActionContext.CameraTools.Select(Tool).ToArray(),
+            "IK" => ActionContext.IkTools.Select(Tool).ToArray(),
+            "Light" => ActionContext.LightTools.Select(Tool).ToArray(),
+            _ => throw new ArgumentOutOfRangeException(nameof(menu)),
+        };
+
+        void WithActor(Action<ActorId> run)
+        {
+            if (_selection.PrimaryActor is { } actor) run(actor);
         }
     }
 }

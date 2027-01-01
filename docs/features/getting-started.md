@@ -26,7 +26,7 @@ The **+** beside **Scene** adds actors, props, lights and cameras. Hover over **
 
 Use **Physics On** or **Physics Off** on the toolbar to pause or resume physics for the whole scene. This affects movement such as swaying hair and clothes.
 
-Select **Environment** above the scene tree to open Lighting, Sky, Atmosphere and World. In the toolbar menu, choose **Scene files** for **Load from file…**, **Save to file…** and **Save to library…**.
+Select **Environment** above the scene tree to open Lighting, Sky, Atmosphere and World. Choose **File** → **Scene files** on the toolbar for **Load from file…**, **Save to file…** and **Save to library…**.
 
 At the bottom of the bone map is a bar with the **Parenting** checkboxes. They decide whether the bones attached below a bone follow it when you change it. With **Pos** and **Rot** on, rotating a shoulder carries the arm and the hand along with it. Turn them off when you want to move one bone without touching the bones below it. **Clear selection**, on the same bar, deselects everything.
 
@@ -47,7 +47,7 @@ The rotation ball and transform fields stay at the top of every Inspector tab wh
 
 ## The toolbar
 
-The toolbar menu can reopen **Scene** or **Inspector**. **Windows** brings an open window to the front.
+**Windows** brings an open window to the front.
 
 The second row shows available tools for the selected actor, bone, light or live camera. With several items selected, **Deselect** clears the selection. With nothing selected, the row shows live camera tools.
 
@@ -55,7 +55,7 @@ Drag the grip beside **Poser** to move the toolbar. Double-click the name to col
 
 - **Undo** and **Redo** use the same history as Ctrl+Z and Ctrl+Y.
 - **+** opens the same menu as **+** in the sidebar.
-- The menu button opens the file and layout commands, issue reports and settings.
+- **File** opens the Library, pose and scene commands, issue reports and settings. **Edit** contains Undo, Redo and Deselect. **Actor**, **Camera**, **IK** and **Light** group tools by what they control.
 - **Move**, **Rotate**, **Scale** and **Omni** select the gizmo tool. **Omni** shows all three tools together.
 - **Local** and **World** line up the gizmo with the selection or the game world.
 - **Self** and **Parent** rotate a bone around its own joint or the joint above it.
