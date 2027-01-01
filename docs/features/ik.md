@@ -40,6 +40,8 @@ For **FABRIK** and **Rope**, **Parent depth** sets how many bones towards the bo
 
 FABRIK and Rope chains can bend around colliders. Turn on **Colliders** in the chain's settings and set how thick the chain is with **Bone width**.
 
+With **Colliders** on, **Rope** settles in real time. Pausing an animation holds the actor in place while the rope can still move as you pose it. Scrubbing moves the anchors without rewinding the rope.
+
 You add colliders from the **Overlays** tab of the spawn browser. There are planes, boxes, cylinders, cones, capsules and spheres. A collider only counts while its **Collision** switch is on, even if you hide it.
 
 Select an actor or its bones and choose **Generate physics** in action search or the radial menu. You can also right-click an actor and choose **Create collider**. Either command makes a set of capsules and spheres that fit the actor's body and follow its bones. It fits the body, not the clothes or hair. If you change the actor's body shape later, make them again.

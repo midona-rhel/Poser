@@ -252,7 +252,7 @@ public sealed class ColliderGeometry
 public interface IIkCollisionState : IDisposable
 {
     void Solve(Vector3[] positions, int handle, IReadOnlyList<(int Id, IkCollider Collider)> colliders,
-        float radius, Vector3? down, IReadOnlyList<Vector3> restPose);
+        float radius, Vector3? down, IReadOnlyList<Vector3> restPose, double nowSeconds);
     Quaternion ResolveRotation(int link, Vector3 authoredDirection, Vector3 solvedDirection, Quaternion authoredRotation);
     void Reset();
 }
