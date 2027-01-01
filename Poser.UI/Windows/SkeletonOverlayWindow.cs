@@ -32,6 +32,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
     private readonly IViewportReads _viewport;
     private readonly EditorState _editorState;
     private readonly SkeletonOverlayPresentation _presentation;
+    private readonly GizmoOverlayWindow _gizmo;
     private readonly Controls.ManipulationState _manipulation;
     private readonly Controls.BonePick _bonePick;
     private readonly FrameProfiler _profiler;
@@ -389,6 +390,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         ICameraProjection cameraService,
         EditorState editorState,
         SkeletonOverlayPresentation presentation,
+        GizmoOverlayWindow gizmo,
         Application.Posing.IIkConfigurationPort ikPort,
         WorldAdoptionSource adoption,
         Application.Scene.SceneGroups groups,
@@ -416,6 +418,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         _cameraService = cameraService;
         _editorState = editorState;
         _presentation = presentation;
+        _gizmo = gizmo;
         _ikPort = ikPort;
         _poseInteraction = poseInteraction;
         _adoption = adoption;
@@ -492,7 +495,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
 
     internal void EndSession()
     {
-        _presentation.ShowLimbMarkers = false;
+        _presentation.ShowLimbHandles = false;
         _boneCaches.Clear();
         _bonePick.Cancel();
         _pressedWorldTarget = null;
@@ -788,7 +791,9 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         // Collect all bones that project to screen successfully — snapshot
         // descriptors give identity/hierarchy, the viewport projection gives
         // model-space facts, and the camera service projects to screen.
-        bool markLimbs = _presentation.ShowLimbMarkers && !picking;
+        BoneId? hoveredLimb = null;
+        float closestLimb = float.MaxValue;
+        bool markLimbs = _presentation.ShowLimbHandles && !picking;
         var onlyActor = Config.OnlyActiveActorBones || markLimbs ? SelectionActorLineage() : null;
         var markerActor = markLimbs ? onlyActor : null;
         Span<bool> markerOnly = stackalloc bool[Domain.Posing.IkChains.SupportedEndpoints.Count];
@@ -926,10 +931,16 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
             {
                 int b = markers[i];
                 if (!placed[b]) continue;
-                float scale = ImGuiHelpers.GlobalScale;
-                float radius = (DotRadius + ActiveTheme.Floating.AnchorGap) * scale;
-                drawList.AddCircle(screen[b], radius, OutlineColor, 24, 4 * scale);
-                drawList.AddCircle(screen[b], radius, SelectedBoneColor, 24, 2 * scale);
+                var id = descriptors[b].Id;
+                float radius = _gizmo.LimbHandleRadius;
+                float distance = Vector2.Distance(screen[b], mousePos);
+                bool hovered = !pointerBlocked && !_popupOpen && distance <= radius && distance < closestLimb;
+                if (hovered)
+                {
+                    closestLimb = distance;
+                    hoveredLimb = id;
+                }
+                DrawLimbHandle(drawList, id, screen[b], radius, selectedMask[b], hovered);
                 if (markerOnly[i]) placed[b] = false;
             }
             for (int b = 0; b < count; b++)
@@ -954,6 +965,20 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
                     Opacity = armatureOpacity,
                 });
             }
+            }
+        }
+        if (hoveredLimb is { } limb)
+        {
+            pointerBlocked = true;
+            io.WantCaptureMouse = true;
+            ImGui.SetNextFrameWantCaptureMouse(true);
+            _manipulation.HoldPointer();
+            if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !Interactive.Blocked)
+            {
+                bool additive = io.KeyShift || (!brio && io.KeyCtrl);
+                SelectNow(SelectionId.ForBone(limb), additive);
+                if (!additive && _ikPort.Get(TransformTargetId.ForBone(limb)) is { Enabled: true })
+                    _gizmo.GrabLimb();
             }
         }
         LastBoneCount = bones.Count;
@@ -1891,6 +1916,27 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
             _selection.Toggle(id);
         else
             _selection.Select(id);
+    }
+
+    private void DrawLimbHandle(ImDrawListPtr draw, BoneId bone, Vector2 center, float radius,
+        bool selected, bool hovered)
+    {
+        var limb = Domain.Posing.IkChains.ForEndpoint(bone.CanonicalName)!;
+        float scale = ImGuiHelpers.GlobalScale;
+        uint color = hovered ? HoveredBoneColor : SelectedBoneColor;
+        var extent = new Vector2(radius);
+        float side = bone.CanonicalName.EndsWith("_l", StringComparison.Ordinal) ? -1 : 1;
+        var edge = center + new Vector2(side * radius, 0);
+        var tip = edge + new Vector2(side * radius * .55f, 0);
+        void Outline(uint tint, float width)
+        {
+            if (limb.IsArm) draw.AddCircle(center, radius, tint, 24, width);
+            else draw.AddRect(center - extent, center + extent, tint, radius * .35f, ImDrawFlags.None, width);
+            draw.AddLine(edge, tip, tint, width);
+        }
+        Outline(OutlineColor, 4 * scale);
+        Outline(color, 2 * scale);
+        if (selected || hovered) draw.AddCircleFilled(center, radius * .5f, color);
     }
 
     private void EnsureScratch(int count)

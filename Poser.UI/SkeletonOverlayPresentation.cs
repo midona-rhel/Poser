@@ -33,7 +33,7 @@ public sealed class SkeletonOverlayPresentation
         _mapHoverFrame = Dalamud.Bindings.ImGui.ImGui.GetFrameCount();
     }
 
-    public bool ShowLimbMarkers { get; set; }
+    public bool ShowLimbHandles { get; set; }
 
     /// <summary>The gizmo uses the skeleton window's master visibility switch.</summary>
     public bool ArmatureShown { get; set; } = true;

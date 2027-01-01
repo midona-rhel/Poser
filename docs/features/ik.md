@@ -6,7 +6,9 @@ Turning IK on or off never moves anything. When you turn it off, the limb stays 
 
 On the same page, the **Actor** section contains the controls for the whole actor. **Enable all**, **Disable all** and **Bake all** work on every limb at once and **Show bones** highlights the bones IK moves. **All** in the Pose section turns IK off on every chain.
 
-Turn on **Limb markers** under **Actor** to see a ring at each wrist and ankle of the selected actor. The rings follow the pose even when the skeleton is hidden. They do not move bones, change selection or enable IK. Each ring needs its own complete arm or leg in one part of the skeleton. A missing limb leaves the other rings visible. The switch resets when you leave GPose.
+Turn on **Limb handles** under **Actor**. Circles mark wrists and rounded squares mark ankles. A short line points left or right for the actor’s side. Only complete limbs appear. A missing limb leaves the others available. The switch resets when you leave GPose.
+
+Click a handle to select its bone. Turn on **Live IK** for that limb or use **Enable all**, then drag a handle to move it in the camera plane. Press Escape during a drag to cancel. Release to finish one undo step. To rotate a forearm or shin directly, turn off **Live IK** or use **Bake** first. Hiding the handles leaves IK and Bake available.
 
 ## Solvers
 

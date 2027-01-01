@@ -1725,9 +1725,9 @@ public partial class PoseInspectorPane : IDisposable
 
     private void DrawActorIk(FormScope form, ActorId actorId)
     {
-        form.Switch("Limb markers", _overlayPresentation.ShowLimbMarkers,
-            value => _overlayPresentation.ShowLimbMarkers = value,
-            help: "Mark the selected actor’s wrists and ankles without moving them.");
+        form.Switch("Limb handles", _overlayPresentation.ShowLimbHandles,
+            value => _overlayPresentation.ShowLimbHandles = value,
+            help: "Select a wrist or ankle. Turn on Live IK to drag the limb.");
         var chains = _ikCommands.Endpoints(actorId);
         int armed = chains.Count(chain => _ikPort.Get(chain)?.Enabled == true);
         var bakeable = chains.Where(_ikCommands.CanBake).ToArray();
