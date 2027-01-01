@@ -43,9 +43,8 @@ internal sealed partial class EntityContextMenus
         var lifetime = rows.Where(row => row.Place == MenuPlace.Lifetime).ToList();
 
         var arranged = new List<ContextMenuItem>();
-        var actions = main.Where(row => row.SubmenuItems is not { Length: > 0 }
-            && row.Place is MenuPlace.Visibility or MenuPlace.Playback or MenuPlace.Lock
-                or MenuPlace.Rename or MenuPlace.Duplicate).ToArray();
+        var actions = main.Where(row => row.Place is MenuPlace.Visibility or MenuPlace.Playback
+            or MenuPlace.Lock or MenuPlace.Rename or MenuPlace.Duplicate).Take(FloatingMenu.ActionColumns).ToArray();
         if (actions.Length >= 2)
         {
             foreach (var action in actions)

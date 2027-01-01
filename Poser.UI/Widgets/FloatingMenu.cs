@@ -230,10 +230,7 @@ public static class FloatingMenu
 
         float widest = 0f;
         int actions = ActionCount(items);
-        float cell = 0;
-        for (int i = 0; i < actions; i++)
-            cell = MathF.Max(cell, MathF.Ceiling(MeasureText(items[i].Label, shortcutStyle).X) / s
-                + 2 * ActiveTheme.Floating.MenuRowPadding);
+        float actionWidth = actions == 0 ? 0 : ActionSide * ActionColumns + 2 * ActiveTheme.Floating.MenuPadding;
         for (int i = actions; i < items.Length; i++)
         {
             var item = items[i];
@@ -254,7 +251,7 @@ public static class FloatingMenu
 
         return MathF.Max(
             ActiveTheme.Floating.MenuMinWidth,
-            MathF.Max(chrome + widest, cell * actions + 2 * ActiveTheme.Floating.MenuPadding));
+            MathF.Max(chrome + widest, actionWidth));
     }
 
     /// <summary>CSS <c>.shortcut</c> padding-left: the minimum
@@ -290,13 +287,16 @@ public static class FloatingMenu
         return count;
     }
 
-    private static float ActionHeight(int count, float scale) => count == 0 ? 0
-        : (ActiveTheme.Controls.ListRowHeight + ActiveTheme.Controls.IconSize) * scale;
+    internal const int ActionColumns = 4;
+    private static float ActionSide => 2 * ActiveTheme.Controls.ListRowHeight + ActiveTheme.Spacing.Four;
+
+    private static float ActionX(float left, float width, int count, int index, float side) =>
+        left + (width - count * side) / 2 + index * side;
 
     private static float HeightFor(ContextMenuItem[] items, float s)
     {
         int actions = ActionCount(items);
-        float height = ActiveTheme.Floating.MenuPadding * 2f * s + ActionHeight(actions, s);
+        float height = ActiveTheme.Floating.MenuPadding * 2f * s + (actions > 0 ? ActionSide * s : 0);
         for (int i = actions; i < items.Length; i++)
         {
             height += (items[i].IsSeparator
@@ -532,16 +532,22 @@ public static class FloatingMenu
             float y = min.Y + ActiveTheme.Floating.MenuPadding * scale;
             bool overDescendant = PointerWithinSubmenus(pointer, depth);
             int actions = ActionCount(items);
-            y += ActionHeight(actions, scale);
-            for (int i = actions; i < items.Length; i++)
+            float side = ActionSide * scale;
+            Vector2 rowSize = default;
+            for (int i = 0; i < items.Length; i++)
             {
-                if (i > 0) y += ActiveTheme.Floating.MenuRowGap * scale;
+                if (i > 0 && i >= actions) y += ActiveTheme.Floating.MenuRowGap * scale;
                 var item = items[i];
                 var candidateMin = new Vector2(
                     min.X + ActiveTheme.Floating.MenuPadding * scale, y);
                 var candidateSize = new Vector2(
                     size.X - ActiveTheme.Floating.MenuPadding * 2f * scale,
                     ActiveTheme.Controls.ListRowHeight * scale);
+                if (i < actions)
+                {
+                    candidateMin.X = ActionX(min.X, size.X, actions, i, side);
+                    candidateSize = new Vector2(side);
+                }
                 if (!item.Disabled && item.SubmenuItems is { Length: > 0 }
                     && ((!overDescendant && InRect(pointer, candidateMin, candidateSize))
                         || (previous?.Parent == i
@@ -549,8 +555,14 @@ public static class FloatingMenu
                 {
                     parent = i;
                     rowMin = candidateMin;
+                    rowSize = candidateSize;
                     // An actually hovered branch wins over another's grace.
                     if (!overDescendant && InRect(pointer, candidateMin, candidateSize)) break;
+                }
+                if (i < actions)
+                {
+                    if (i + 1 == actions) y += side;
+                    continue;
                 }
                 y += (item.IsSeparator
                     ? ActiveTheme.Floating.MenuSeparatorBlock
@@ -588,9 +600,7 @@ public static class FloatingMenu
             previous.Pivot = new Vector2(
                 previous.Min.X > min.X ? previous.Min.X : previous.Min.X + previous.Size.X,
                 previous.Min.Y);
-            if (overDescendant || InRect(pointer, rowMin, new Vector2(
-                    size.X - ActiveTheme.Floating.MenuPadding * 2f * scale,
-                    ActiveTheme.Controls.ListRowHeight * scale)))
+            if (overDescendant || InRect(pointer, rowMin, rowSize))
                 previous.KeepUntil = now + SubmenuGraceSeconds;
             items = previous.Items;
             min = previous.Min;
@@ -711,8 +721,7 @@ public static class FloatingMenu
         float left = min.X + ActiveTheme.Floating.MenuPadding * s;
         float right = max.X - ActiveTheme.Floating.MenuPadding * s;
         int actions = ActionCount(items);
-        float cell = (right - left) / Math.Max(1, actions);
-        float actionHeight = ActionHeight(actions, s);
+        float cell = ActionSide * s;
         for (int i = 0; i < items.Length; i++)
         {
             if (i > 0 && i >= actions)
@@ -735,9 +744,9 @@ public static class FloatingMenu
                 continue;
             }
 
-            var rowMin = new Vector2(i < actions ? left + i * cell : left, y);
+            var rowMin = new Vector2(i < actions ? ActionX(left, right - left, actions, i, cell) : left, y);
             var rowMax = i < actions
-                ? rowMin + new Vector2(cell, actionHeight)
+                ? rowMin + new Vector2(cell)
                 : new Vector2(right, y + ActiveTheme.Controls.ListRowHeight * s);
             bool hovered = false;
             if (interactive)
@@ -759,8 +768,11 @@ public static class FloatingMenu
                 var fill = item.Danger ? ActiveTheme.Chrome.DangerHover
                     : item.Disruptive ? ActiveTheme.Chrome.DisruptiveHover
                     : ActiveTheme.Chrome.SegmentSelected;
-                TreeRowWidgets.DrawNavigationHighlight(rowMin, rowMax, fill,
-                    selected: !item.Danger && !item.Disruptive);
+                if (i < actions)
+                    dl.AddRectFilled(rowMin, rowMax, ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(fill)));
+                else
+                    TreeRowWidgets.DrawNavigationHighlight(rowMin, rowMax, fill,
+                        selected: !item.Danger && !item.Disruptive);
             }
 
             float rowAlpha = item.Disabled ? ActiveTheme.Chrome.DisabledOpacity : 1f;
@@ -777,11 +789,16 @@ public static class FloatingMenu
             if (i < actions)
             {
                 float side = ActiveTheme.Controls.IconSize * s;
-                var origin = rowMin + new Vector2((cell - side) / 2, ActiveTheme.Floating.MenuRowGap * s);
+                var origin = rowMin + new Vector2((cell - side) / 2, ActiveTheme.Spacing.Eight * s);
                 TablerIconWidgets.IconIn(origin, origin + new Vector2(side), item.Icon, iconTint);
-                TextInBand(rowMin + new Vector2(0, side), new Vector2(cell, actionHeight - side),
+                if (item.SubmenuItems is { Length: > 0 })
+                {
+                    var arrow = rowMin + new Vector2(cell - side, ActiveTheme.Spacing.Eight * s);
+                    TablerIconWidgets.IconIn(arrow, arrow + new Vector2(side), TablerIcon.ChevronRight, iconTint);
+                }
+                TextInBand(rowMin + new Vector2(0, cell / 2), new Vector2(cell, cell / 2),
                     item.Label, new TextStyle { Size = ActiveTheme.Typography.CaptionSize, Color = text }, TextAlign.Center);
-                if (i + 1 == actions) y += actionHeight;
+                if (i + 1 == actions) y += cell;
                 continue;
             }
 
