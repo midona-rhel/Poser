@@ -13,6 +13,16 @@ public sealed class EntityActions(ISelectedEntityActions actions, EntityLockComm
     public void ToggleLock(SelectionId id) => notices.Report(locks.Toggle(id), "Lock", refusal: true);
     public void ToggleGroupLock(Guid id) => notices.Report(locks.ToggleGroup(id), "Lock", refusal: true);
 
+    public bool? ToggleVisibility(SelectionId id)
+    {
+        if (actions.ReadVisibility(id) is not { } current)
+        {
+            notices.Report(Poser.Domain.Outcome.Fail("The entity is no longer available."), "Visibility", refusal: true);
+            return null;
+        }
+        return SetVisibility([id], !current) > 0 ? !current : null;
+    }
+
     public Task<int?> Remove(SelectionId id) => Remove([id]);
 
     /// <summary>Shows or hides the ids as one command; every refusal is

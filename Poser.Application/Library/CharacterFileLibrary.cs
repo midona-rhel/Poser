@@ -1,3 +1,4 @@
+using Poser.Application.Integration;
 using Poser.Application.Settings;
 using Poser.Documents.Files;
 using Poser.Documents.Library;
@@ -5,25 +6,14 @@ using Poser.Domain;
 
 namespace Poser.Application.Library;
 
-/// <summary>Adds a character file (MCDF) to the user's MCDF library folder.</summary>
-public interface ICharacterFileLibrary
-{
-    /// <summary>
-    /// Copies the file into the MCDF library folder unless the library already
-    /// holds the same file, matched by checksum. Runs on a worker thread; the
-    /// result says where the file is, or why it could not be added.
-    /// </summary>
-    Task<Outcome> AddAsync(string path, CancellationToken cancellation = default);
-}
-
+/// <summary>Copies a character file only when the Library has no matching file in that format.</summary>
 public sealed class CharacterFileLibrary(
     ConfigurationService config, IMcdfHashIndex index, IPoseLibraryService library)
-    : ICharacterFileLibrary
 {
-    public Task<Outcome> AddAsync(string path, CancellationToken cancellation = default) =>
-        Task.Run(() => Add(path, cancellation), cancellation);
+    public Task<Outcome> AddAsync(AppliedCharacterFile file, CancellationToken cancellation = default) =>
+        Task.Run(() => Add(file.Path, file.Digest, cancellation), cancellation);
 
-    private Outcome Add(string path, CancellationToken cancellation)
+    private Outcome Add(string path, string hash, CancellationToken cancellation)
     {
         string root = config.Config.Library.ResolveMcdfRoot();
         if (!LibraryConfiguration.TryEnsureDirectory(root, out var unavailable))
@@ -33,9 +23,11 @@ public sealed class CharacterFileLibrary(
         if (IsInside(root, source))
             return new Outcome(true, "The character file is already in your library.");
 
-        if (FileDigest.TryHashFile(source) is not { } hash)
-            return Outcome.Fail("The character file could not be read.");
-        if (index.Find(hash, cancellation) is { } existing)
+        var existing = Path.GetExtension(source).Equals(".chara", StringComparison.OrdinalIgnoreCase)
+            ? McdfHashIndex.FindFile(root, "*.chara", hash, cancellation)
+            : index.Find(hash, cancellation);
+        cancellation.ThrowIfCancellationRequested();
+        if (existing != null)
             return new Outcome(true, $"Your library already has this character file: {Path.GetFileName(existing)}.");
 
         string target = FreeName(root, Path.GetFileName(source));
@@ -44,6 +36,8 @@ public sealed class CharacterFileLibrary(
         {
             // Copy beside the target first, so the library never lists half a file.
             File.Copy(source, temporary);
+            if (FileDigest.TryHashFile(temporary) != hash)
+                throw new IOException("The file changed after it was read for import.");
             File.Move(temporary, target);
         }
         catch (Exception ex)

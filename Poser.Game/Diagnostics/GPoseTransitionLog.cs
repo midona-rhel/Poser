@@ -7,7 +7,7 @@ using Poser.Game.Core;
 
 namespace Poser.Game.Diagnostics;
 
-/// <summary>Read-only breadcrumbs for native model lifetime across GPose boundaries.</summary>
+/// <summary>Records native model state as GPose starts and ends.</summary>
 internal static partial class GPoseTransitionLog
 {
     [LibraryImport("kernel32.dll")]
@@ -32,9 +32,9 @@ internal static partial class GPoseTransitionLog
                     (actor.ObjectIndex == 0 || actor.ObjectIndex is >= GPoseObjectTable.UiCopyIndex and <= GPoseObjectTable.LastActorIndex ||
                      actor.ObjectKind is Dalamud.Game.ClientState.Objects.Enums.ObjectKind.Companion or
                         Dalamud.Game.ClientState.Objects.Enums.ObjectKind.Mount or Dalamud.Game.ClientState.Objects.Enums.ObjectKind.Ornament))
-                    Actor(log, phase, actor.Address, $"index={actor.ObjectIndex} kind={actor.ObjectKind} name={actor.Name}");
+                    Actor(log, phase, actor.Address, $"index={actor.ObjectIndex} kind={actor.ObjectKind}");
         }
-        catch (Exception ex) { log.Warning($"[GPoseLifetime] {phase} snapshot unavailable: {ex.Message}"); }
+        catch (Exception ex) { log.Warning($"[GPoseLifetime] {phase} snapshot unavailable: {ex.GetType().Name}"); }
     }
 
     internal static unsafe void Actor(IPluginLog? log, string phase, nint address, string label)
@@ -48,13 +48,13 @@ internal static partial class GPoseTransitionLog
             log.Information($"[GPoseLifetime] {phase} {label.Replace('\r', ' ').Replace('\n', ' ')} actor=0x{address:X} model={(gotModel ? model.ToString() : "unreadable")} draw={(gotDraw ? $"0x{draw:X}" : "unreadable")}");
             if (gotDraw && draw != 0) Model(log, phase, draw);
         }
-        catch (Exception ex) { log.Warning($"[GPoseLifetime] {phase} actor=0x{address:X} unavailable: {ex.Message}"); }
+        catch (Exception ex) { log.Warning($"[GPoseLifetime] {phase} actor=0x{address:X} unavailable: {ex.GetType().Name}"); }
     }
 
     internal static unsafe void Model(IPluginLog log, string phase, nint draw)
     {
         try { ReadModel(log, phase, draw); }
-        catch (Exception ex) { log.Warning($"[GPoseLifetime] {phase} draw=0x{draw:X} unavailable: {ex.Message}"); }
+        catch (Exception ex) { log.Warning($"[GPoseLifetime] {phase} draw=0x{draw:X} unavailable: {ex.GetType().Name}"); }
     }
 
     private static unsafe void ReadModel(IPluginLog log, string phase, nint draw)

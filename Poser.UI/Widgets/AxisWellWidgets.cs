@@ -22,6 +22,20 @@ public static class AxisWellWidgets
 
     private static AxisEditState State => UiContext.Current.AxisEdit;
 
+    internal static void BeginAxisEdit(string id, float value, string? format)
+    {
+        State.Id = ImGui.GetID(id);
+        State.Value = format == "0%" ? value * 100f : value;
+        State.NeedsFocus = true;
+    }
+
+    internal static bool ResetHeld(string id, InteractionResult hit, float? reset)
+    {
+        if (hit.Clicked)
+            UiContext.Current.ResetControl = reset.HasValue && ImGui.GetIO().KeyAlt ? ImGui.GetID(id) : null;
+        return UiContext.Current.ResetControl is { } control && control == ImGui.GetID(id);
+    }
+
     public static bool AxisWell(
         string id,
         string axis,
@@ -54,22 +68,18 @@ public static class AxisWellWidgets
         var hit = Interactive.Reserve(id, size, disabled);
         bool changed = false;
         // Alt-click restores the optional default and commits it as one edit.
-        if (hit.Clicked && ImGui.GetIO().KeyAlt
-            && altReset is { } fallback && !disabled)
+        if (ResetHeld(id, hit, altReset))
         {
-            if (value != fallback)
+            if (hit.Clicked && altReset is { } fallback && value != fallback)
             {
                 ChangeValue(id, () => onChange(fallback));
                 value = fallback;
                 changed = true;
             }
-            Commit(id, onCommit);
         }
         else if (hit.DoubleClicked)
         {
-            State.Id = ImGui.GetID(id);
-            State.Value = value;
-            State.NeedsFocus = true;
+            BeginAxisEdit(id, value, format);
         }
         else if (hit.Active)
         {
@@ -145,7 +155,7 @@ public static class AxisWellWidgets
         float horizontalPaddingPx = horizontalPadding * scale;
         float axisSlotPx = axisSlot * scale;
         string editText = State.Value.ToString(
-            format,
+            format == "0%" ? "0" : format,
             CultureInfo.InvariantCulture);
         float inputLeft = MathF.Max(
             axisSlotPx,
@@ -211,10 +221,11 @@ public static class AxisWellWidgets
 
         if (enter || editedOnDeactivate)
         {
-            ChangeValue(id, () => onChange(State.Value));
+            float next = format == "0%" ? State.Value / 100f : State.Value;
+            ChangeValue(id, () => onChange(next));
             Commit(id, onCommit);
             CancelAxisEdit();
-            return State.Value != value;
+            return next != value;
         }
 
         if (deactivated)

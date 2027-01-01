@@ -31,7 +31,6 @@ public sealed unsafe class NativeWorldObjectPort : IWorldObjectAccess, IDisposab
 {
     private readonly IPluginLog _log;
     private readonly FurnitureLayoutDriver _furniture;
-    private readonly WorldNodeResolver _resolver;
     private readonly WorldGraphWalker _graph;
     private readonly BgObjectNative _bg;
     private readonly VfxObjectNative _vfx;
@@ -49,6 +48,7 @@ public sealed unsafe class NativeWorldObjectPort : IWorldObjectAccess, IDisposab
     private const int VfxAlphaOffset = VfxObjectNative.VfxAlphaOffset;
 
     public NativeWorldObjectPort(
+        IFramework framework,
         ISigScanner sigScanner,
         IGameInteropProvider gameInterop,
         IPluginLog log,
@@ -56,14 +56,14 @@ public sealed unsafe class NativeWorldObjectPort : IWorldObjectAccess, IDisposab
     {
         _log = log;
         _furniture = new FurnitureLayoutDriver(sigScanner, data, log);
-        _resolver = new WorldNodeResolver(_furniture, log);
-        _graph = new WorldGraphWalker(log, _furniture, RetainPresentIdentities);
-        _bg = new BgObjectNative(_furniture, _resolver);
-        // The VFX natives and their resource-load hook are installed here,
-        // after the furniture driver, exactly where they always were.
-        _vfx = new VfxObjectNative(
-            sigScanner, gameInterop, log, _resolver, _handledLock, TryDestroyNative);
+        _graph = new WorldGraphWalker(framework, log, _furniture, Owns, RetainPresentIdentities);
+        _bg = new BgObjectNative(_furniture, _graph);
+        _vfx = new VfxObjectNative(sigScanner, gameInterop, log, _graph, _handledLock, TryDestroyNative);
     }
+
+    private bool Owns(nint address) => _spawned.Contains(address) || _vfx.Ownership.Owns(address);
+
+    public bool GraphComplete => _graph.Complete;
 
     /// <summary>Whether the path names a VFX rather than a model — the one
     /// dispatch fact the whole arm turns on.</summary>
@@ -111,10 +111,10 @@ public sealed unsafe class NativeWorldObjectPort : IWorldObjectAccess, IDisposab
         var node = Resolve(address);
         if (node == null)
             return false;
-        nint resource = node->GetObjectType() == ObjectType.VfxObject
+        bool isVfx = node->GetObjectType() == ObjectType.VfxObject;
+        nint resource = isVfx
             ? (nint)((CSVfx*)node)->VfxResourceInstance
             : (nint)((BgObject*)node)->ModelResourceHandle;
-        bool isVfx = node->GetObjectType() == ObjectType.VfxObject;
         if (isVfx)
         {
             incarnation = _vfx.Ownership.Observe(address, resource);
@@ -415,11 +415,12 @@ public sealed unsafe class NativeWorldObjectPort : IWorldObjectAccess, IDisposab
         }
     }
 
-    private CSObject* Resolve(nint address) => _resolver.Resolve(address);
+    private CSObject* Resolve(nint address) => _graph.Resolve(address);
 
     // ── BG-only state ────────────────────────────────────────────────
 
-    public bool WriteBgTint(nint address, System.Numerics.Vector3? tint) => _bg.WriteBgTint(address, tint);
+    public bool WriteBgTint(nint address, System.Numerics.Vector3? tint, ref uint? initialStain) =>
+        _bg.WriteBgTint(address, tint, ref initialStain);
     public bool IsBgReady(nint address) => _bg.IsBgReady(address);
     public bool? CanDyeBg(nint address) => _bg.CanDyeBg(address);
     public bool WriteBgAnimationSpeed(nint address, float speed) => _bg.WriteBgAnimationSpeed(address, speed);

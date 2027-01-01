@@ -206,16 +206,17 @@ internal sealed class ActorModelControl
         return _native.ReadModelCharaId(descriptor) ?? 0;
     }
 
-    public void SetModelCharaId(IActor actor, int modelCharaId)
+    public bool SetModelCharaId(IActor actor, int modelCharaId)
     {
-        if (!_resolver.TryResolveForOperation(actor, out var descriptor, out var ownership))
-            return;
-        if (_native.ReadModelCharaId(descriptor) is not { } currentId
-            || currentId == modelCharaId)
-            return;
+        if (!_resolver.TryResolveForOperation(actor, out var descriptor, out var ownership)
+            || _native.ReadModelCharaId(descriptor) is not { } currentId)
+            return false;
+        if (currentId == modelCharaId)
+            return true;
 
-        if (!_native.WriteModelCharaIdAndBeginRedraw(descriptor, modelCharaId))
-            return;
+        // A model write disables drawing. Only start if we can schedule the redraw.
+        if (!_poller.CanPoll || !_native.WriteModelCharaIdAndBeginRedraw(descriptor, modelCharaId))
+            return false;
         // The allocator may reuse the old CharacterBase address before the
         // next framework read. Publish the teardown now, while it is known,
         // rather than asking pointer equality to detect a different skeleton.
@@ -227,5 +228,6 @@ internal sealed class ActorModelControl
             () => _native.EnableDraw(descriptor),
             timeoutMs: 2000,
             what: $"model chara {modelCharaId}");
+        return _native.ReadModelCharaId(descriptor) == modelCharaId;
     }
 }

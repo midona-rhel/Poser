@@ -35,7 +35,7 @@ public sealed class IdleModRuntime(
             RaceNames[(n - 1) / 2] + (n % 2 == 1 ? " male" : " female"),
             Enumerable.Range(1, 6).Where(slot => data.FileExists(BodyPath(n * 100 + 1, slot, "start"))
                 && data.FileExists(BodyPath(n * 100 + 1, slot, "loop"))).ToImmutableArray())).ToImmutableArray();
-        return new IdleModChoices(actor.Name + " static pose", race, targets);
+        return new IdleModChoices("Static pose", race, targets);
     });
 
     private static string BodyPath(int race, int slot, string clip) =>
@@ -91,10 +91,15 @@ public sealed class IdleModRuntime(
                     && data.FileExists(FacePath(race, face, "nonresident/emot/joy"))
                     && data.FileExists(FacePath(race, face, "resident/face"))).ToArray();
             if (faces.Length == 0) throw new InvalidDataException($"No supported face skeletons for c{race:0000}.");
+            var body = await framework.RunOnFrameworkThread(() => BuildBody(captured, race, options.Slot));
             foreach (string face in faces)
             {
-                var batch = await framework.RunOnFrameworkThread(() => Build(captured, race, face, options.Slot));
-                files.AddRange(files.Any(f => f.GamePath == batch[0].GamePath) ? batch.Skip(2) : batch);
+                var template = new PapAnimationDocument(Read(FacePath(race, face, "nonresident/emot/joy")));
+                if (face == faces[0])
+                    files.AddRange(IdlePapBuilder.BodyFiles($"c{race:0000}", options.Slot, body.Start, body.Loop,
+                        template.FaceClip.Name, body.Entry, body.Hold, body.Start.DurationFrames, body.Loop.DurationFrames));
+                files.AddRange(await framework.RunOnFrameworkThread(() => BuildFace(captured, race, face, options.Slot,
+                    template, body.Start.DurationFrames, body.Loop.DurationFrames)));
                 await Task.Delay(1);
             }
         }
@@ -180,34 +185,42 @@ public sealed class IdleModRuntime(
     private static string FacePath(int race, string face, string clip) => $"chara/human/c{race:0000}/animation/{face}/{clip}.pap";
     private byte[] Read(string path) => data.GetFile(path)?.Data ?? throw new FileNotFoundException("Unsupported idle resource: " + path);
 
-    private IReadOnlyList<IdleModFile> Build(Captured source, int race, string face, int slot)
+    private (PapAnimationDocument Start, PapAnimationDocument Loop, byte[] Entry, byte[] Hold) BuildBody(Captured source, int race, int slot)
     {
         var start = new PapAnimationDocument(Read(BodyPath(race, slot, "start")));
         var loop = new PapAnimationDocument(Read(BodyPath(race, slot, "loop")));
-        var template = new PapAnimationDocument(Read(FacePath(race, face, "nonresident/emot/joy")));
         var body = source.Body;
-        var expression = source.Expression;
         if (race != source.Race)
         {
             var bodyBytes = Read($"chara/human/c{race:0000}/skeleton/base/b0001/skl_c{race:0000}b0001.sklb");
-            var faceBytes = Read(FaceSkeletonPath(race, face));
-            var neutral = new PapAnimationDocument(Read(FacePath(race, face, "resident/face")));
             body = IdlePoseRetargeter.Retarget(source.BodyLayout, source.Body, _encoder.ReadSkeleton(bodyBytes),
                 _encoder.SampleStart(start.HavokBytes, bodyBytes, start.BodyClip.BindingIndex));
+        }
+        var samples = IdleAnimationSamples.Create(body, start.DurationFrames / 30f);
+        return (start, loop,
+            _encoder.Encode(_encoder.Extract(start.HavokBytes, start.BodyClip.BindingIndex), 0, samples, samples.Entry),
+            _encoder.Encode(_encoder.Extract(loop.HavokBytes, loop.BodyClip.BindingIndex), 0, samples, samples.Hold with { DurationSeconds = loop.DurationFrames / 30f }));
+    }
+
+    private IdleModFile[] BuildFace(Captured source, int race, string face, int slot,
+        PapAnimationDocument template, int entryFrames, int holdFrames)
+    {
+        var expression = source.Expression;
+        if (race != source.Race)
+        {
+            var faceBytes = Read(FaceSkeletonPath(race, face));
+            var neutral = new PapAnimationDocument(Read(FacePath(race, face, "resident/face")));
             expression = IdlePoseRetargeter.Retarget(source.FaceLayout, source.Expression, _encoder.ReadSkeleton(faceBytes),
                 _encoder.SampleStart(neutral.HavokBytes, faceBytes, neutral.Clips.Single(c => c.Name == "cfxf_base").BindingIndex));
             // The face root follows the head. Exporting a rotation for it would turn
             // the head a second time.
             expression = expression with { Tracks = expression.Tracks.Select(t => t.BoneIndex == 0 ? t with { Posed = t.Idle } : t).ToImmutableArray() };
         }
-        int entryFrames = start.DurationFrames, holdFrames = loop.DurationFrames;
-        var samples = IdleAnimationSamples.Create(body, expression, entryFrames / 30f);
-        return IdlePapBuilder.Files($"c{race:0000}", face, start, loop, template,
-            _encoder.Encode(_encoder.Extract(start.HavokBytes, start.BodyClip.BindingIndex), 0, samples.Body, samples.Body.Entry),
-            _encoder.Encode(_encoder.Extract(loop.HavokBytes, loop.BodyClip.BindingIndex), 0, samples.Body, samples.Body.Hold with { DurationSeconds = holdFrames / 30f }),
-            _encoder.Encode(_encoder.Extract(template.HavokBytes, template.FaceClip.BindingIndex), 0, samples.Expression, samples.Expression.Entry),
-            _encoder.Encode(_encoder.Extract(template.HavokBytes, template.FaceClip.BindingIndex), 0, samples.Expression, samples.Expression.Hold with { DurationSeconds = holdFrames / 30f }),
-            slot, entryFrames, holdFrames);
+        var samples = IdleAnimationSamples.Create(expression, entryFrames / 30f);
+        return IdlePapBuilder.FaceFiles($"c{race:0000}", slot, face, template,
+            _encoder.Encode(_encoder.Extract(template.HavokBytes, template.FaceClip.BindingIndex), 0, samples, samples.Entry),
+            _encoder.Encode(_encoder.Extract(template.HavokBytes, template.FaceClip.BindingIndex), 0, samples, samples.Hold with { DurationSeconds = holdFrames / 30f }),
+            entryFrames, holdFrames);
     }
 
     private static PoseTransform[] RemapIdle(IdleHavokEncoder.SkeletonLayout vanilla, PoseTransform[] idle,

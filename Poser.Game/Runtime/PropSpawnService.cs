@@ -1,7 +1,6 @@
 using Poser.Domain.Scene;
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Numerics;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Scene;
@@ -62,14 +61,18 @@ public sealed unsafe class PropHandle : IPropHandle
     /// animation variant when it creates the model, so changing one creates
     /// the model again.
     /// </summary>
-    public PropModel Model { get; internal set; }
+    public PropModel Model { get; private set; }
 
     /// <summary>Creates this prop again from the given model, keeping its id,
     /// name, position and links.</summary>
     public bool Respawn(PropModel model, out string? detail) =>
         _owner.Respawn(this, model, out detail);
 
-    internal void Retarget(nint address) => _address = address;
+    internal void SwapModel(PropHandle staged)
+    {
+        (_address, staged._address) = (staged._address, _address);
+        (Model, staged.Model) = (staged.Model, Model);
+    }
 
     private Vector4 _tint = Vector4.One;
 
@@ -165,8 +168,7 @@ public sealed unsafe class PropHandle : IPropHandle
 
     private CSWeapon* Weapon => (CSWeapon*)_address;
 
-    /// <summary>The scene has to be told a transform moved; writing the
-    /// fields alone leaves the prop drawn where it was.</summary>
+    /// <summary>Notify the scene so the model appears at its new position.</summary>
     private void Commit()
     {
         Weapon->IsTransformChanged = true;
@@ -176,11 +178,8 @@ public sealed unsafe class PropHandle : IPropHandle
 }
 
 /// <summary>
-/// Spawns props the way Brio does: a prop is a weapon model added to the
-/// game's 3D world. It is not a game object or a copy of an actor, so it
-/// takes no object slot and has no skeleton. Props last only while in GPose:
-/// they are destroyed when GPose ends or the plugin unloads, and are never
-/// left behind in the world.
+/// A prop is a weapon model added directly to the world, as in Brio.
+/// It uses no actor slot. Poser releases the models on GPose exit or unload.
 /// </summary>
 public sealed unsafe class PropSpawnService : IDisposable, IPropCatalog
 {
@@ -270,90 +269,46 @@ public sealed unsafe class PropSpawnService : IDisposable, IPropCatalog
 
     public PropHandle? SpawnProp(PropModel model)
     {
-        try
-        {
-            var player = _objectTable[0];
-            if (player == null)
-            {
-                _log.Warning("PropSpawnService: no local player to place the prop at.");
-                return null;
-            }
-
-            var info = new WeaponCreateInfo
-            {
-                WeaponModelId =
-                {
-                    Id = model.Model,
-                    Type = model.Submodel,
-                    Variant = model.Variant,
-                    // The game sets the dyes and the pose variant only when
-                    // it creates the model, so changing a dye spawns it again.
-                    Stain0 = model.Stain0,
-                    Stain1 = model.Stain1,
-                },
-                AnimationVariant = model.AnimationVariant,
-            };
-            var weapon = CSWeapon.Create(&info);
-            if (weapon == null)
-            {
-                _log.Warning("PropSpawnService: Weapon.Create failed.");
-                return null;
-            }
-
-            weapon->Position = player.Position;
-            weapon->Rotation = Quaternion.Identity;
-            weapon->Scale = Vector3.One;
-
-            // A weapon model can only be shown in a loaded 3D world. If there
-            // is none, destroy the new model instead of adding it.
-            var world = CSWorld.Instance();
-            if (world == null)
-            {
-                _log.Warning("PropSpawnService: no world to add the prop to.");
-                Natives.OwnedSceneObjectLifetime.Destroy((CSObject*)weapon);
-                return null;
-            }
-
-            world->AddChild((CSObject*)weapon);
-            weapon->OnAddedToWorld();
-
-            int id = ++_nextId;
-            var handle = new PropHandle(
-                this,
-                id,
-                Poser.Domain.Scene.EntityNames.Next(model.Name, _props.Select(x => x.Name)),
-                (nint)weapon,
-                model);
-            _props.Add(handle);
-            _events.Publish(new PropListChangedEvent());
-            return handle;
-        }
-        catch (Exception ex)
-        {
-            _log.Error($"PropSpawnService: spawning failed: {ex.Message}");
+        var handle = Create(model, null, out _);
+        if (handle is null)
             return null;
-        }
+        _props.Add(handle);
+        _events.Publish(new SceneBindingsChangedEvent());
+        return handle;
     }
 
-    /// <summary>Creates one prop's model again from the given model, because
-    /// the game sets dyes and the animation variant only at creation. The prop
-    /// keeps its id, name, position and links. The old model is destroyed only
-    /// once the new one is in place; if the new one cannot be created, the old
-    /// one stays.</summary>
-    public bool Respawn(
-        PropHandle handle, PropModel model, out string? detail)
+    /// <summary>Only swap the model once its placement, visibility and tint are ready.
+    /// The original handle keeps its identity and links even if cleanup fails.</summary>
+    internal bool Respawn(PropHandle handle, PropModel model, out string? detail)
     {
-        detail = null;
         if (!_props.Contains(handle) || !handle.IsValid)
         {
             detail = "The object is no longer alive.";
             return false;
         }
-        var placement = handle.Transform;
-        bool visible = handle.Visible;
-        var old = handle.Address;
+        var staged = Create(model, handle, out detail);
+        if (staged is null)
+            return false;
+
+        handle.SwapModel(staged);
+        if (!DestroyNative(staged))
+            detail = "The model changed, but the game did not confirm removal of the previous model.";
+        _events.Publish(new SceneBindingsChangedEvent());
+        return true;
+    }
+
+    private PropHandle? Create(PropModel model, PropHandle? original, out string? detail)
+    {
+        detail = null;
+        CSWeapon* weapon = null;
         try
         {
+            var position = original?.Position ?? _objectTable[0]?.Position
+                ?? throw new InvalidOperationException("There is no local player to place the object beside.");
+            var world = CSWorld.Instance();
+            if (world == null)
+                throw new InvalidOperationException("There is no world to place the object in.");
+
             var info = new WeaponCreateInfo
             {
                 WeaponModelId =
@@ -366,73 +321,76 @@ public sealed unsafe class PropSpawnService : IDisposable, IPropCatalog
                 },
                 AnimationVariant = model.AnimationVariant,
             };
-            var weapon = CSWeapon.Create(&info);
-            var world = CSWorld.Instance();
-            if (weapon == null || world == null)
-            {
-                if (weapon != null)
-                {
-                    Natives.OwnedSceneObjectLifetime.Destroy((CSObject*)weapon);
-                }
-                detail = "The game did not take the model.";
-                return false;
-            }
+            weapon = CSWeapon.Create(&info);
+            if (weapon == null)
+                throw new InvalidOperationException("The game could not create the model.");
+            weapon->Position = position;
+            weapon->Rotation = original?.Rotation ?? Quaternion.Identity;
+            weapon->Scale = original?.Scale ?? Vector3.One;
             world->AddChild((CSObject*)weapon);
             weapon->OnAddedToWorld();
-            handle.Retarget((nint)weapon);
-            handle.Model = model;
-            handle.Transform = placement;
-            handle.Visible = visible;
-            handle.Tint = handle.Tint;
-            Natives.OwnedSceneObjectLifetime.Destroy((CSObject*)old);
-            _events.Publish(new PropListChangedEvent());
-            return true;
+
+            var handle = new PropHandle(this, original?.Id ?? ++_nextId,
+                original?.Name ?? EntityNames.Next(model.Name, _props.Select(x => x.Name)), (nint)weapon, model);
+            if (original is not null)
+            {
+                handle.Transform = original.Transform;
+                handle.Visible = original.Visible;
+                handle.Tint = original.Tint;
+            }
+            return handle;
         }
         catch (Exception ex)
         {
-            _log.Warning($"PropSpawnService: respawn failed: {ex.Message}");
-            detail = "The respawn failed.";
-            return false;
+            detail = ex.Message;
+            _log.Warning($"PropSpawnService: spawning failed: {detail}");
+            if (weapon != null && !Release((nint)weapon))
+                detail += " The game did not confirm removal of the unfinished model.";
+            return null;
         }
     }
 
     public void Destroy(PropHandle? handle)
     {
-        if (handle == null)
+        if (handle == null || !_props.Remove(handle))
             return;
-        if (_props.Remove(handle))
-            _events.Publish(new PropListChangedEvent());
         DestroyNative(handle);
+        _events.Publish(new SceneBindingsChangedEvent());
     }
 
     public void DestroyAll()
     {
         if (_props.Count == 0)
             return;
-        for (int i = 0; i < _props.Count; i++)
-            DestroyNative(_props[i]);
+        foreach (var handle in _props)
+            DestroyNative(handle);
         _props.Clear();
-        _events.Publish(new PropListChangedEvent());
+        _events.Publish(new SceneBindingsChangedEvent());
     }
 
-    private void DestroyNative(PropHandle handle)
+    private bool DestroyNative(PropHandle handle)
     {
-        if (!handle.IsValid)
-            return;
+        var address = handle.Address;
+        handle.Invalidate();
+        return Release(address);
+    }
+
+    private bool Release(nint address)
+    {
+        Diagnostics.GPoseTransitionLog.Model(_log, "prop-delete-before", address);
         try
         {
-            Diagnostics.GPoseTransitionLog.Model(_log, "prop-delete-before", handle.Address);
-            Natives.OwnedSceneObjectLifetime.Destroy((CSObject*)handle.Address);
-            _log.Information($"[GPoseLifetime] prop-delete-complete draw=0x{handle.Address:X}");
+            Natives.OwnedSceneObjectLifetime.Destroy((CSObject*)address);
         }
         catch (Exception ex)
         {
-            _log.Warning($"PropSpawnService: destroying a prop failed: {ex.Message}");
+            // The destructor may already have freed this address. Record it for
+            // diagnostics without attempting to destroy a possible new occupant.
+            _log.Error($"[GPoseLifetime] prop release unconfirmed draw=0x{address:X}: {ex.Message}");
+            return false;
         }
-        finally
-        {
-            handle.Invalidate();
-        }
+        _log.Information($"[GPoseLifetime] prop-delete-complete draw=0x{address:X}");
+        return true;
     }
 
     private void OnGPoseChanged(GPoseStateChangedEvent evt)

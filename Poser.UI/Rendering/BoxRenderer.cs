@@ -138,42 +138,32 @@ internal static class BoxRenderer
 
         if (blur <= 0f)
         {
-            drawList.AddRectFilled(sMin, sMax,
-                ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(sh.Color)),
-                radius);
+            uint color = ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(sh.Color));
+            if (offset == Vector2.Zero && spread > 0f)
+            {
+                // A glass panel must show the scene through the middle of its outer ring.
+                var half = new Vector2(spread * 0.5f);
+                drawList.AddRect(min - half, max + half, color, radius - half.X, ImDrawFlags.None, spread);
+            }
+            else
+                drawList.AddRectFilled(sMin, sMax, color, radius);
             return;
         }
 
-        // Approximate blur with a solid core and thin rings whose alpha follows
-        // 1−smoothstep across ±blur from the spread edge. Adjacent rings overlap
-        // slightly to hide antialiasing gaps.
-        float core = blur; // core = spread edge − blur
-        var cMin = sMin + new Vector2(core, core);
-        var cMax = sMax - new Vector2(core, core);
-        if (cMax.X > cMin.X && cMax.Y > cMin.Y)
-        {
-            drawList.AddRectFilled(cMin, cMax,
-                ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(sh.Color)),
-                System.MathF.Max(0f, radius - core));
-        }
-
-        int rings = System.Math.Max(2, (int)(2f * blur));
-        float step = 2f * blur / rings;
+        // Until the shadow texture is available, draw only the part outside the box.
+        float reach = blur + System.MathF.Max(0f, spread) + System.MathF.Max(System.MathF.Abs(offset.X), System.MathF.Abs(offset.Y));
+        int rings = System.Math.Max(2, (int)System.MathF.Ceiling(reach));
+        float step = reach / rings;
         for (int i = 0; i < rings; i++)
         {
-            // e: expansion relative to the core edge, from 0 to 2·blur
-            float e = (i + 0.5f) * step;
-            float t = e / (2f * blur);
-            float alpha = sh.Color.W * (1f - t * t * (3f - 2f * t)); // 1 − smoothstep
-            if (alpha <= 0.003f) continue;
-            var col = sh.Color with { W = alpha };
-            drawList.AddRect(
-                cMin - new Vector2(e, e),
-                cMax + new Vector2(e, e),
-                ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(col)),
-                System.MathF.Max(0f, radius - core) + e,
-                ImDrawFlags.None,
-                step + 0.5f); // slight overlap between rings avoids gaps from AA
+            float distance = (i + 0.5f) * step;
+            float t = distance / reach;
+            float alpha = sh.Color.W * (1f - t * t * (3f - 2f * t)) * 0.5f;
+            if (alpha <= 0.003f) break;
+            var edge = new Vector2(distance);
+            drawList.AddRect(min - edge, max + edge,
+                ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(sh.Color with { W = alpha })),
+                baseRadius * scale + distance, ImDrawFlags.None, step);
         }
     }
 

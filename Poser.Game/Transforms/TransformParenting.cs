@@ -61,7 +61,7 @@ public sealed class TransformParenting(IEntityBindings bindings, IPosingService 
         // The key starts with this object, not the child, so the step goes in the
         // global undo list and not in the child's own.
         journal.Record((this, child), target == null ? "Detach entity" : "Parent entity", before, link,
-            ValueWrites.Unchecked<TransformParent?>(value => Set(history.ResolveLifecycleEntity(child), Rebind(value))),
+            ValueWrites.Unchecked<TransformParent?>(value => Restore(child, value)),
             () => ReadWorld(history.ResolveLifecycleEntity(child)) != null);
         return Outcome.Ok();
     }
@@ -73,14 +73,8 @@ public sealed class TransformParenting(IEntityBindings bindings, IPosingService 
         return true;
     }
 
-    /// <summary>Removes a link <see cref="Import"/> made, with no undo step: a failed
-    /// import uses this to clean up after itself. It also removes the link under the
-    /// child's new id, in case undo or redo brought the child back.</summary>
-    public void Remove(SelectionId child)
-    {
-        _links.Remove(child);
-        _links.Remove(history.ResolveLifecycleEntity(child));
-    }
+    internal void Restore(SelectionId child, TransformParent? previous) =>
+        Set(history.ResolveLifecycleEntity(child), Rebind(previous));
 
     /// <summary>Gives a duplicate the same parent and the same offset as its source.</summary>
     public bool Copy(SelectionId source, SelectionId copy) =>

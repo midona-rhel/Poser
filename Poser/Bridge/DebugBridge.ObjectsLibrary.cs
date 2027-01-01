@@ -23,10 +23,10 @@ public sealed partial class DebugBridge
         (IOverlayControl)_services.GetService(typeof(IOverlayControl))!;
     private Game.Overlays.OverlayNodeService BridgeOverlayNodes =>
         (Game.Overlays.OverlayNodeService)_services.GetService(typeof(Game.Overlays.OverlayNodeService))!;
-    private ILibrarySceneSave BridgeLibrarySave =>
-        (ILibrarySceneSave)_services.GetService(typeof(ILibrarySceneSave))!;
-    private ILibrarySceneActions BridgeLibraryActions =>
-        (ILibrarySceneActions)_services.GetService(typeof(ILibrarySceneActions))!;
+    private LibrarySceneSave BridgeLibrarySave =>
+        (LibrarySceneSave)_services.GetService(typeof(LibrarySceneSave))!;
+    private LibrarySceneActions BridgeLibraryActions =>
+        (LibrarySceneActions)_services.GetService(typeof(LibrarySceneActions))!;
 
     private object PropModelCommand(Dictionary<string, string> query)
     {
@@ -142,10 +142,13 @@ public sealed partial class DebugBridge
             return Json(new { accepted = false, terminal = true, outcome = "Refused",
                 reason = "A non-empty resource path is required." });
         Task<global::Poser.Domain.Outcome>? operation = null;
-        await _framework.RunOnFrameworkThread(() =>
+        var refusal = await _framework.RunOnFrameworkThread(() =>
         {
-            operation = BridgeObjects.Respawn(worldId, path);
+            var held = HeldByRunningAction("/worldobjectmodel", query);
+            if (held == null) operation = BridgeObjects.Respawn(worldId, path);
+            return held;
         });
+        if (refusal != null) return refusal;
         var result = await operation!;
         return await _framework.RunOnFrameworkThread(() =>
         {
@@ -290,7 +293,7 @@ public sealed partial class DebugBridge
             if (ResolveLibrarySelection(query.GetValueOrDefault("entity", "")) is not { } entity)
                 return new { accepted = false, outcome = "Refused",
                     reason = "Unknown entity selection.", path };
-            var result = BridgeLibrarySave.SaveEntryTo(entity, path);
+            var result = BridgeLibrarySave.SaveEntryTo(entity, path, createOnly: true);
             return new { accepted = result.Success, path, kind = entity.Kind.ToString(),
                 outcome = result.Success ? "Pending" : "Refused", reason = result.Detail };
         }

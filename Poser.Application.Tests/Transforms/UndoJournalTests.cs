@@ -1,3 +1,6 @@
+using NSubstitute;
+using Poser.Application.Scene;
+using Poser.Application.Selection;
 using Poser.Application.Transforms;
 using Poser.Domain.Transforms;
 using Poser.Domain.Identity;
@@ -95,6 +98,12 @@ public sealed class UndoJournalTests
         Assert.Equal(1, inverse);
         Assert.Same(step, world.History.PeekUndo());
         Assert.True(world.Journal.IsRestoring);
+        complete!(GestureResult.Fail("The actor is redrawing."));
+        Assert.Same(step, world.History.PeekUndo());
+        Assert.False(world.Journal.IsRestoring);
+        Assert.Equal(["The actor is redrawing."], world.Notices);
+        Assert.True(world.Journal.Undo().Success);
+        Assert.Equal(2, inverse);
         complete!(GestureResult.Ok());
         Assert.Same(step, world.History.PeekRedo());
         Assert.False(world.Journal.IsRestoring);
@@ -123,52 +132,15 @@ public sealed class UndoJournalTests
         Assert.False(world.Journal.IsRestoring);
     }
 
-    [Fact]
-    public void Failed_restoration_does_not_advance_history_and_can_be_retried()
-    {
-        var world = new World();
-        Action<GestureResult>? complete = null;
-        var step = new JournalStep("Reset all", () => true, () => true)
-        {
-            CompleteReplay = (_, _, _, done) => complete = done,
-            OnRefusal = () => RefusalAction.Keep,
-        };
-        world.History.Append(step);
-        Assert.True(world.Journal.Undo().Success);
-        complete!(GestureResult.Fail("The actor is redrawing."));
-        Assert.Same(step, world.History.PeekUndo());
-        Assert.False(world.Journal.IsRestoring);
-        Assert.Equal(["The actor is redrawing."], world.Notices);
-        Assert.True(world.Journal.Undo().Success);
-        complete!(GestureResult.Ok());
-        Assert.Same(step, world.History.PeekRedo());
-    }
-
     private sealed class World
     {
         public EditHistory History { get; } = new();
         public Fixtures.NoticeLog Notices { get; } = new();
         public UndoJournal Journal { get; }
         public World(bool assetExists = true) =>
-            Journal = new(History, new Runner(History), _ => assetExists, Notices);
+            Journal = new(CreateRunner(History), _ => assetExists, Notices);
     }
 
-    private sealed class Runner(EditHistory history) : IUndoRunner
-    {
-        public GestureResult? RecoverPending() => null;
-        public HistoryRunResult Replay(JournalStep step, bool before, SelectionId? entity) =>
-            new((before ? step.Undo() : step.Redo()) ? GestureResult.Ok() : GestureResult.Fail("Refused"), true);
-        public HistoryRunResult Run(HistoryEntry entry, bool undo, SelectionId? entity)
-        {
-            bool success = entry switch
-            {
-                JournalStep step => undo ? step.Undo() : step.Redo(),
-                SceneLifecyclePatch step => undo ? step.Undo() : step.Redo(),
-                _ => false,
-            };
-            if (!success) return new(GestureResult.Fail((entry as InverseEntry)?.FailureDetail?.Invoke() ?? "Refused"), true);
-            if (undo) history.CommitUndo(entry, entity); else history.CommitRedo(entry, entity);
-            return new(GestureResult.Ok(), true);
-        }
-    }
+    internal static TransformGestureService CreateRunner(EditHistory history) =>
+        new(new SceneSession(new CurrentSelection()), Substitute.For<ITransformRuntimePort>(), history);
 }

@@ -37,10 +37,10 @@ public static class TablerIconWidgets
     public static void IconIn(
         Vector2 min, Vector2 max, TablerIcon icon, Vector4? color = null,
         float contentScale = 1f, float opacity = 1f, bool disabled = false,
-        bool flipX = false, float? strokeWidth = null)
+        bool flipX = false, float? strokeWidth = null, bool defer = false)
         => DrawIconBox(
             Tabler.Get(icon), min, max, color, contentScale, opacity,
-            disabled, flipX, strokeWidth);
+            disabled, flipX, strokeWidth, defer: defer);
 
     /// <summary><paramref name="filled"/> asks for the glyph's solid variant —
     /// the latched on-state's whole vocabulary. It falls back to the outline
@@ -53,7 +53,7 @@ public static class TablerIconWidgets
         bool filled = false)
         => DrawIconBox(
             filled ? Tabler.GetFilled(icon) : Tabler.Get(icon),
-            min, max, null, 1f, 1f,
+            min, max, filled ? ActiveTheme.Accent : null, 1f, 1f,
             false, flipX, strokeWidth, compositeStroke: true,
             groupOpacity: opacity, groupBackground: background);
 
@@ -65,7 +65,7 @@ public static class TablerIconWidgets
         bool filled = false)
         => DrawIconBox(
             filled ? Tabler.GetFilled(name) : Tabler.Get(name),
-            min, max, null, 1f, 1f,
+            min, max, filled ? ActiveTheme.Accent : null, 1f, 1f,
             false, flipX, strokeWidth, compositeStroke: true,
             groupOpacity: opacity, groupBackground: background);
 
@@ -99,7 +99,8 @@ public static class TablerIconWidgets
         float? strokeWidth,
         bool compositeStroke = false,
         float groupOpacity = 1f,
-        Vector4 groupBackground = default)
+        Vector4 groupBackground = default,
+        bool defer = false)
     {
         if (doc == null)
             return;
@@ -108,7 +109,7 @@ public static class TablerIconWidgets
             tint = tint.Fade(ActiveTheme.Chrome.DisabledOpacity);
         SvgBoxCore(
             doc, min, max, tint, contentScale, flipX, strokeWidth,
-            compositeStroke, groupOpacity, groupBackground);
+            compositeStroke, groupOpacity, groupBackground, defer);
     }
 
     private static void SvgBoxCore(
@@ -116,7 +117,8 @@ public static class TablerIconWidgets
         float contentScale, bool flipX, float? strokeWidth,
         bool compositeStroke = false,
         float groupOpacity = 1f,
-        Vector4 groupBackground = default)
+        Vector4 groupBackground = default,
+        bool defer = false)
     {
         float side = MathF.Min(max.X - min.X, max.Y - min.Y) * contentScale;
         if (side <= 0f)
@@ -131,6 +133,6 @@ public static class TablerIconWidgets
         else
             doc.Render(
                 ImGui.GetWindowDrawList(), boxMin, boxMax, tint, flipX,
-                strokeWidth);
+                strokeWidth, defer);
     }
 }

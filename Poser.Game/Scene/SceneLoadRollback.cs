@@ -17,104 +17,85 @@ internal sealed class SceneLoadRollback(
     /// taken off the operation's lists once it is undone, so running it again
     /// only retries what failed. Returns what could not be undone, or null.
     /// </summary>
-    public string? Run(SceneOperation operation)
+    public async Task<string?> Run(SceneOperation operation)
     {
+        // A queued rollback can arrive after GPose has closed or a new session has begun.
+        if (sceneState.ActiveSession != operation.Session)
+            return null;
+
         var failures = new List<string>();
 
-        try
+        void Attempt(string name, Action apply)
         {
-            structure.Remove(operation.ImportedGroups);
-            operation.ImportedGroups.Clear();
-        }
-        catch (Exception ex)
-        {
-            failures.Add($"group removal: {ex.Message}");
+            try { apply(); }
+            catch (Exception ex) { failures.Add($"{name}: {ex.Message}"); }
         }
 
-        foreach (var child in operation.ImportedLinks)
-            parenting.Remove(child);
-        operation.ImportedLinks.Clear();
+        void Reverse<T>(List<T> items, Action<T> undo, string name)
+        {
+            for (int i = items.Count - 1; i >= 0; i--)
+            {
+                try
+                {
+                    undo(items[i]);
+                    items.RemoveAt(i);
+                }
+                catch (Exception ex) { failures.Add($"{name}: {ex.Message}"); }
+            }
+        }
+
+        if (operation.ImportedGroups.Count > 0)
+            Attempt("group removal", () =>
+            {
+                structure.Remove(operation.ImportedGroups);
+                operation.ImportedGroups.Clear();
+            });
+        Reverse(operation.ImportedLinks, link => parenting.Restore(link.Child, link.Previous), "parent restore");
 
         if (operation.EnvironmentBaseline is { } environment)
-        {
-            try
+            Attempt("environment restore", () =>
             {
                 sceneState.ApplyEnvironment(environment);
                 operation.EnvironmentBaseline = null;
-            }
-            catch (Exception ex)
-            {
-                failures.Add($"environment restore: {ex.Message}");
-            }
-        }
-
+            });
         if (operation.WorldBaseline is { } world)
-        {
-            try
+            Attempt("world toggle restore", () =>
             {
-                sceneState.ApplyWorld(world);
-                operation.WorldBaseline = null;
-            }
-            catch (Exception ex)
-            {
-                failures.Add($"world toggle restore: {ex.Message}");
-            }
-        }
-
+                if (sceneState.ApplyWorld(world) is { } error) failures.Add(error);
+                else operation.WorldBaseline = null;
+            });
         if (operation.DefaultCameraBaseline is { } camera)
-        {
-            try
+            Attempt("default camera restore", () =>
             {
                 sceneEntities.RestoreDefaultCamera(camera);
                 operation.DefaultCameraBaseline = null;
-            }
-            catch (Exception ex)
-            {
-                failures.Add($"default camera restore: {ex.Message}");
-            }
-        }
+            });
 
-        // Release map objects before destroying other entities so cleanup failures
-        // below cannot prevent restoration of borrowed objects.
-        Release(operation.BorrowedWorldObjects, sceneEntities.ReleaseWorldObject,
-            "world object release", failures);
-        Release(operation.CreatedCameras, sceneEntities.DestroyCamera,
-            "camera", failures);
-        Release(operation.SpawnedLights, sceneEntities.DestroyLight,
-            "light", failures);
-        Release(operation.StagedOverlays, sceneEntities.DestroyOverlay,
-            "overlay", failures);
-        Release(operation.SpawnedProps, sceneEntities.DestroyProp,
-            "object", failures);
-        Release(operation.SpawnedActors, sceneEntities.DestroyActor,
-            "actor", failures);
-
-        foreach (var restore in operation.ActorRestores)
-        {
-            try { restore(); }
-            catch (Exception ex) { failures.Add($"actor restore: {ex.Message}"); }
-        }
-        operation.ActorRestores.Clear();
+        Reverse(operation.BorrowedWorldObjects, sceneEntities.ReleaseWorldObject, "world object release");
+        Reverse(operation.CreatedCameras, sceneEntities.DestroyCamera, "camera removal");
+        Reverse(operation.SpawnedLights, sceneEntities.DestroyLight, "light removal");
+        Reverse(operation.StagedOverlays, sceneEntities.DestroyOverlay, "overlay removal");
+        Reverse(operation.SpawnedProps, sceneEntities.DestroyProp, "object removal");
+        Reverse(operation.SpawnedActors, sceneEntities.DestroyActor, "actor removal");
+        await RestoreActors(operation.ActorRestores, failures);
         return failures.Count == 0 ? null : string.Join("; ", failures);
     }
 
-    private static void Release(
-        List<SceneEntityHandle> tokens,
-        Action<SceneEntityHandle> destroy,
-        string kind,
-        List<string> failures)
+    // Start each restore on the game thread. Keep only the actors that need a retry.
+    internal static async Task RestoreActors(List<Func<Task<string?>>> restores, List<string> failures)
     {
-        for (int index = tokens.Count - 1; index >= 0; index--)
+        if (restores.Count == 0) return;
+        var results = await Task.WhenAll(restores.Select(Restore));
+        for (int i = results.Length - 1; i >= 0; i--)
+            if (results[i] is { } failure)
+                failures.Add($"actor restore: {failure}");
+            else
+                restores.RemoveAt(i);
+
+        static async Task<string?> Restore(Func<Task<string?>> restore)
         {
-            try
-            {
-                destroy(tokens[index]);
-                tokens.RemoveAt(index);
-            }
-            catch (Exception ex)
-            {
-                failures.Add($"{kind} destruction: {ex.Message}");
-            }
+            try { return await restore(); }
+            catch (Exception ex) { return ex.Message; }
         }
     }
 }

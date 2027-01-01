@@ -11,7 +11,7 @@ namespace Poser.Game.Tests.Scene;
 public sealed class LibrarySceneActionsTests
 {
     [Fact]
-    public void Saved_entries_never_inherit_destructive_scene_options_and_use_the_requested_anchor()
+    public void Adding_entries_and_scenes_leaves_existing_actors_alone_even_when_full_loads_replace_the_scene()
     {
         var scene = Substitute.For<ISceneWorkflow>();
         var anchors = Substitute.For<IPlacementAnchorSource>();
@@ -23,11 +23,28 @@ public sealed class LibrarySceneActionsTests
         var preferences = new SceneLoadPreferences { Options = new() { ClearExistingScene = true } };
         var actions = new LibrarySceneActions(scene, preferences, anchors,
             Substitute.For<ISceneCreation>(), Substitute.For<IPendingSceneCreation>());
-        actions.SpawnEntry("group.xivs", PoseLibraryEntryKind.Group, ObjectPlacementMode.RelativeToCamera);
-        scene.Received().BeginLoad("group.xivs", Arg.Is<SceneLoadOptions>(o =>
-            !o.ClearExistingScene && !o.ReuseExistingActors && o.PlacementPosition == new Vector3(3, 4, 5) && o.PlacementYaw == 1.25f));
+        foreach (var kind in new[] { PoseLibraryEntryKind.Group, PoseLibraryEntryKind.Prop, PoseLibraryEntryKind.Overlay })
+        {
+            string path = $"{kind}.xivs";
+            actions.SpawnEntry(path, kind, ObjectPlacementMode.RelativeToCamera);
+            scene.Received().BeginLoad(path, Arg.Is<SceneLoadOptions>(o =>
+                !o.ClearExistingScene && !o.IncludeEnvironment && o.PlacementPosition == new Vector3(3, 4, 5)
+                && o.PlacementYaw == 1.25f && (!o.IncludeActors || !o.ReuseExistingActors)
+                && (!o.IncludeWorldObjects || o.SpawnWorldObjectCopies)));
+        }
+        actions.SpawnEntry("environment.xive", PoseLibraryEntryKind.Environment, ObjectPlacementMode.AsSaved);
+        scene.Received().BeginLoad("environment.xive", Arg.Is<SceneLoadOptions>(o =>
+            !o.ClearExistingScene && o.IncludeEnvironment && !o.IncludeActors && !o.IncludeProps));
+        actions.AddScene("add.xivs", ObjectPlacementMode.RelativeToCamera);
+        scene.Received().BeginLoad("add.xivs", Arg.Is<SceneLoadOptions>(o =>
+            !o.ClearExistingScene && !o.ReuseExistingActors && !o.IncludeEnvironment &&
+            !o.IncludeCameras && !o.IncludeWorldObjects && o.IncludeActors && o.IncludeOverlays &&
+            o.IncludeProps && o.IncludeLights && o.PlacementPosition == new Vector3(3, 4, 5)));
+        preferences.SetPlacement("missing.xivs", ObjectPlacementMode.RelativeToSelectedActor);
+        Assert.False(actions.LoadScene("missing.xivs", ObjectPlacementMode.AsSaved).Success);
+        scene.DidNotReceive().BeginLoad("missing.xivs", Arg.Any<SceneLoadOptions>());
         actions.LoadScene("scene.xivs", ObjectPlacementMode.AsSaved);
-        scene.Received().BeginLoad("scene.xivs", Arg.Is<SceneLoadOptions>(o => o.ClearExistingScene));
+        scene.Received().BeginLoad("scene.xivs", Arg.Is<SceneLoadOptions>(o => o.ClearExistingScene && o.ReuseExistingActors && o.IncludeEnvironment && !o.SpawnWorldObjectCopies));
     }
 }
 

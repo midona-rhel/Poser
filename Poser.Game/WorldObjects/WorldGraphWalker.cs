@@ -29,22 +29,40 @@ internal sealed unsafe class WorldGraphWalker
     private readonly HashSet<nint> _visited = new();
     private readonly Stack<nint> _pending = new();
 
-    /// <param name="retainPresent">Called after every walk that wasn't cut
-    /// off, with every address it reached, so Poser can forget objects that
-    /// are gone.</param>
-    public WorldGraphWalker(
-        IPluginLog log,
-        FurnitureLayoutDriver furniture,
-        Action<HashSet<nint>> retainPresent)
+    private readonly IFramework _framework;
+    private readonly Func<nint, bool> _owned;
+    private long _stamp = -1;
+    public bool Complete { get; private set; }
+
+    public WorldGraphWalker(IFramework framework, IPluginLog log, FurnitureLayoutDriver furniture,
+        Func<nint, bool> owned, Action<HashSet<nint>> retainPresent)
     {
+        _framework = framework;
         _log = log;
         _furniture = furniture;
+        _owned = owned;
         _retainPresent = retainPresent;
     }
 
+    // Only borrowed addresses need a current graph check. Share the walk across
+    // all reads this update and skip paths, materials and other listing data.
+    public CSObject* Resolve(nint address)
+    {
+        if (address == 0 || _furniture.Contains(address)) return null;
+        if (!_owned(address))
+        {
+            if (_stamp != _framework.LastUpdateUTC.Ticks) Walk(Query.Membership);
+            if (!Complete || !_visited.Contains(address) || _furniture.OwnsGraphics(address)) return null;
+        }
+        var node = (CSObject*)address;
+        return node->GetObjectType() is ObjectType.BgObject or ObjectType.VfxObject ? node : null;
+    }
+
+    private enum Query { Models, Lights, Membership }
+
     public IReadOnlyList<WorldObjectRow> Enumerate()
     {
-        Walk(wantLights: false);
+        Walk(Query.Models);
         return _rows.Count == 0
             ? Array.Empty<WorldObjectRow>()
             : _rows.ToArray();
@@ -52,17 +70,16 @@ internal sealed unsafe class WorldGraphWalker
 
     public IReadOnlyList<nint> EnumerateLights()
     {
-        Walk(wantLights: true);
+        Walk(Query.Lights);
         return _lights.Count == 0
             ? Array.Empty<nint>()
             : _lights.ToArray();
     }
 
-    /// <summary>One walk, collecting either the map objects and effects or
-    /// the lights.</summary>
-    private void Walk(bool wantLights)
+    private void Walk(Query query)
     {
-        _furniture.RefreshGraphics();
+        Complete = false;
+        _stamp = _framework.LastUpdateUTC.Ticks;
         _rows.Clear();
         _lights.Clear();
         _visited.Clear();
@@ -72,6 +89,8 @@ internal sealed unsafe class WorldGraphWalker
             var world = CSWorld.Instance();
             if (world == null)
                 return;
+
+            _furniture.RefreshGraphics();
 
             // The world root is a container, not a listing row.
             var root = &world->Object;
@@ -86,9 +105,9 @@ internal sealed unsafe class WorldGraphWalker
                 PushRing(node->ChildObject);
                 // These belong to a piece of furniture, not to the map. Taking
                 // one over would leave Poser holding it after the furniture is gone.
-                if (_furniture.OwnsGraphics(address)) continue;
+                if (query == Query.Membership || _furniture.OwnsGraphics(address)) continue;
                 var type = node->GetObjectType();
-                if (wantLights)
+                if (query == Query.Lights)
                 {
                     if (type == ObjectType.Light)
                         _lights.Add(address);
@@ -109,7 +128,11 @@ internal sealed unsafe class WorldGraphWalker
                     "NativeWorldObjectPort: the world walk hit its node cap; "
                     + "the listing is truncated.");
             else
+            {
+                _visited.Remove((nint)root);
                 _retainPresent(_visited);
+                Complete = true;
+            }
         }
         catch (Exception ex)
         {

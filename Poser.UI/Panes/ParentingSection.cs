@@ -110,9 +110,9 @@ public sealed class ParentingSection(ITransformParenting parenting, SceneSession
             form.Actions(string.Empty, actions =>
             {
                 if (_mode == 2)
-                    actions.IconButton(TablerIcon.Crosshair, () => bonePick.Begin(false,
+                    bonePick.Button(actions, this, child, false,
                         bone => Apply(child, SelectionId.ForBone(bone), "Parenting ▸ Bone"),
-                        onlyActor: scene.Snapshot.Actors.FirstOrDefault(a => a.Id == _actor)?.Id),
+                        onlyActor: scene.Snapshot.Actors.FirstOrDefault(a => a.Id == _actor)?.Id,
                         help: "Pick the parent bone in the view");
                 actions.Button("Detach", () => Apply(child, null, "Parenting ▸ Detach"), disabled: target == null,
                     help: "Stop following and keep the current world placement");

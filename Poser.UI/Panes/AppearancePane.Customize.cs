@@ -45,9 +45,8 @@ public sealed partial class AppearancePane
     private ActorId? _paletteActor;
     private readonly Dictionary<uint[], List<Vector4>> _paletteColors = new(ReferenceEqualityComparer.Instance);
 
-    // One tile picker per clan, gender and feature: its dropped ids are
-    // its own, and a clan's faces are not another's.
-    private readonly Dictionary<(byte Clan, byte Gender, CustomizeKey Key), TexturePicker> _tilePickers = new();
+    // A pick belongs to the actor that opened the grid, even after selection changes.
+    private (ActorId Actor, CustomizeKey Key, TexturePicker Picker)? _tile;
 
     // ── the view ────────────────────────────────────────────────────────
 
@@ -93,9 +92,6 @@ public sealed partial class AppearancePane
                 cells.Cell("Brows", cell => OptionCell(cell, actor, menu, state, CustomizeKey.Eyebrows, live, why));
                 cells.Cell("Eyes", cell => OptionCell(cell, actor, menu, state, CustomizeKey.EyeShape, live, why));
                 cells.Cell("Nose", cell => OptionCell(cell, actor, menu, state, CustomizeKey.Nose, live, why));
-            }, help: "Step through the shapes the clan offers", fixedColumns: 2);
-            form.Cells(cells =>
-            {
                 cells.Cell("Jaw", cell => OptionCell(cell, actor, menu, state, CustomizeKey.Jaw, live, why));
                 cells.Cell("Mouth", cell => OptionCell(cell, actor, menu, state, CustomizeKey.Mouth, live, why));
                 cells.Cell("Small iris", cell => cell.Switch("appearance-small-iris",
@@ -219,83 +215,48 @@ public sealed partial class AppearancePane
 
     // ── tiles ───────────────────────────────────────────────────────────
 
-    /// <summary>Face, hair, tail or ears, and face paint as two cards per
-    /// line, preserving the minimum-window layout: the icon two rows tall opens the
-    /// grid; beside it the feature's own name on the first line and the
-    /// plus and minus well on the second, stepping only through the
-    /// values the clan has.</summary>
+    /// <summary>Each preview opens its picker. The numbers below follow the same order.</summary>
     private void TilesRow(
         FormScope form, ActorId actor, CustomizeMenu? menu,
         CustomizeState? state, bool live, string? why)
     {
-        form.PairRows();
-        foreach (var key in TileKeys)
-            TileCard(form, actor, menu, state, key, live, why);
-        form.EndPair();
-    }
-
-    private void TileCard(
-        FormScope form, ActorId actor, CustomizeMenu? menu,
-        CustomizeState? state, CustomizeKey key, bool live, string? why)
-    {
-        var theme = ActiveTheme;
-        float tile = theme.Controls.FormRowHeight * 2f;
-        form.Custom(TileName(key), tile, row =>
+        float tile = ActiveTheme.Controls.FormRowHeight * 2f;
+        form.Custom(string.Empty, tile, row =>
         {
-            float s = row.Scale;
-            float gap = theme.Page.ActionGap * s;
-            float side = tile * s;
-            float half = side * 0.5f;
-            var origin = row.ControlOrigin;
-            var feature = menu?.Feature(key);
-            int current = state?.Value(key) ?? 0;
-            var option = feature is null ? null : OptionOf(feature, current);
-            bool has = live && feature is not null;
-            string name = feature?.Name is { Length: > 0 } n ? n : TileName(key);
-
-            bool redraws = key == CustomizeKey.Face;
-            ImGui.SetCursorScreenPos(origin);
-            bool opened = ImageTile(
-                $"appearance-tile-{key}",
-                option is { Icon: not 0 } ? ResolveIcon(option.Icon) : 0,
-                tile,
-                null,
-                help: has ? (redraws ? name + " · redraws" : name) : (feature is null ? "Not for this clan" : why),
-                disabled: !has,
-                disruptive: redraws);
-            if (opened && feature is not null && menu is not null)
-                TilePicker(menu, feature).OpenAt((uint)current, ImGui.GetItemRectMin(), ImGui.GetItemRectMax());
-
-            float x = origin.X + side + gap;
-            float width = MathF.Max(1f, row.ControlWidth - side - gap);
-            var nameStyle = new TextStyle
+            float slot = row.Width / TileKeys.Length;
+            float side = MathF.Min(tile, slot / row.Scale - ActiveTheme.Page.ActionGap);
+            for (int i = 0; i < TileKeys.Length; i++)
             {
-                Size = theme.Typography.LabelSize,
-                Color = theme.Text,
-                Disabled = !has,
-            };
-            TextInBand(
-                new Vector2(x, origin.Y),
-                new Vector2(width, half),
-                TruncateText(feature is null ? "—" : name, nameStyle, width),
-                nameStyle);
-            float square = theme.Controls.WorkspaceHeight;
-            StepperAt(
-                new Vector2(x, origin.Y + half + (half - square * s) * 0.5f), width, s,
-                $"appearance-step-{key}", feature, current, has, why,
-                next => Set(actor, key, next, $"Set {name.ToLowerInvariant()}"),
-                disruptive: redraws);
-        }, help: key switch
-        {
-            CustomizeKey.Face => "The face",
-            CustomizeKey.Hairstyle => "The hair",
-            CustomizeKey.TailShape => "The tail or the ears",
-            _ => "The face paint",
+                var key = TileKeys[i];
+                var feature = menu?.Feature(key);
+                int current = state?.Value(key) ?? 0;
+                var option = feature is null ? null : OptionOf(feature, current);
+                var offset = new Vector2(slot * i, 0)
+                    + (new Vector2(slot, tile * row.Scale) - new Vector2(side * row.Scale)) * 0.5f;
+                ImGui.SetCursorScreenPos(row.Origin + offset);
+                if (ImageTile($"appearance-tile-{key}",
+                    option is { Icon: not 0 } ? ResolveIcon(option.Icon) : 0,
+                    side, null, help: feature is null ? "Not for this clan" : live ? feature.Name : why,
+                    disabled: !live || feature is null, disruptive: key == CustomizeKey.Face)
+                    && feature is not null && menu is not null)
+                {
+                    var picker = TilePicker(menu, feature);
+                    _tile = (actor, key, picker);
+                    picker.OpenAt((uint)current, ImGui.GetItemRectMin(), ImGui.GetItemRectMax());
+                }
+            }
         });
+        form.Cells(cells =>
+        {
+            foreach (var key in TileKeys)
+            {
+                string label = key == CustomizeKey.TailShape && menu?.Feature(key)?.Name is { Length: > 0 } shape
+                    ? shape : TileName(key);
+                cells.Cell(label, cell => OptionCell(cell, actor, menu, state, key, live, why));
+            }
+        }, fixedColumns: 2);
     }
 
-    /// <summary>A named option — brows, eyes, nose — as a plus and minus
-    /// well that steps only through the values the clan has.</summary>
     private void OptionCell(
         in FormPairCell cell, ActorId actor, CustomizeMenu? menu,
         CustomizeState? state, CustomizeKey key, bool live, string? why)
@@ -307,7 +268,7 @@ public sealed partial class AppearancePane
         string name = feature?.Name is { Length: > 0 } n ? n : key.ToString();
         StepperAt(seat, cell.Width, cell.Scale, $"appearance-step-{key}", feature, current,
             live && feature is not null, feature is null ? "Not for this clan" : why,
-            next => Set(actor, key, next, $"Set {name.ToLowerInvariant()}"));
+            next => Set(actor, key, next, $"Set {name.ToLowerInvariant()}"), disruptive: key == CustomizeKey.Face);
     }
 
     /// <summary>[−] [value] [+] across a width: the well drags and snaps to
@@ -508,9 +469,6 @@ public sealed partial class AppearancePane
     /// icons. A value without an icon still lists, as a bare tile.</summary>
     private TexturePicker TilePicker(CustomizeMenu menu, CustomizeFeature feature)
     {
-        var key = (menu.Clan, menu.Gender, feature.Key);
-        if (_tilePickers.TryGetValue(key, out var picker))
-            return picker;
         var icons = new Dictionary<uint, uint>();
         uint top = 0;
         foreach (var option in feature.Options)
@@ -518,7 +476,7 @@ public sealed partial class AppearancePane
             icons[option.Value] = option.Icon;
             top = Math.Max(top, option.Value);
         }
-        picker = new TexturePicker(
+        return new TexturePicker(
             $"appearance-{menu.Clan}-{menu.Gender}-{feature.Key}",
             (uint id, out nint handle, out Vector2 pixels) =>
             {
@@ -536,8 +494,6 @@ public sealed partial class AppearancePane
             tileSize: 72f,
             rows: 6,
             knownIds: new List<uint>(icons.Keys));
-        _tilePickers[key] = picker;
-        return picker;
     }
 
     private nint LegacyTattooHandle()
@@ -563,11 +519,11 @@ public sealed partial class AppearancePane
             Set(actor, _paletteKey, index, $"Set {ColorName(_paletteKey)}");
             _customizeSession.Seal();
         }
-        foreach (var (key, picker) in _tilePickers)
+        if (_tile is { } tile)
         {
-            if (picker.Draw() is not { } id || _customizeActor is not { } owner)
-                continue;
-            Set(owner, key.Key, (int)id, $"Set {TileName(key.Key).ToLowerInvariant()}");
+            if (tile.Picker.Draw() is { } id)
+                Set(tile.Actor, tile.Key, (int)id, $"Set {TileName(tile.Key).ToLowerInvariant()}");
+            if (!tile.Picker.IsOpen) _tile = null;
         }
     }
 

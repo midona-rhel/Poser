@@ -10,31 +10,6 @@ public static class SidebarPresentation
 {
     internal const float SidebarInactiveVisibilityOpacity = 0.45f;
 
-    public static SidebarTrailingActionGeometry SidebarTrailingAction(
-        Vector2 contentRightTop,
-        float bandHeight,
-        float actionSide,
-        float contentScale,
-        float trailingGap,
-        float scale)
-    {
-        var hitMin = new Vector2(
-            contentRightTop.X - (trailingGap + actionSide) * scale,
-            contentRightTop.Y + (bandHeight - actionSide) * 0.5f * scale);
-        var hitMax = hitMin + new Vector2(actionSide * scale);
-        var center = (hitMin + hitMax) * 0.5f;
-        float glyphSide = actionSide * contentScale * scale;
-        var glyphMin = center - new Vector2(glyphSide * 0.5f);
-        return new SidebarTrailingActionGeometry(
-            hitMin,
-            hitMax,
-            glyphMin,
-            glyphMin + new Vector2(glyphSide),
-            center,
-            new Vector2(hitMin.X, hitMax.Y),
-            glyphSide);
-    }
-
     internal static SidebarVisibilityPlan SidebarChildVisibility(
         Vector2 min, Vector2 max) => new(
             SidebarInactiveVisibilityOpacity,

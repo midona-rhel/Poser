@@ -14,6 +14,8 @@ public static class CameraAccessors
             .Assign(CameraProperties.Name, c => c.Name, (c, v) => c.Name = v)
             .Assign(CameraProperties.Zoom, c => c.Zoom, (c, v) => c.Zoom = v)
             .Assign(CameraProperties.FoV, c => c.FoV, (c, v) => c.FoV = v)
+            .Assign(CameraProperties.DollyZoom, c => ((VirtualCamera)c).Dolly,
+                (c, v) => ((VirtualCamera)c).Dolly = v)
             .Assign(CameraProperties.Roll, c => c.Roll, (c, v) => c.Roll = v)
             .Assign(CameraProperties.Angle, c => c.Angle, (c, v) => c.Angle = v)
             .Assign(CameraProperties.Pan, c => c.Pan, (c, v) => c.Pan = v)
@@ -29,15 +31,14 @@ public static class CameraAccessors
             .Assign(CameraProperties.MouseSensitivity, c => c.MouseSensitivity, (c, v) => c.MouseSensitivity = v)
             .Assign(CameraProperties.DelimitAngle, c => c.DelimitAngle, (c, v) => c.DelimitAngle = v)
             .Assign(CameraProperties.Orthographic, c => c.Orthographic, (c, v) => c.Orthographic = v)
-            // Re-asserting the projection makes the new width take effect at once.
+            // The game reads the new width when it rebuilds the projection.
             .Assign(CameraProperties.OrthographicZoom, c => c.OrthographicZoom, (c, v) =>
             {
                 c.OrthographicZoom = v;
                 if (c.Orthographic)
                     c.Orthographic = true;
             })
-            // The native toggle turns the roll itself; the authored roll is
-            // written after it so undo restores both exactly.
+            // Toggling portrait mode turns the camera, so restore the saved roll last.
             .Assign(CameraProperties.Portrait, c => (Portrait: c.IsPortraitMode, c.Roll), (c, v) =>
             {
                 if (c.IsPortraitMode != v.Portrait) c.TogglePortraitMode();

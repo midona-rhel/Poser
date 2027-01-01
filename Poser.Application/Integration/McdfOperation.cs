@@ -12,10 +12,6 @@ internal sealed class McdfOperation : SingleFlightOperation
 {
     public required string FileName { get; init; }
     public required McdfOperationKind Kind { get; init; }
-    /// <summary>
-    /// Keeps progress showing Cancelling until rollback begins.
-    /// </summary>
-    public bool CancelRequested;
 
     /// <summary>
     /// Source package path saved with the actor for scene files and history.

@@ -14,7 +14,7 @@ public static class WindowMovement
 
     private static TitleDragState State => UiContext.Current.TitleDrag;
 
-    internal static bool WindowTitleControlHovered()
+    private static bool WindowTitleControlHovered()
     {
         // IsAnyItemHovered also includes last frame's item. After hovering
         // our drag strip, that would make the strip disable itself forever.
@@ -23,12 +23,15 @@ public static class WindowMovement
     }
 
     /// <summary>Call after title controls. The host uses NoMove so content cannot start a native drag.</summary>
-    public static void WindowTitleDrag(Vector2 min, Vector2 max)
+    internal static void WindowTitleDrag(Vector2 min, Vector2 max, System.Action? toggle)
     {
         if (!ImGui.IsMouseDown(ImGuiMouseButton.Left)) State.Id = 0;
         var cursor = ImGui.GetCursorScreenPos();
         uint id = ImGui.GetID("##window-title-drag");
         bool controlHovered = State.Id != id && WindowTitleControlHovered();
+        if (toggle != null && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left)
+            && !WindowTitleControlHovered() && ImGui.IsWindowHovered() && ImGui.IsMouseHoveringRect(min, max))
+            toggle();
         ImGui.SetCursorScreenPos(min);
         var drag = Interactive.Reserve("##window-title-drag", max - min, disabled: controlHovered);
         if (drag.DragBegan)

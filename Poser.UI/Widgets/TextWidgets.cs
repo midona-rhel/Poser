@@ -12,6 +12,18 @@ namespace Poser.UI.Widgets;
 
 public static class TextWidgets
 {
+    /// <summary>
+    /// Formats file sizes in binary units. Unavailable sizes display as unknown.
+    /// </summary>
+    internal static string FormatBytes(long bytes) => bytes switch
+    {
+        <= 0 => "size unknown",
+        < 1024 => $"{bytes:N0} B",
+        < 1024 * 1024 => $"{bytes / 1024d:N1} KiB",
+        < 1024L * 1024 * 1024 => $"{bytes / (1024d * 1024):N1} MiB",
+        _ => $"{bytes / (1024d * 1024 * 1024):N1} GiB",
+    };
+
     /// <summary>Per-frame text samples and the measure and truncation caches of one <see cref="UiContext"/>.</summary>
     internal sealed class TextState
     {
@@ -683,18 +695,30 @@ public static class TextWidgets
         => MeasureText(text,
             new TextStyle { Size = size, Weight = weight, Family = family });
 
-    /// <summary>Vertically centers a start-aligned label and clips overflow.</summary>
-    internal static void LabelInBand(
+    internal static TextStyle SurfaceTitleStyle => new()
+    {
+        Size = ActiveTheme.Typography.SurfaceTitleSize,
+        Weight = FontWeight.Medium,
+        Color = ActiveTheme.Text,
+    };
+
+    internal static float SurfaceTitle(Vector2 min, Vector2 band, string title) =>
+        LabelInBand(min, band, title, SurfaceTitleStyle);
+
+    /// <summary>Draws a vertically centered label and returns its visible width.</summary>
+    internal static float LabelInBand(
         Vector2 min, Vector2 band, string text, in TextStyle style,
         bool besideIcon = false)
     {
         if (!(band.X > 0f))
-            return;
-        if (MeasureText(text, style).X <= band.X)
+            return 0f;
+        float width = MeasureText(text, style).X;
+        if (width <= band.X)
             TextInBand(min, band, text, style, TextAlign.Start, besideIcon);
         else
             TextInBand(
                 min, band, text, style, TextConstraint.Truncate(band.X),
                 TextAlign.Start, besideIcon);
+        return MathF.Min(width, band.X);
     }
 }

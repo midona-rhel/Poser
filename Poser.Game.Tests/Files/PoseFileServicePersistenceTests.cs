@@ -40,6 +40,10 @@ public sealed class PoseFileServicePersistenceTests
         Assert.Equal(TransformComponents.Rotation | TransformComponents.Scale, write.Components);
         Assert.Equal(Quaternion.Identity, write.File.Rotation);
         Assert.Equal(Vector3.One, write.File.Scale);
+
+        var unrelated = ImportPlan(Service(), [Skeleton(Bone("j_kosi", Transform.Identity))],
+            file.Path, new PoseImportOptions { ResetBeforeImport = true, ApplyBody = true });
+        Assert.True(unrelated!.IsEmpty);
     }
 
     [Fact]
@@ -55,6 +59,8 @@ public sealed class PoseFileServicePersistenceTests
 
         Assert.Null(PoseClipboard.Decode("""{"Bones":null}""", out var nullBones));
         Assert.Contains("invalid", nullBones);
+        var entries = Enumerable.Repeat("\"j_kao\":{}", PoseFileLimits.MaxEntriesPerCollection + 1);
+        Assert.Null(PoseClipboard.Decode("{\"Bones\":{" + string.Join(",", entries) + "}}", out _));
         Assert.Null(PoseClipboard.Decode(
             """{"Bones":{"j_kao":{"Rotation":{"X":0,"Y":0,"Z":0,"W":1},"Scale":{"X":1e39,"Y":1,"Z":1}}}}""",
             out _));
@@ -77,7 +83,7 @@ public sealed class PoseFileServicePersistenceTests
         var skeleton = Substitute.For<ISkeleton>();
         skeleton.Slot.Returns(slot);
         var pose = new PoseFile();
-        var collection = slot == PoseSlot.Character ? pose.Bones : pose.MainHand;
+        var collection = pose.MainHand;
         var bones = new List<IBone>();
         // Use 24 connected bones whose imported transforms already match their
         // current transforms. Reset-before-import must still retain positions.
@@ -95,6 +101,8 @@ public sealed class PoseFileServicePersistenceTests
             collection[bone.BoneName] = transform;
         }
         skeleton.Bones.Returns(bones);
+        var decoded = PoseClipboard.Decode(PoseClipboard.Encode(pose), out var error);
+        Assert.True(decoded?.MainHand.Count == bones.Count, error);
         var options = new PoseImportOptions
         {
             ApplyPosition = true, ApplyScale = true, ResetBeforeImport = true,
@@ -180,6 +188,9 @@ public sealed class PoseFileServicePersistenceTests
         var first = File.ReadAllBytes(file.Path);
         Assert.NotEmpty(first);
 
+        File.WriteAllText(file.Path, "existing");
+        Assert.False(service.ExportPose(skeletons, file.Path, createOnly: true));
+        Assert.Equal("existing", File.ReadAllText(file.Path));
         Assert.True(service.ExportPose(skeletons, file.Path));
         Assert.Equal(first, File.ReadAllBytes(file.Path));
         Assert.True(AtomicPoseFileStore.Default.Read(file.Path).Succeeded);

@@ -25,7 +25,7 @@ public sealed record NativeHealthRow(
     string Group, string Name, NativeHealthState State, string Value, string Detail, string UsedBy);
 
 /// <summary>A check of every native dependency against the running game.</summary>
-public sealed record NativeHealthReport(DateTime CheckedAt, bool Complete, IReadOnlyList<NativeHealthRow> Rows);
+public sealed record NativeHealthReport(DateTime CheckedAt, bool Complete, IReadOnlyList<NativeHealthRow> Rows, string? Error);
 
 /// <summary>
 /// Every game function, hook, patch site, global and field offset Poser depends on

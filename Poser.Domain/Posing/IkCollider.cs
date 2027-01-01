@@ -75,11 +75,6 @@ public sealed record IkCollider
 /// </summary>
 public sealed class ColliderGeometry
 {
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IkCollider, ColliderGeometry> PhysicsCache = new();
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IkCollider, ColliderGeometry> OverlayCache = new();
-    public static ColliderGeometry Cached(IkCollider collider, bool overlay = false) => overlay
-        ? OverlayCache.GetValue(collider, static c => new(c, 16))
-        : PhysicsCache.GetValue(collider, static c => new(c));
     public IkCollider Description { get; }
     private Vector3[]? _vertices;
     public Vector3[] Vertices
@@ -256,7 +251,7 @@ public sealed class ColliderGeometry
 /// </summary>
 public interface IIkCollisionState : IDisposable
 {
-    void Solve(Vector3[] positions, int handle, IReadOnlyList<ColliderGeometry> colliders,
+    void Solve(Vector3[] positions, int handle, IReadOnlyList<(int Id, IkCollider Collider)> colliders,
         float radius, Vector3? down, IReadOnlyList<Vector3> restPose);
     Quaternion ResolveRotation(int link, Vector3 authoredDirection, Vector3 solvedDirection, Quaternion authoredRotation);
     void Reset();

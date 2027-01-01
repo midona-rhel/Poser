@@ -2,6 +2,8 @@ using System;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
+using Dalamud.Interface.Windowing;
+using static Poser.UI.Widgets.Themes;
 using static Poser.UI.Widgets.ActionBarWidgets;
 
 namespace Poser.UI;
@@ -52,20 +54,15 @@ public readonly record struct WindowFrameProps
 {
     public string Title { get; init; }
 
-    /// <summary>Unstated draws no close affordance.</summary>
+    /// <summary>The close button appears when this action is supplied.</summary>
     public Action? OnClose { get; init; }
 
     public string? CloseHelp { get; init; }
 
-    /// <summary>Extra title-bar icons, seated in the right cluster BEFORE
-    /// the close affordance (a pin, a mode toggle). Unstated adds nothing.
-    /// </summary>
+    /// <summary>Actions to the left of the close button.</summary>
     public Action<ActionBarScope>? HeaderRight { get; init; }
 
-    /// <summary>Custom title-bar content in place of <see cref="Title"/>.
-    /// Receives the full title-bar rectangle and must leave room for the
-    /// right-side icon cluster.
-    /// </summary>
+    /// <summary>Replaces the title in the space left after padding and actions.</summary>
     public Action<WindowFrameRect>? TitleContent { get; init; }
 
     /// <summary>Logical rail width, the 1px rule INCLUDED; 0 is no rail.
@@ -85,16 +82,59 @@ public readonly record struct WindowFrameProps
     /// <summary>Logical width excluded from the bottom-band separator.</summary>
     public float BottomBandRightInset { get; init; }
 
-    /// <summary>The host window already painted the glass — which
-    /// <see cref="FloatingSurface.Window"/> does for every
-    /// window it hosts — so the frame must not paint a second shadow over the
-    /// first. A surface on a bare host leaves this unstated.</summary>
-    public bool HostPaintsChrome { get; init; }
-
     /// <summary>The footer's left cluster. Stating either cluster is what
     /// makes the footer band exist.</summary>
     public Action<ActionBarScope>? FooterLeft { get; init; }
 
     /// <summary>The footer's right cluster.</summary>
     public Action<ActionBarScope>? FooterRight { get; init; }
+}
+
+/// <summary>Apply a collapse or restore before the next draw. Remember the expanded size even while dragging a folded window.</summary>
+internal sealed class PanelSize(Vector2 initial)
+{
+    internal Vector2 Expanded { get; private set; } = initial;
+    internal bool Collapsed { get; private set; }
+    private bool _requested;
+    private Vector2? _position;
+
+    internal void Toggle() => _requested = !Collapsed;
+    internal void Expand() => _requested = false;
+
+    internal void Place(Vector2 position, Vector2 size)
+    {
+        _position = position;
+        Expanded = size;
+    }
+
+    internal void Prepare(Window window, float minWidth, float maxWidth, float minHeight)
+    {
+        float bar = ActiveTheme.Floating.BarHeight;
+        bool resize = Collapsed != _requested || _position.HasValue;
+        Collapsed = _requested;
+        window.SizeConstraints = new WindowSizeConstraints
+        {
+            MinimumSize = new(minWidth, Collapsed ? bar : minHeight),
+            MaximumSize = new(maxWidth, Collapsed ? bar : float.MaxValue),
+        };
+        if (_position is { } position)
+        {
+            window.Position = position;
+            window.PositionCondition = ImGuiCond.Always;
+            _position = null;
+        }
+        else if (window.PositionCondition == ImGuiCond.Always)
+            window.Position = null;
+
+        if (resize)
+            window.Size = new Vector2(Expanded.X, Collapsed ? bar : Expanded.Y);
+        window.SizeCondition = resize ? ImGuiCond.Always : ImGuiCond.FirstUseEver;
+    }
+
+    internal Vector2 Observe()
+    {
+        var size = ImGui.GetWindowSize() / ImGuiHelpers.GlobalScale;
+        Expanded = Collapsed ? new Vector2(size.X, Expanded.Y) : size;
+        return Expanded;
+    }
 }

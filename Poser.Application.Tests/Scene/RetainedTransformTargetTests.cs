@@ -118,15 +118,15 @@ public sealed class RetainedTransformTargetTests
         var waiting = Assert.IsType<TransformPatch>(redo ? history.PeekRedo() : history.PeekUndo());
         Assert.Equal(patch.Id, waiting.Id);
         Assert.True(waiting.AwaitingTargets);
-        var runner = Substitute.For<IUndoRunner>();
-        var journal = new UndoJournal(history, runner, _ => true, Substitute.For<IUserNotices>());
+        using var runner = Poser.Application.Tests.Transforms.UndoJournalTests.CreateRunner(history);
+        var journal = new UndoJournal(runner, _ => true, Substitute.For<IUserNotices>());
         for (int attempt = 0; attempt < 3; attempt++)
         {
             Assert.Equal(UndoJournal.TargetsPending, (redo ? journal.Redo() : journal.Undo()).Detail);
             Assert.Equal(UndoJournal.TargetsPending,
                 (redo ? journal.Redo(SelectionId.ForActor(actor)) : journal.Undo(SelectionId.ForActor(actor))).Detail);
         }
-        runner.DidNotReceive().Run(Arg.Any<HistoryEntry>(), Arg.Any<bool>(), Arg.Any<SelectionId?>());
+        Assert.Same(waiting, redo ? history.PeekRedo() : history.PeekUndo());
         Assert.False(scene.Contains(state.Target));
         Assert.Null(scene.CurrentTransformTarget(state.Target));
         var current = bone with { Skeleton = bone.Skeleton.NextGeneration() };

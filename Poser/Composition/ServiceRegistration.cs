@@ -39,17 +39,42 @@ using Poser.Game.Services;
 namespace Poser.Composition;
 
 /// <summary>
-/// Lists every service the plugin creates, grouped by feature. These methods
-/// only say which services exist; what they do lives in the services
-/// themselves. A feature that must start before the window first draws also
-/// adds its <see cref="Startable"/> here; <see cref="StartStage"/> sets the
-/// order.
-///
-/// The game and logic services are added before the interface and use no
-/// interface types, so tests can add their own replacements after them.
+/// Registers the plugin services and starts the ones that must run before the first draw.
 /// </summary>
 internal static class ServiceRegistration
 {
+    public static void StartServices(this IServiceProvider sp)
+    {
+        sp.GetRequiredService<IGPoseService>();
+        sp.GetRequiredService<Game.PropSpawnService>();
+        sp.GetRequiredService<Game.Overlays.OverlayNodeService>();
+        sp.GetRequiredService<Game.WorldObjects.WorldObjectService>();
+        sp.GetRequiredService<ILightingService>();
+        sp.GetRequiredService<IVirtualCameraService>();
+        sp.GetRequiredService<Game.Cameras.GPoseDepthOfFieldGuard>();
+        sp.GetRequiredService<Game.Environment.EnvironmentService>();
+        sp.GetRequiredService<StableBindingRegistry>();
+        sp.GetRequiredService<Game.Animation.AnimationSession>();
+#if DEBUG
+        sp.GetRequiredService<global::Poser.Bridge.DebugBridge>();
+#endif
+        sp.GetRequiredService<GazeService>();
+        sp.GetRequiredService<Application.Integration.IntegrationSelectors>();
+        sp.GetRequiredService<AppearanceCatalogWarmup>().Start();
+        sp.GetRequiredService<Game.Environment.WorldRenderingService>();
+        sp.GetRequiredService<SceneWorkflow>();
+        sp.GetRequiredService<Game.Cameras.CameraWorkspaceRuntime>();
+        sp.GetRequiredService<Game.Cameras.CameraRestRecorder>();
+        sp.GetRequiredService<ParentFollowTick>();
+        sp.GetRequiredService<AutoSaveTick>();
+        sp.GetRequiredService<SceneRefreshAndCleanup>();
+        sp.GetRequiredService<TargetSyncService>();
+        sp.GetRequiredService<Game.Input.GPoseMouseTargetHook>();
+        // Character import captures undo state from the scene published by SceneRefreshAndCleanup.
+        sp.GetRequiredService<Game.Scene.SceneCreationTick>();
+        RunningActions.Register(sp);
+    }
+
     public static IServiceCollection AddDalamudDependencies(
         this IServiceCollection services,
         IDalamudPluginInterface pluginInterface,
@@ -143,9 +168,8 @@ internal static class ServiceRegistration
     private static IServiceCollection AddConfigurationAndEvents(
         this IServiceCollection services)
     {
-        services.AddSingleton<IConfigurationPersistence, HostConfigurationPersistence>();
-        services.AddSingleton(sp =>
-            new ConfigurationService(sp.GetRequiredService<IConfigurationPersistence>()));
+        services.AddSingleton(sp => new ConfigurationService(
+            new Documents.Config.ConfigurationFileStore(sp.GetRequiredService<IDalamudPluginInterface>().ConfigFile.FullName)));
         services.AddSingleton<EventBus>();
         services.AddSingleton<IEventBus>(sp => sp.GetRequiredService<EventBus>());
         return services;
@@ -154,13 +178,8 @@ internal static class ServiceRegistration
     private static IServiceCollection AddSessionLifecycle(
         this IServiceCollection services)
     {
-        // Auto-save needs the GPose service, and the GPose session code needs
-        // this final save, so they depend on each other. To break the loop,
-        // the auto-save service is only looked up when GPose ends.
-        services.AddSingleton<IFinalCapturePort>(sp =>
-            new AutoSaveFinalCapturePort(
-                () => sp.GetRequiredService<SceneAutoSaveService>()));
-        services.AddSingleton<SessionLifecycleCoordinator>();
+        services.AddSingleton(sp => new SessionLifecycleCoordinator(
+            () => sp.GetRequiredService<SceneAutoSaveService>().CompleteForExit()));
         services.AddSingleton<ISessionGenerationSource>(sp =>
             sp.GetRequiredService<SessionLifecycleCoordinator>());
         return services;
@@ -174,6 +193,7 @@ internal static class ServiceRegistration
         services.AddSingleton<PosingService>();
         services.AddSingleton<IPosingService>(
             sp => sp.GetRequiredService<PosingService>());
+        services.AddSingleton<CoalescedRefresh>();
         services.AddSingleton<ISkeletonService, SkeletonService>();
         services.AddSingleton<IKService>();
         services.AddSingleton<Game.Posing.GazePoseFrames>();
@@ -190,7 +210,6 @@ internal static class ServiceRegistration
         services.AddSingleton<SceneSession>();
         services.AddSingleton<StableBindingRegistry>();
         services.AddSingleton<IEntityBindings>(sp => sp.GetRequiredService<StableBindingRegistry>());
-        services.AddStartable<StableBindingRegistry>(StartStage.Bindings);
         services.AddSingleton<Application.Scene.SceneGroups>();
         return services;
     }
@@ -216,7 +235,6 @@ internal static class ServiceRegistration
         // this is created, because the item registry itself records edits here.
         services.AddSingleton(sp => new ValueJournal(sp.GetRequiredService<EditHistory>(),
             owner => Game.Journal.HistoryEntityLookup.Identify(owner, sp.GetRequiredService<IEntityBindings>())));
-        services.AddSingleton<global::Poser.Application.Diagnostics.ActionRecorder>();
         // Adding and removing items and moving them share one undo history, in order.
         services.AddSingleton<Game.Scene.SceneLifecycleHistory>();
         services.AddSingleton<ISceneLifecycleHistory>(sp => sp.GetRequiredService<Game.Scene.SceneLifecycleHistory>());
@@ -249,12 +267,9 @@ internal static class ServiceRegistration
         services.AddSingleton<ITransformRuntimePort>(sp => new ParentRelativeTransforms(
             sp.GetRequiredService<GameTransforms>(), sp.GetRequiredService<TransformParenting>()));
         services.AddSingleton<ParentFollowTick>();
-        services.AddStartable<ParentFollowTick>(StartStage.ParentFollow);
         services.AddSingleton<TransformGestureService>();
         services.AddSingleton<Application.Lifecycle.ActionGate>();
-        services.AddStartable(StartStage.RunningActions, RunningActions.Register);
         services.AddSingleton<ISelectionPlacement, SelectionPlacement>();
-        services.AddSingleton<IUndoRunner>(sp => sp.GetRequiredService<TransformGestureService>());
         services.AddSingleton<Game.Posing.ActorColliderCapture>();
         services.AddSingleton<IGroupGateState, GroupGateState>();
         services.AddSingleton<Application.Scene.GroupSteps>();
@@ -275,23 +290,18 @@ internal static class ServiceRegistration
         services.AddSingleton<IActorStateSnapshots>(sp => sp.GetRequiredService<ActorStateSnapshots>());
         services.AddSingleton<IPoseCommands>(sp =>
         {
-            var log = sp.GetRequiredService<IPluginLog>();
+            var notices = sp.GetRequiredService<UserNotices>();
             return new PoseCommands(
                 sp.GetRequiredService<SceneSession>(), sp.GetRequiredService<PoseEditService>(),
                 sp.GetRequiredService<PoseStash>(), sp.GetRequiredService<IPoseEditReads>(),
-                (description, result) =>
-                {
-                    if (!result.Success)
-                        log.Warning($"Pose edit '{description}' failed: {result.Detail}");
-                    else if (!string.IsNullOrEmpty(result.Detail))
-                        log.Information($"Pose edit '{description}': {result.Detail}");
-                });
+                (description, result) => notices.Report(result.Outcome, description));
         });
         services.AddSingleton<TransformEditing>();
         services.AddSingleton<ITransformEditing>(sp => sp.GetRequiredService<TransformEditing>());
         services.AddSingleton<IPoseInteraction, Game.Posing.PoseInteraction>();
         services.AddSingleton<IIkBake>(sp => sp.GetRequiredService<Game.Posing.IkBakeCapture>());
         services.AddSingleton<IIkConfigurationPort, IkConfigurationPort>();
+        services.AddSingleton<IkCommands>();
         return services;
     }
 
@@ -301,17 +311,13 @@ internal static class ServiceRegistration
         services.AddSingleton<ICameraProjection, CameraService>();
         services.AddSingleton<Application.Input.CameraInputState>();
         services.AddSingleton<IVirtualCameraService, Game.Cameras.VirtualCameraService>();
-        services.AddStartable<IVirtualCameraService>(StartStage.Cameras);
         services.AddSingleton<Game.Cameras.GPoseDepthOfFieldGuard>();
-        services.AddStartable<Game.Cameras.GPoseDepthOfFieldGuard>(StartStage.Cameras);
         services.AddSingleton<Application.Presentation.CameraSelectionPolicy>();
         services.AddSingleton<Game.Cameras.CameraTargetControl>();
         services.AddSingleton<Application.Presentation.ICameraTargetControl>(sp =>
             sp.GetRequiredService<Game.Cameras.CameraTargetControl>());
         services.AddSingleton<Game.Cameras.CameraWorkspaceRuntime>();
-        services.AddStartable<Game.Cameras.CameraWorkspaceRuntime>(StartStage.CameraWorkspace);
         services.AddSingleton<Game.Cameras.CameraRestRecorder>();
-        services.AddStartable<Game.Cameras.CameraRestRecorder>(StartStage.CameraWorkspace);
         services.AddSingleton<Application.Presentation.ICameraControl, Game.Cameras.CameraControl>();
         services.AddSingleton<Game.Viewport.ViewportProjection>();
         services.AddSingleton<Application.Viewport.IViewportReads>(sp => sp.GetRequiredService<Game.Viewport.ViewportProjection>());
@@ -324,7 +330,6 @@ internal static class ServiceRegistration
         services.AddSingleton<GazeSession>();
         services.AddSingleton<Application.Gaze.IGazeControl>(sp => sp.GetRequiredService<GazeSession>());
         services.AddSingleton<GazeService>();
-        services.AddStartable<GazeService>(StartStage.Gaze);
         return services;
     }
 
@@ -349,29 +354,7 @@ internal static class ServiceRegistration
         services.AddSingleton<Game.Animation.AnimationOverrideStore>();
         services.AddSingleton<Game.Animation.AnimationSpeedRuntimePort>();
         services.AddSingleton<Game.Animation.TimelineSeekService>();
-        services.AddSingleton(sp => new Game.Animation.AnimationScrubRuntimePort(
-            sp.GetRequiredService<IPluginLog>(),
-            sp.GetRequiredService<Game.Animation.AnimationNativeState>(),
-            sp.GetRequiredService<Game.Animation.TimelineSeekService>(),
-            sp.GetRequiredService<Game.Animation.AnimationSpeedRuntimePort>()));
-        services.AddSingleton<Game.Animation.AnimationSession>(sp =>
-        {
-            var log = sp.GetRequiredService<IPluginLog>();
-            return new Game.Animation.AnimationSession(
-                sp.GetRequiredService<Game.Animation.AnimationOverrideStore>(),
-                sp.GetRequiredService<Game.Animation.LayerPlayback>(),
-                sp.GetRequiredService<Game.Animation.AnimationSpeedRuntimePort>(),
-                sp.GetRequiredService<Game.Animation.AnimationNativeState>(),
-                sp.GetRequiredService<Game.PosingService>(),
-                sp.GetRequiredService<Game.Animation.AnimationScrubRuntimePort>(),
-                sp.GetRequiredService<Game.Environment.WorldRenderingService>())
-            {
-                Trace = message => log.Information($"[AnimState] {message}"),
-            };
-        });
-        services.AddStartable<Game.Animation.AnimationSession>(StartStage.Animation);
-        services.AddSingleton<Game.Animation.AnimationSteps>();
-        services.AddSingleton<IAnimationActions>(sp => sp.GetRequiredService<Game.Animation.AnimationSteps>());
+        services.AddSingleton<Game.Animation.AnimationSession>();
         services.AddSingleton<IAnimationPlayback>(sp => sp.GetRequiredService<Game.Animation.AnimationSession>());
         services.AddSingleton<IExpressionPreview, Game.Animation.ExpressionPreview>();
         services.AddSingleton<IScenePlaybackControl, ScenePlaybackControl>();
@@ -400,14 +383,10 @@ internal static class ServiceRegistration
         services.AddSingleton<Game.Wardrobe.WardrobeCatalog>();
         services.AddSingleton<IWardrobeCatalog>(sp => sp.GetRequiredService<Game.Wardrobe.WardrobeCatalog>());
         services.AddSingleton<AppearanceCatalogWarmup>();
-        services.AddStartable(StartStage.AppearanceCatalogWarmup,
-            sp => sp.GetRequiredService<AppearanceCatalogWarmup>().Start());
         services.AddSingleton<Documents.Appearance.ICharacterAppearanceFiles, Documents.Appearance.CharacterAppearanceFiles>();
         services.AddSingleton<Application.Integration.CharacterFileSession>();
         services.AddSingleton<Application.Integration.ICharacterFiles>(sp =>
             sp.GetRequiredService<Application.Integration.CharacterFileSession>());
-        services.AddSingleton<Game.Integration.CharacterFilePump>();
-        services.AddStartable<Game.Integration.CharacterFilePump>(StartStage.CharacterFiles);
         return services;
     }
 
@@ -469,8 +448,6 @@ internal static class ServiceRegistration
         services.AddSingleton<Application.Integration.IntegrationSelectors>();
         // Created after the services it resets. Services are disposed in
         // reverse order, so on unload this runs before they shut down.
-        services.AddSingleton<Application.Integration.IntegrationReset>();
-        services.AddStartable<Application.Integration.IntegrationReset>(StartStage.Integration);
         return services;
     }
 
@@ -478,7 +455,6 @@ internal static class ServiceRegistration
         this IServiceCollection services)
     {
         services.AddSingleton<AnimationCatalog>();
-        services.AddSingleton<AnimationSceneActions>();
         services.AddSingleton<Game.Animation.AnimationCatalogLoader>();
         services.AddSingleton<IAnimationCatalogLoader>(sp => sp.GetRequiredService<Game.Animation.AnimationCatalogLoader>());
         services.AddSingleton<CompanionCatalog>();
@@ -494,7 +470,6 @@ internal static class ServiceRegistration
         this IServiceCollection services)
     {
         services.AddSingleton<Game.Animation.FacialPoseCapture>();
-        services.AddSingleton<IFacialPoseCapture>(sp => sp.GetRequiredService<Game.Animation.FacialPoseCapture>());
         services.AddSingleton<Game.Posing.IkBakeCapture>();
         services.AddSingleton<Game.Posing.PoseImportCapture>();
         services.AddSingleton<Func<Game.Posing.PoseImportCapture>>(sp =>
@@ -512,13 +487,10 @@ internal static class ServiceRegistration
         this IServiceCollection services)
     {
         services.AddSingleton<SceneRefreshAndCleanup>();
-        services.AddStartable<SceneRefreshAndCleanup>(StartStage.SceneRefreshAndCleanup);
         services.AddSingleton<Game.Scene.PlacementAnchorSource>();
         services.AddSingleton<IPlacementAnchorSource>(sp => sp.GetRequiredService<Game.Scene.PlacementAnchorSource>());
         services.AddSingleton<TargetSyncService>();
-        services.AddStartable<TargetSyncService>(StartStage.TargetSync);
         services.AddSingleton<Game.Input.GPoseMouseTargetHook>();
-        services.AddStartable<Game.Input.GPoseMouseTargetHook>(StartStage.MouseTarget);
         services.AddSingleton<EditorState>();
         return services;
     }
@@ -528,19 +500,16 @@ internal static class ServiceRegistration
     private static IServiceCollection AddEnvironmentFeature(
         this IServiceCollection services)
     {
-        services.AddSingleton<Game.Lighting.LightingService>();
-        services.AddSingleton<ILightingService>(sp => sp.GetRequiredService<Game.Lighting.LightingService>());
-        services.AddStartable<ILightingService>(StartStage.Lighting);
+        services.AddSingleton<ILightingService, Game.Lighting.LightingService>();
         services.AddSingleton<Application.Presentation.ILightControl, Game.Lighting.LightControl>();
+        services.AddSingleton<Application.Posing.ActorColliderCommand>();
         services.AddSingleton<Application.Posing.IActorColliderCapture>(sp => sp.GetRequiredService<Game.Posing.ActorColliderCapture>());
         services.AddSingleton<Game.Runtime.SceneFramePhaseService>();
         services.AddSingleton<Game.Input.KeyEventHook>();
         services.AddSingleton<global::Poser.Application.Input.IKeyEvents>(
             sp => sp.GetRequiredService<Game.Input.KeyEventHook>());
         services.AddSingleton<Game.Environment.EnvironmentService>();
-        services.AddStartable<Game.Environment.EnvironmentService>(StartStage.Environment);
         services.AddSingleton<Game.Environment.WorldRenderingService>();
-        services.AddStartable<Game.Environment.WorldRenderingService>(StartStage.WorldRendering);
         services.AddSingleton<Game.Environment.FestivalOverrides>();
         services.AddSingleton<Game.Environment.EnvironmentControl>();
         services.AddSingleton<IEnvironmentControl>(sp => sp.GetRequiredService<Game.Environment.EnvironmentControl>());
@@ -556,13 +525,9 @@ internal static class ServiceRegistration
         services.AddSingleton<IActorSpawnService>(
             sp => sp.GetRequiredService<ActorSpawnService>());
         services.AddSingleton<WorldActorDiscovery>();
-        services.AddSingleton<ISceneCreation, Game.Scene.SceneCreation>();
         services.AddSingleton<PendingSceneCreation>();
         services.AddSingleton<IPendingSceneCreation>(sp => sp.GetRequiredService<PendingSceneCreation>());
-        services.AddSingleton<SceneDuplication>();
-        services.AddSingleton<ISceneDuplication>(sp => sp.GetRequiredService<SceneDuplication>());
         services.AddSingleton<Game.Scene.SceneCreationTick>();
-        services.AddStartable<Game.Scene.SceneCreationTick>(StartStage.SceneCreation);
         services.AddSingleton<global::Poser.Game.Journal.WorldActorSession>();
         return services;
     }
@@ -570,19 +535,17 @@ internal static class ServiceRegistration
     private static IServiceCollection AddPoseLibraryFeature(
         this IServiceCollection services)
     {
-        services.AddSingleton<Application.Library.ILibraryFileOperations, Application.Library.LibraryFileOperations>();
-        services.AddSingleton<Application.Library.ICharacterFileLibrary, Application.Library.CharacterFileLibrary>();
+        services.AddSingleton<Application.Library.LibraryFileOperations>();
+        services.AddSingleton<Application.Library.CharacterFileLibrary>();
         services.AddSingleton(sp =>
         {
             string defaultRoot = System.IO.Path.Combine(
                 sp.GetRequiredService<IDalamudPluginInterface>().GetPluginConfigDirectory(), "AutoSaves");
             return new Application.Library.AutoSaveLibrary(
                 sp.GetRequiredService<ConfigurationService>().Config.AutoSave.EnsureRoot(defaultRoot),
-                defaultRoot,
-                sp.GetRequiredService<SceneAutoSaveService>(),
-                message => sp.GetRequiredService<IPluginLog>().Warning(message));
+                sp.GetRequiredService<SceneAutoSaveService>().RootDirectory);
         });
-        services.AddSingleton<Application.Library.ILibrarySceneActions, Application.Library.LibrarySceneActions>();
+        services.AddSingleton<Application.Library.LibrarySceneActions>();
         services.AddSingleton<Application.Library.IPoseLibraryService>(sp =>
         {
             var config = sp.GetRequiredService<ConfigurationService>();
@@ -594,7 +557,7 @@ internal static class ServiceRegistration
             library.RequestScan();
             return library;
         });
-        services.AddSingleton<Application.Library.ILibrarySceneSave, Application.Library.LibrarySceneSave>();
+        services.AddSingleton<Application.Library.LibrarySceneSave>();
         return services;
     }
 
@@ -603,7 +566,6 @@ internal static class ServiceRegistration
     {
         services.AddSingleton<Game.PropSpawnService>();
         services.AddSingleton<IPropCatalog>(sp => sp.GetRequiredService<Game.PropSpawnService>());
-        services.AddStartable<Game.PropSpawnService>(StartStage.PropSpawns);
         services.AddSingleton<Application.Presentation.ISceneObjectControl, Game.Scene.SceneObjectControl>();
         // The map's own objects: the code that finds them in the game, and the
         // service that puts back every object Poser took over. Disposing it
@@ -614,7 +576,6 @@ internal static class ServiceRegistration
         services.AddSingleton<Game.WorldObjects.IWorldGraphReader>(sp =>
             sp.GetRequiredService<Game.WorldObjects.IWorldObjectAccess>());
         services.AddSingleton<Game.WorldObjects.WorldObjectService>();
-        services.AddStartable<Game.WorldObjects.WorldObjectService>(StartStage.WorldObjects);
         services.AddSingleton<Game.WorldObjects.WorldAssetCatalog>();
         services.AddSingleton<IWorldAssetCatalog>(sp => sp.GetRequiredService<Game.WorldObjects.WorldAssetCatalog>());
         return services;
@@ -631,7 +592,6 @@ internal static class ServiceRegistration
             Game.Overlays.KamiToolKitOverlayNodeDrawer>();
         services.AddSingleton<Game.Overlays.OverlayNodeService>();
         services.AddSingleton<IOverlayNodeService>(sp => sp.GetRequiredService<Game.Overlays.OverlayNodeService>());
-        services.AddStartable<Game.Overlays.OverlayNodeService>(StartStage.OverlayNodes);
         services.AddSingleton<Application.Presentation.IOverlayControl, Game.Overlays.OverlayControl>();
         services.AddSingleton<Game.Overlays.StatusIconCatalog>();
         services.AddSingleton<Application.Presentation.IStatusIconCatalog>(sp =>
@@ -644,9 +604,8 @@ internal static class ServiceRegistration
     {
         // Expressions are the face controls next to gaze; CommandRouter
         // handles the /poser chat command.
-        services.AddSingleton<IExpressionRuntimePort, ExpressionRuntimePort>();
+        services.AddSingleton<IExpressionRuntimePort, ExpressionService>();
         services.AddSingleton<IExpressionControl, ExpressionSession>();
-        services.AddSingleton<IExpressionService, ExpressionService>();
         services.AddSingleton<CommandRouter>();
         return services;
     }
@@ -657,7 +616,6 @@ internal static class ServiceRegistration
         services.AddSingleton<IPoseFileService, PoseFileService>();
         services.AddSingleton<IPlaceService, Game.Environment.PlaceService>();
         services.AddSingleton<AutoSaveTick>();
-        services.AddStartable<AutoSaveTick>(StartStage.AutoSave);
 
         // One shared list of MCDF checksums, so they are not worked out again for every scene load.
         services.AddSingleton<IMcdfHashIndex>(sp =>
@@ -668,7 +626,6 @@ internal static class ServiceRegistration
         services.AddSingleton<SceneCaptureService>();
         services.AddSceneWorkflow();
         services.AddSingleton<ISceneWorkflow>(sp => sp.GetRequiredService<SceneWorkflow>());
-        services.AddStartable<SceneWorkflow>(StartStage.SceneWorkflow);
         services.AddSingleton(sp =>
         {
             var log = sp.GetRequiredService<IPluginLog>();
@@ -690,9 +647,6 @@ internal static class ServiceRegistration
                     message => log.Error(message)),
                 message => log.Warning(message));
         });
-        services.AddStartable(StartStage.SceneAutoSave, sp =>
-            sp.GetRequiredService<AutoSaveTick>().StartSceneSnapshots(
-                sp.GetRequiredService<SceneAutoSaveService>()));
         return services;
     }
 
@@ -705,34 +659,21 @@ internal static class ServiceRegistration
         // Game and logic services reach it through IUserNotices.
         services.AddSingleton<UserNotices>();
         services.AddSingleton<Application.Presentation.IUserNotices>(sp => sp.GetRequiredService<UserNotices>());
-        // Panes are not added here: the main window and each pop-out window
-        // create their own (PresentationScope).
-        services.AddSingleton<MainPresentation>();
-        services.AddSingleton(sp => sp.GetRequiredService<MainPresentation>().Content);
-        services.AddSingleton(sp => sp.GetRequiredService<MainPresentation>().Rail);
+        // The container owns the main Inspector lease. Each pop-out owns its own lease.
         services.AddSingleton<IPropertiesContentFactory, PropertiesContentFactory>();
+        services.AddSingleton(sp => sp.GetRequiredService<IPropertiesContentFactory>()
+            .Create(new PropertiesContext(sp.GetRequiredService<SceneSession>())));
+        services.AddSingleton(sp => sp.GetRequiredService<PropertiesContentLease>().Content);
         services.AddSingleton<EntityRemovalDialog>();
-        services.AddSingleton<global::Poser.Diagnostics.IssueReportService>();
-        services.AddSingleton<global::Poser.Application.Diagnostics.IIssueReports>(sp => sp.GetRequiredService<global::Poser.Diagnostics.IssueReportService>());
+        services.AddSingleton<global::Poser.Application.Diagnostics.IIssueReports, global::Poser.Diagnostics.IssueReportService>();
         services.AddSingleton<global::Poser.UI.Controls.IssueReportModal>();
 #if DEBUG
         services.AddSingleton<global::Poser.Bridge.DebugBridge>();
-        services.AddStartable<global::Poser.Bridge.DebugBridge>(StartStage.DebugBridge);
 #endif
         services.AddSingleton<SceneLoadPreferences>();
         services.AddSingleton<PoseLibraryPane>();
         services.AddSingleton<BoneMapEditorRegistry>();
         services.AddSingleton<SkeletonOverlayPresentation>();
-        // ConfigurationService.Reset replaces the whole settings object, so
-        // the presets are read through the service every time.
-        services.AddSingleton(sp =>
-        {
-            var configuration = sp.GetRequiredService<ConfigurationService>();
-            return new BoneVisibilityPresetService(
-                sp.GetRequiredService<SkeletonOverlayPresentation>(),
-                () => configuration.Config,
-                configuration.Save);
-        });
         services.AddSingleton<Application.World.WorldAcquisitionControl>();
         services.AddSingleton<Application.World.IWorldAcquisitionControl>(sp =>
             sp.GetRequiredService<Application.World.WorldAcquisitionControl>());
@@ -741,9 +682,7 @@ internal static class ServiceRegistration
         services.AddSingleton<EntityActions>();
         services.AddSingleton<Application.Selection.EntityLockCommands>();
         services.AddSingleton<ISelectedEntityActions, Game.Selection.SelectedEntityActions>();
-        services.AddSingleton<Game.WorldObjects.WorldBorrowing>();
-        services.AddSingleton<global::Poser.Application.World.IWorldBorrowing>(sp => sp.GetRequiredService<Game.WorldObjects.WorldBorrowing>());
-        services.AddSingleton<Game.WorldObjects.IWorldBorrowRelease>(sp => sp.GetRequiredService<Game.WorldObjects.WorldBorrowing>());
+        services.AddSingleton<IWorldBorrowing, Game.WorldObjects.WorldBorrowing>();
         services.AddSingleton<PoseThumbnailCache>();
         // Holds every reference picture, so disposing it when the plugin
         // unloads frees them all.

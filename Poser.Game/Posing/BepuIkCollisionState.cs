@@ -17,7 +17,7 @@ internal sealed class BepuIkCollisionState : IIkCollisionState
     private BodyHandle[] _links = [];
     private float[] _lengths = [];
     private (int Bone, ConstraintHandle Constraint, Vector3 Offset)[] _pins = [];
-    private (IkCollider Collider, BodyHandle Body, TypedIndex Shape, Vector3 Center)[] _obstacles = [];
+    private (int Id, IkCollider Collider, BodyHandle Body, TypedIndex Shape, Vector3 Center)[] _obstacles = [];
     private float _radius;
     private Vector3? _down;
     private int _handle;
@@ -27,7 +27,7 @@ internal sealed class BepuIkCollisionState : IIkCollisionState
     private const float Dt = 1f / 240;
     private const int Steps = 4;
 
-    public void Solve(Vector3[] positions, int handle, IReadOnlyList<ColliderGeometry> colliders,
+    public void Solve(Vector3[] positions, int handle, IReadOnlyList<(int Id, IkCollider Collider)> colliders,
         float radius, Vector3? down, IReadOnlyList<Vector3> restPose)
     {
         if (positions.Length < 2 || colliders.Count == 0) { Reset(); return; }
@@ -71,7 +71,7 @@ internal sealed class BepuIkCollisionState : IIkCollisionState
             {
                 var obstacle = _obstacles[i];
                 var body = simulation.Bodies[obstacle.Body];
-                var transform = colliders[i].Description.Transform;
+                var transform = colliders[i].Collider.Transform;
                 var target = transform.Position + Vector3.Transform(obstacle.Center, transform.Rotation);
                 var delta = target - body.Pose.Position;
                 // Move through the requested transform with CCD, rather than
@@ -144,7 +144,7 @@ internal sealed class BepuIkCollisionState : IIkCollisionState
         ServoSettings = new ServoSettings(4, 0, handle ? 200 : 10000),
     };
 
-    private void UpdateObstacles(IReadOnlyList<ColliderGeometry> colliders)
+    private void UpdateObstacles(IReadOnlyList<(int Id, IkCollider Collider)> colliders)
     {
         for (int i = colliders.Count; i < _obstacles.Length; i++)
         {
@@ -156,11 +156,12 @@ internal sealed class BepuIkCollisionState : IIkCollisionState
         if (previousCount != colliders.Count) Array.Resize(ref _obstacles, colliders.Count);
         for (int i = 0; i < colliders.Count; i++)
         {
-            var collider = colliders[i].Description;
+            var (id, collider) = colliders[i];
             if (i < previousCount)
             {
                 var old = _obstacles[i];
-                if (old.Collider.Shape == collider.Shape && ReferenceEquals(old.Collider.Mesh, collider.Mesh)
+                // Only the same overlay can move its existing body through the chain.
+                if (old.Id == id && old.Collider.Shape == collider.Shape && ReferenceEquals(old.Collider.Mesh, collider.Mesh)
                     && old.Collider.Transform.Scale == collider.Transform.Scale) continue;
                 _simulation!.Bodies.Remove(old.Body);
                 _simulation.Shapes.RemoveAndDispose(old.Shape, _pool);
@@ -204,7 +205,7 @@ internal sealed class BepuIkCollisionState : IIkCollisionState
             var body = _simulation.Bodies.Add(BodyDescription.CreateKinematic(
                 new RigidPose(transform.Position + Vector3.Transform(center, transform.Rotation), transform.Rotation),
                 new CollidableDescription(shape, ContinuousDetection.Continuous()), new BodyActivityDescription(.000001f)));
-            _obstacles[i] = (collider, body, shape, center);
+            _obstacles[i] = (id, collider, body, shape, center);
         }
     }
 

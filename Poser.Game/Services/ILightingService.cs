@@ -1,3 +1,5 @@
+using Poser.Application.Presentation;
+using Poser.Domain;
 using System;
 using System.Collections.Generic;
 using Poser.Domain.Scene;
@@ -8,7 +10,7 @@ namespace Poser.Game.Services;
 /// <summary>
 /// Spawns and owns plugin-created scene lights. GPose-scoped: every
 /// spawned light is destroyed on GPose exit. Publishes
-/// <c>LightListChangedEvent</c> on any list change.
+/// <c>SceneBindingsChangedEvent</c> on any list change.
 /// </summary>
 public interface ILightingService : IDisposable
 {
@@ -34,30 +36,24 @@ public interface ILightingService : IDisposable
 
     bool IsSpawnedLight(ILight light);
 
+    IReadOnlyList<WorldLightCandidate> GetWorldLightCandidates();
+
     /// <summary>Captures only this observed native incarnation, never an address-reused replacement.</summary>
-    ILight? CaptureWorldLight(WorldLightCandidate candidate) => null;
+    ILight? CaptureWorldLight(WorldLightCandidate candidate);
 
     /// <summary>Returns the world light represented by an editable captured copy.</summary>
-    WorldLightCandidate? GetWorldSource(ILight light) => null;
+    WorldLightCandidate? GetWorldSource(ILight light);
 
     /// <summary>Releases a captured light: delists a GPose light, or destroys
     /// the edited world copy and restores its source visibility. No-op for spawned.</summary>
     void ReleaseLight(ILight light);
 
     /// <summary>The embedded library of housing-window projection textures.</summary>
-    IReadOnlyList<GoboEntry> Gobos { get; }
+    IReadOnlyList<LightGobo> Gobos { get; }
 
-    /// <summary>Projects a gobo texture through the light. Spot and Area
-    /// lights only; returns false when unsupported or the native texture
-    /// call fails.</summary>
-    bool ApplyGobo(ILight light, GoboEntry gobo);
-
-    void ClearGobo(ILight light);
-
+    /// <summary>Clear with an empty path. Scene files may only use catalog textures.</summary>
+    Outcome ApplyGobo(ILight light, string? path, bool catalogOnly = false);
 }
-
-/// <summary>One entry of the embedded gobo library.</summary>
-public sealed record GoboEntry(string Path, string Name);
 
 /// <summary>One capturable overworld light. The handle is only valid on the
 /// framework thread and only until the light list next changes;
@@ -65,6 +61,5 @@ public sealed record GoboEntry(string Path, string Name);
 /// the world point an adoption handle projects from.</summary>
 public readonly record struct WorldLightCandidate(
     nint Handle,
-    float DistanceFromPlayer,
     System.Numerics.Vector3 Position = default,
     long Generation = 0);

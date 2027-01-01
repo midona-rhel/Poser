@@ -1,10 +1,10 @@
 # IK
 
-IK lets you pose a whole limb or chain of bones by dragging its end. Select a bone, open the **IK** section in the inspector and turn on **Live IK**. Dragging the bone then bends the bones above it to follow.
+IK lets you pose a whole limb or chain of bones by dragging its end. Select a bone and open **Bones** > **IK & Parenting** in the Inspector. Under the bone's name, turn on **Live IK**. Dragging the bone then bends the bones above it to follow.
 
 Turning IK on or off never moves anything. When you turn it off, the limb stays where IK put it, and you can keep editing the bones by hand. Your IK settings are kept for the next time you turn it on. **Bake** does the same as turning IK off, and **Reset** puts the bone's IK settings back to their defaults without turning IK off.
 
-Selecting the actor itself shows its own **IK** section, where **Enable all**, **Disable all** and **Bake all** work on every limb at once and **Show bones** highlights the bones IK moves. **All** in the Pose section turns IK off on every chain.
+On the same page, the **Actor** section contains the controls for the whole actor. **Enable all**, **Disable all** and **Bake all** work on every limb at once and **Show bones** highlights the bones IK moves. **All** in the Pose section turns IK off on every chain.
 
 ## Solvers
 
@@ -42,6 +42,6 @@ FABRIK and Rope chains can bend around colliders. Turn on **Colliders** in the c
 
 You add colliders from the **Overlays** tab of the spawn browser. There are planes, boxes, cylinders, cones, capsules and spheres. A collider only counts while its **Collision** switch is on, even if you hide it.
 
-**Create collider** in an actor's right-click menu makes a set of capsules and spheres that fit the actor's body and follow its bones. It fits the body, not the clothes or hair. If you change the actor's body shape later, make them again.
+Select an actor or its bones and choose **Generate physics** in action search or the radial menu. You can also right-click an actor and choose **Create collider**. Either command makes a set of capsules and spheres that fit the actor's body and follow its bones. It fits the body, not the clothes or hair. If you change the actor's body shape later, make them again.
 
 A chain that's held at both ends can still go through a collider if there's no other way.

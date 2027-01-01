@@ -127,11 +127,11 @@ public partial class MainWindow
     }
 
     /// <summary>Formats a sidebar row for drag-and-drop diagnostics.</summary>
-    private string DescribeRow(ShellSidebarRow row) => row.Tag switch
+    private static string DescribeRow(ShellSidebarRow row) => row.Tag switch
     {
-        GroupRowTag tag => $"group '{row.Label}' ({tag.Id.ToString()[..8]}, depth {row.Depth})",
-        SelectionId id => $"{id.Kind} '{row.Label}' (depth {row.Depth})",
-        _ => $"'{row.Label}'",
+        GroupRowTag => $"Group (depth {row.Depth})",
+        SelectionId id => $"{id.Kind} (depth {row.Depth})",
+        _ => $"Row (depth {row.Depth})",
     };
 
     /// <summary>The pointer's indent decides the level at a seam. Right of

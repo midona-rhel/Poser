@@ -13,6 +13,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+_fixture_actor = None
+_fixture_session = None
 BASE = os.environ.get("POSER_BRIDGE", "http://127.0.0.1:47999")
 
 # Windows consoles default to a code page that cannot print every character in a reading.
@@ -25,11 +27,17 @@ FULL_BODY, UPPER_BODY, FACIAL = 0, 1, 2
 def get(route, **params):
     """Calls one bridge command and returns its answer as a dictionary or list.
     A request that fails comes back as {"error": ...} so a step can report it."""
+    if _fixture_actor:
+        params["fixtureActor"] = _fixture_actor
+        params["fixtureSession"] = _fixture_session
     query = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
     url = BASE + route + ("?" + query if query else "")
     try:
         with urllib.request.urlopen(url, timeout=30) as response:
-            return json.loads(response.read())
+            result = json.loads(response.read())
+            if isinstance(result, dict) and result.get("fixtureChanged"):
+                sys.exit("GPose or Actor 1 changed. The check stopped.")
+            return result
     except urllib.error.HTTPError as error:
         try:
             return json.loads(error.read())
@@ -131,8 +139,18 @@ def ready(checks, actor=0):
                              lambda r: "matches" in r, timeout=60, interval=1)
     if not checks.step("animation list loaded", ok, f"{len(reading.get('matches', []))} emotes named like Sit"):
         checks.finish()
-    remove_copies(checks)
-    reset_all(checks, actor)
+    global _fixture_actor, _fixture_session
+    session = get("/actors")
+    listed = session.get("actors", [])
+    if not checks.step("use a disposable GPose session with one actor",
+                       os.environ.get("POSER_DISPOSABLE_GPOSE") == "1" and session.get("gpose") is True
+                       and session.get("fixtureSession") and len(listed) == 1 and listed[0].get("id"),
+                       "Start a fresh session and set POSER_DISPOSABLE_GPOSE=1 for this check."):
+        checks.finish()
+    _fixture_session = session["fixtureSession"]
+    _fixture_actor = listed[0]["id"].split("@")[0]
+    if not reset_all(checks, actor):
+        checks.finish()
 
 
 def idle(timeout=15):
@@ -178,15 +196,18 @@ def remove(selection_ids):
     """Selects exactly these entities and removes them the way the Remove button does.
     Returns (removed, what was seen). Nothing is removed when the selection did not take,
     so an earlier selection is never removed by mistake."""
-    idle()
+    if not selection_ids or len(set(selection_ids)) != len(selection_ids) or not idle()[0]:
+        return False, "No unique targets or another action is running."
     selected = get("/selection", entities=",".join(selection_ids))
     if not isinstance(selected, list) or sorted(selected) != sorted(selection_ids):
         return False, f"selection refused: {short(selected, 160)}"
-    started = get("/selectionremove", start=1)
-    if started.get("ok") is False or "error" in started:
-        return False, f"removal refused: {short(started, 160)}"
-    ok, reading = wait_until(lambda: get("/selectionremove"), lambda r: r.get("running") is False, timeout=20)
-    return ok and "error" not in reading, short(reading, 160)
+    reading = get("/selectionremove", start=1, expected=",".join(selection_ids))
+    if reading.get("running") is True:
+        _, reading = wait_until(lambda: get("/selectionremove"),
+                                lambda r: "error" in r or r.get("running") is False, timeout=20)
+    removed = reading.get("removed", [])
+    return (reading.get("running") is False and "error" not in reading
+            and reading.get("complete") is True and sorted(removed) == sorted(selection_ids)), short(reading, 160)
 
 
 def copy_actor(checks, with_pose=False):
@@ -205,16 +226,6 @@ def copy_actor(checks, with_pose=False):
     checks.step("copy the actor" + (" with its pose" if with_pose else ""), answer.get("ok") and copy_id is not None,
                 f"answer {short(answer, 160)}, {len(listed)} actors, copy drawn {state.get('hasDrawObject')}, still running {busy.get('running')}")
     return copy_id
-
-
-def remove_copies(checks):
-    """Removes every actor but the first."""
-    extra = [f"actor:{a['id']}" for a in actors()[1:]]
-    if not extra:
-        return
-    removed, saw = remove(extra)
-    left = actors()
-    checks.step("copies from earlier runs removed", removed and len(left) == 1, f"{len(left)} actors left, {saw}")
 
 
 def find_emote(name, slot=None):

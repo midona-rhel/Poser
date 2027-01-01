@@ -1,3 +1,5 @@
+using Dalamud.Plugin.Services;
+using Poser.Application.Library;
 using Poser.Domain;
 using Poser.Domain.Scene;
 using System;
@@ -64,8 +66,8 @@ public sealed class SceneWorkflow : IDisposable, ISceneWorkflow
     private readonly SceneEntityLoader _sceneEntities;
     private readonly SceneActorRestore _actorRestore;
     private readonly SceneHistoryBinder _historyBinder;
-    private readonly ISceneDocumentStore _documents;
-    private readonly SceneWorkflowObserver _observer;
+    private readonly IPoseLibraryService _library;
+    private readonly IPluginLog _log;
     // This Poser install's id, which decides whether a loaded scene is your own.
     private readonly Func<Guid> _thisInstall;
     private readonly SceneLoadStructure _loadStructure;
@@ -75,7 +77,7 @@ public sealed class SceneWorkflow : IDisposable, ISceneWorkflow
     // Once Cancel is pressed, every step shows Cancelling, except the steps
     // that cannot be cancelled (undoing a failed load, the final step).
     private readonly SingleFlightOwner<SceneOperation, SceneProgress> _flight = new(
-        (operation, progress) => operation.CancelRequested && progress.Cancellable
+        progress => progress.Cancellable
             ? progress with { Phase = ScenePhase.Cancelling, Cancellable = false }
             : progress);
 
@@ -86,8 +88,8 @@ public sealed class SceneWorkflow : IDisposable, ISceneWorkflow
         SceneEntityLoader sceneEntities,
         SceneActorRestore actorRestore,
         SceneHistoryBinder historyBinder,
-        ISceneDocumentStore documents,
-        SceneWorkflowObserver observer,
+        IPoseLibraryService library,
+        IPluginLog log,
         EditHistory history,
         ISceneStructure structure,
         TransformParenting parenting,
@@ -100,24 +102,11 @@ public sealed class SceneWorkflow : IDisposable, ISceneWorkflow
         _sceneEntities = sceneEntities;
         _actorRestore = actorRestore;
         _historyBinder = historyBinder;
-        _documents = documents;
-        _observer = observer;
+        _library = library;
+        _log = log;
         _loadStructure = new SceneLoadStructure(sceneState, structure, parenting);
         _rollback = new SceneLoadRollback(sceneState, sceneEntities, structure, parenting);
         _loadHistory = new SceneLoadHistory(history, sceneState, historyBinder, _rollback, this);
-    }
-
-    /// <summary>The interface reads this every frame, so it is only a quick sum
-    /// over the actors in the scene.</summary>
-    public long EstimatedAppearanceBytes => _appearance.EstimateAppearanceBytes();
-
-    /// <summary>Raised whenever the progress or the result changes. The
-    /// interface reads only <see cref="Progress"/> and <see cref="Receipt"/>,
-    /// which are copies that never change.</summary>
-    public event Action? Changed
-    {
-        add => _flight.Changed += value;
-        remove => _flight.Changed -= value;
     }
 
     public SceneProgress? Progress => _flight.Progress;
@@ -142,19 +131,8 @@ public sealed class SceneWorkflow : IDisposable, ISceneWorkflow
     /// <summary>Asks the running save or load to stop. A step that can be
     /// cancelled shows Cancelling at once. The final Cancelled result can come a
     /// little later, while the work in progress winds down.</summary>
-    public void Cancel()
-    {
-        bool published = _flight.TryReplaceProgress((operation, progress) =>
-        {
-            if (operation.CancelRequested || progress is not { Cancellable: true } cancellable)
-                return null;
-            operation.CancelRequested = true;
-            return cancellable with { Phase = ScenePhase.Cancelling, Cancellable = false };
-        });
-        _flight.Cancel();
-        if (published)
-            _flight.RaiseChanged();
-    }
+    public void Cancel() => _flight.Cancel();
+
 
     internal void PublishStep(SceneOperation operation, SceneProgress progress) =>
         _flight.PublishStep(operation, progress);
@@ -214,7 +192,6 @@ public sealed class SceneWorkflow : IDisposable, ISceneWorkflow
         var operation = Admit(
             sceneId, System.IO.Path.GetFileName(path), SceneOperationKind.Save, session,
             ScenePhase.RefreshingPoses, out var cancellation);
-        _flight.RaiseChanged();
         _flight.Run(
             () => RunSave(
                 operation,
@@ -263,10 +240,9 @@ public sealed class SceneWorkflow : IDisposable, ISceneWorkflow
         if (replay is not null)
             replay.Current = operation;
         var load = new SceneLoadTransaction(
-            this, _sceneState, _sceneEntities, _actorRestore, _appearance, _historyBinder, _documents,
+            this, _sceneState, _sceneEntities, _actorRestore, _appearance, _historyBinder,
             _loadStructure, _rollback, _loadHistory,
             operation, path, chosen, _thisInstall(), cancellation);
-        _flight.RaiseChanged();
         _flight.Run(() => load.Run());
         return Outcome.Ok();
     }
@@ -376,7 +352,7 @@ public sealed class SceneWorkflow : IDisposable, ISceneWorkflow
             SceneSaveNarrowing.ApplyEntryName(scene, options.EntryName);
 
             // Build appearance packages before the save options remove the ones that failed.
-            if (options.IncludeModdedAppearance)
+            if (options.IncludeActors && options.IncludeModdedAppearance)
             {
                 PublishStep(operation, new SceneProgress(
                     SceneOperationKind.Save, operation.FileName,
@@ -399,25 +375,8 @@ public sealed class SceneWorkflow : IDisposable, ISceneWorkflow
                 return;
             }
 
-            // Hash the packages here, off the game's main thread, before writing the scene.
-            if (_appearance.StampMcdfHashes(scene) is { Count: > 0 } stamped)
-                notes.AddRange(stamped);
-
-            // Validate the final contents, including appearance package sizes.
-            var validated = SceneFileValidation.Validate(scene);
-            if (!validated.Succeeded)
-            {
-                Finish(
-                    false,
-                    $"The scene did not validate: {validated.Failure!.Detail}",
-                    notes);
-                return;
-            }
-
             // Anything lost when converting the file format is listed in the save's result.
-            var stored = _documents.Write(scene, path);
-            notes.AddRange(stored.Notes);
-            var written = stored.Outcome;
+            var written = SceneFileStore.Write(scene, path, options.CreateOnly);
             if (!written.Succeeded)
             {
                 Finish(
@@ -429,14 +388,16 @@ public sealed class SceneWorkflow : IDisposable, ISceneWorkflow
             }
             // The file exists from here on, also when the save ends as Failed
             // below, so the Library lists it.
-            _observer.Saved();
+            _library.RequestScan();
 
             var summary =
                 $"Saved {scene.Actors.Count} actors, {scene.Props.Count} objects, " +
                 $"{scene.Lights.Count} lights and {scene.Cameras.Count} cameras to " +
                 $"{operation.FileName}.";
             if (notes.Count > 0)
-                summary += $" {notes.Count} entities carried notes.";
+                summary += $" {notes.Count} notes.";
+            if (written.CleanupWarning is { } warning)
+                summary += " " + warning;
 
             // Report Failed, saying what was saved, when the file was written
             // but some requested appearance packages could not be included.
@@ -456,11 +417,11 @@ public sealed class SceneWorkflow : IDisposable, ISceneWorkflow
                     operation, SceneOperationKind.Save,
                     OperationReceiptState.Failed,
                     summary + " Modded appearance was requested but not saved.",
-                    appearanceOutcomes, notes, Array.Empty<string>());
+                    appearanceOutcomes, notes, written.RecoveryEvidencePaths);
                 return;
             }
 
-            Finish(true, summary, notes);
+            Finish(true, summary, notes, written.RecoveryEvidencePaths);
         }
         catch (Exception ex)
         {
@@ -526,7 +487,20 @@ public sealed class SceneWorkflow : IDisposable, ISceneWorkflow
                 operation.Target, detail),
         };
         operation.TerminalDetail = detail;
-        _observer.Completed(operation.OperationId, progress);
+        // Details, file names and recovery paths belong to the local result.
+        // Log only operation state and the built-in suggestions for refused items.
+        string prefix = $"Scene {kind} {operation.OperationId:D}";
+        string summary = $"{prefix}: {state}, {entities.Count} items, {notes.Count} notes, {evidence.Count} recovery files";
+        if (state == OperationReceiptState.Applied) _log.Information(summary);
+        else if (!kept || entities.Any(entity => entity.Restored)) _log.Warning(summary);
+        else _log.Error(summary);
+        for (int i = 0; i < entities.Count; i++)
+        {
+            var entity = entities[i];
+            if (!entity.Restored || entity.Degraded)
+                _log.Warning($"{prefix}: item {i + 1} ({entity.Kind.Label()}) " +
+                    (entity.Restored ? "restored with a warning" : $"refused. {entity.Kind.Remedy(kept)}"));
+        }
         _flight.PublishTerminal(operation, progress, receipt);
     }
 

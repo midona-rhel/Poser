@@ -84,9 +84,9 @@ public sealed class WorldGizmoProjection
         var toPivot = pivotWorld - result.CameraPosition;
         if (toPivot.LengthSquared() < 1e-8f)
             return null;
-        result.ViewDirection = Vector3.Normalize(toPivot);
-        if (result.RayDirection(result.DisplayCenter) is not { } cameraForward)
+        if (result.Ray(result.DisplayCenter) is not (_, var cameraForward, var parallel))
             return null;
+        result.ViewDirection = parallel ? cameraForward : Vector3.Normalize(toPivot);
         // Aim a virtual camera at the pivot with the shortest rotation from
         // the real camera. This preserves camera roll without world-up flips.
         // Only orientation changes: an orthonormal ball cannot shear or shrink
@@ -118,38 +118,16 @@ public sealed class WorldGizmoProjection
     }
 
     /// <summary>Projects a world point to screen pixels.</summary>
-    public bool Project(Vector3 world, out Vector2 screen)
-    {
-        var m = ViewProj;
-        float x = m.M11 * world.X + m.M21 * world.Y + m.M31 * world.Z + m.M41;
-        float y = m.M12 * world.X + m.M22 * world.Y + m.M32 * world.Z + m.M42;
-        float w = m.M14 * world.X + m.M24 * world.Y + m.M34 * world.Z + m.M44;
-        screen = new Vector2(
-            DisplayCenter.X + DisplayCenter.X * x / w,
-            DisplayCenter.Y - DisplayCenter.Y * y / w);
-        return w > 0.001f;
-    }
+    public bool Project(Vector3 world, out Vector2 screen) =>
+        new ScreenProjection(ViewProj, DisplayCenter).Project(world, out screen);
 
     /// <summary>Projects into the fixed-size ball's pivot-facing frame.</summary>
     public Vector2 ProjectRingOffset(Vector3 worldOffset) =>
         Center + new Vector2(Vector3.Dot(worldOffset, _ringRight),
             -Vector3.Dot(worldOffset, _ringUp)) * (ScreenScale / WorldScale);
 
-    /// <summary>The world-space mouse ray direction for a screen point.</summary>
-    public Vector3? RayDirection(Vector2 screen)
-    {
-        float ndcX = screen.X / DisplayCenter.X - 1f;
-        float ndcY = 1f - screen.Y / DisplayCenter.Y;
-        var near = Vector4.Transform(new Vector4(ndcX, ndcY, 0f, 1f), InvViewProj);
-        var far = Vector4.Transform(new Vector4(ndcX, ndcY, 1f, 1f), InvViewProj);
-        if (MathF.Abs(near.W) < 1e-6f || MathF.Abs(far.W) < 1e-6f)
-            return null;
-        var direction = new Vector3(far.X / far.W, far.Y / far.W, far.Z / far.W) -
-            new Vector3(near.X / near.W, near.Y / near.W, near.Z / near.W);
-        return direction.LengthSquared() < 1e-8f
-            ? null
-            : Vector3.Normalize(direction);
-    }
+    public (Vector3 Origin, Vector3 Direction, bool Parallel)? Ray(Vector2 screen) =>
+        ScreenProjection.Ray(InvViewProj, new(screen.X / DisplayCenter.X - 1f, 1f - screen.Y / DisplayCenter.Y), CameraPosition);
 
     /// <summary>
     /// Intersects the mouse ray with a world plane; null when the ray is
@@ -157,13 +135,13 @@ public sealed class WorldGizmoProjection
     /// </summary>
     public Vector3? RayPlane(Vector2 screen, Vector3 planePoint, Vector3 planeNormal)
     {
-        if (RayDirection(screen) is not { } direction)
+        if (Ray(screen) is not (var origin, var direction, _))
             return null;
         float denominator = Vector3.Dot(direction, planeNormal);
         if (MathF.Abs(denominator) < 1e-6f)
             return null;
-        float t = Vector3.Dot(planePoint - CameraPosition, planeNormal) / denominator;
-        return t < 0f ? null : CameraPosition + direction * t;
+        float t = Vector3.Dot(planePoint - origin, planeNormal) / denominator;
+        return t < 0f ? null : origin + direction * t;
     }
 }
 
@@ -240,6 +218,22 @@ public static class WorldGizmo
     // Handle geometry uses multiples of WorldScale.
     private const float ShaftInner = 0.2f;
     private const float ShaftOuter = 1.0f;
+    internal const float HandleSpan = 80f;
+
+    internal static Quaternion TranslationFrame(TransformOrientation orientation, Quaternion localFrame) =>
+        orientation == TransformOrientation.Global ? Quaternion.Identity : localFrame;
+
+    internal static void DrawPlane(ImDrawListPtr dl, int axis, ReadOnlySpan<Vector2> quad, bool hot, float uiScale)
+    {
+        var color = AxisColor(axis);
+        uint fill = ImGui.ColorConvertFloat4ToU32(
+            ColorEx.ApplyAlpha(color with { W = hot ? 0.45f : 0.22f }));
+        uint border = ImGui.ColorConvertFloat4ToU32(
+            ColorEx.ApplyAlpha(color with { W = hot ? 1f : 0.7f }));
+        dl.AddQuadFilled(quad[0], quad[1], quad[2], quad[3], fill);
+        dl.AddQuad(quad[0], quad[1], quad[2], quad[3], border, 1.5f * uiScale);
+    }
+
     private const float PlaneInner = 0.35f;
     private const float PlaneOuter = 0.65f;
     private const float UniversalKnobDistance = 1.18f;
@@ -555,14 +549,7 @@ public static class WorldGizmo
                 if (!layout.PlaneVisible[a])
                     continue;
                 bool hot = IsHot(hover, active, WorldHandleKind.TranslatePlane, a);
-                var color = AxisColor(a);
-                uint fill = ImGui.ColorConvertFloat4ToU32(
-                    ColorEx.ApplyAlpha(color with { W = hot ? 0.45f : 0.22f }));
-                uint border = ImGui.ColorConvertFloat4ToU32(
-                    ColorEx.ApplyAlpha(color with { W = hot ? 1f : 0.7f }));
-                var quad = layout.PlaneQuad[a];
-                dl.AddQuadFilled(quad[0], quad[1], quad[2], quad[3], fill);
-                dl.AddQuad(quad[0], quad[1], quad[2], quad[3], border, 1.5f * uiScale);
+                DrawPlane(dl, a, layout.PlaneQuad[a], hot, uiScale);
             }
             for (int a = 0; a < 3; a++)
             {

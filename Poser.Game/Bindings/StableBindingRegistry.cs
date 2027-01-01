@@ -529,7 +529,7 @@ public sealed class StableBindingRegistry : IEntityBindings
         // Bone.Name follows this setting without rebuilding the native cache.
         // Detached descriptors must refresh too, including preview/cancel and
         // config resets; an unrelated actor event must not be required.
-        var signature = new List<object?> { _configuration.Config.Skeleton.ShowFriendlyBoneNames };
+        var signature = new List<object?> { _configuration.Visual.Skeleton.ShowFriendlyBoneNames };
         AddActors(_actors.Actors);
         signature.Add(null);
         AddActors(_actors.AuxiliaryActors);

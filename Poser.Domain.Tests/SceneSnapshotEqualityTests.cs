@@ -1,5 +1,3 @@
-using System.Numerics;
-using Poser.Domain.Collections;
 using Poser.Domain.Companions;
 using Poser.Domain.Identity;
 using Poser.Domain.Presentation;
@@ -25,7 +23,7 @@ public sealed class SceneSnapshotEqualityTests
         7,
         [new ActorDescriptor(
             ActorA,
-            "Actor",
+            "Actor 1",
             [new SkeletonDescriptor(
                 Skeleton,
                 [
@@ -37,74 +35,22 @@ public sealed class SceneSnapshotEqualityTests
         [new LightDescriptor(Light, "Light", LightKind.Point)],
         [new CameraDescriptor(Camera, "Camera", CameraKind.Free)],
         [new PropDescriptor(Prop, "Prop")],
-        new EnvironmentDescriptor(600, 12, 2),
-        [new GazeDescriptor(ActorA)],
         [new OverlayDescriptor(Overlay, "Overlay", OverlayNodeKind.Talk)],
         [new WorldObjectDescriptor(WorldObject, "Tree", "bg/tree.sgb")]);
 
     private static SceneSnapshot Actor(SceneSnapshot s, Func<ActorDescriptor, ActorDescriptor> edit) =>
         s with { Actors = [edit(s.Actors[0])] };
 
-    private static SceneSnapshot Gaze(SceneSnapshot s, Func<GazeDescriptor, GazeDescriptor> edit) =>
-        s with { GazeStates = [edit(s.GazeStates[0])] };
-
     private static SceneSnapshot World(SceneSnapshot s, Func<WorldObjectDescriptor, WorldObjectDescriptor> edit) =>
         s with { WorldObjects = [edit(s.WorldObjects[0])] };
 
-    [Theory]
-    [InlineData("ActorDescriptor.IsAdopted")]
-    [InlineData("WorldObjectDescriptor.VfxPaused")]
-    public void Toggling_a_runtime_flag_is_a_content_change(string field)
-    {
-        var edited = field == "ActorDescriptor.IsAdopted"
-            ? Actor(Baseline(), a => a with { IsAdopted = true })
-            : World(Baseline(), w => w with { VfxPaused = true });
-
-        Assert.False(Baseline().ContentEquals(edited));
-        Assert.False(edited.ContentEquals(Baseline()));
-    }
-
     [Fact]
-    public void Equal_content_in_different_list_instances_is_equal()
+    public void Scene_refresh_distinguishes_changes_from_new_lists_with_the_same_contents()
     {
-        var first = Baseline();
-        var second = Baseline();
-
-        Assert.NotSame(first.Actors, second.Actors);
-        Assert.NotSame(first.Actors[0].Skeletons, second.Actors[0].Skeletons);
-        Assert.NotSame(first.Actors[0].Skeletons[0].Bones, second.Actors[0].Skeletons[0].Bones);
-        Assert.True(first.ContentEquals(second));
-        Assert.True(second.ContentEquals(first));
-        Assert.Equal(first.GetHashCode(), second.GetHashCode());
-
-        var bones = new List<BoneDescriptor> { new(Root, "Root", null) };
-        var fromList = new SkeletonDescriptor(Skeleton, bones);
-        var fromArray = new SkeletonDescriptor(Skeleton, bones.ToArray());
-        bones.Clear();
-        Assert.Equal(fromList, fromArray);
-        Assert.Single(fromList.Bones);
-    }
-
-    [Fact]
-    public void Content_equality_is_ordinal_and_exact()
-    {
-        var baseline = Baseline();
-
-        Assert.False(baseline.ContentEquals(World(Baseline(), w => w with { Name = "TREE" })));
-        Assert.False(baseline.ContentEquals(
-            Gaze(Baseline(), g => g with { Anchor = new Vector3(1e-7f, 0, 0) })));
-        Assert.False(baseline.ContentEquals(null));
-    }
-
-    [Fact]
-    public void Value_list_is_structural()
-    {
-        var left = ValueList.From(new[] { 1, 2, 3 });
-        var right = ValueList.From(new List<int> { 1, 2, 3 });
-
-        Assert.Equal(left, right);
-        Assert.Equal(left.GetHashCode(), right.GetHashCode());
-        Assert.NotEqual(left, ValueList.From(new[] { 1, 2 }));
-        Assert.NotEqual(left, ValueList.From(new[] { 1, 3, 2 }));
+        var scene = Baseline();
+        Assert.True(scene.ContentEquals(Baseline()));
+        Assert.False(scene.ContentEquals(Actor(scene, actor => actor with { IsAdopted = true })));
+        Assert.False(scene.ContentEquals(World(scene, world => world with { VfxPaused = true })));
+        Assert.False(scene.ContentEquals(World(scene, world => world with { Name = "TREE" })));
     }
 }

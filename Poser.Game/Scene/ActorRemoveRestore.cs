@@ -47,7 +47,6 @@ internal sealed partial class ActorRemoveRestore : IActorRemoveRestore
     private readonly GazeService _gaze;
     private readonly Poser.Application.Integration.IntegrationSelectors _integration;
     private readonly Poser.Application.Integration.McdfTransaction _mcdf;
-    private readonly Poser.Application.Integration.IntegrationReset _reset;
     private readonly Bindings.StableBindingRegistry _bindings;
     private readonly IBonePosingService _bonePosing;
     private readonly IActorManager _actorManager;
@@ -74,7 +73,6 @@ internal sealed partial class ActorRemoveRestore : IActorRemoveRestore
         GazeService gaze,
         Poser.Application.Integration.IntegrationSelectors integration,
         Poser.Application.Integration.McdfTransaction mcdf,
-        Poser.Application.Integration.IntegrationReset reset,
         Bindings.StableBindingRegistry bindings,
         IBonePosingService bonePosing,
         IActorManager actorManager,
@@ -100,7 +98,6 @@ internal sealed partial class ActorRemoveRestore : IActorRemoveRestore
         _gaze = gaze;
         _integration = integration;
         _mcdf = mcdf;
-        _reset = reset;
         _bindings = bindings;
     }
 
@@ -135,7 +132,7 @@ internal sealed partial class ActorRemoveRestore : IActorRemoveRestore
             // Naming needs a scene identity, not a drawn or posable skeleton.
             _framework.RunOnTick(() => WhenNameBound(actor, apply, attempts - 1), delayTicks: 1);
         else
-            _log.Warning($"Actor undo: '{actor.Name}' never bound, so its display name was not applied.");
+            _log.Warning("Actor undo: the actor never bound, so its display name was not applied.");
     }
 
     public bool IsSpawned(object actor) => _spawns.IsSpawnedActor((IActor)actor);
@@ -149,7 +146,7 @@ internal sealed partial class ActorRemoveRestore : IActorRemoveRestore
         // cleanup a scene clear gives it — gaze released, appearance
         // reverted — because after the delete there is nothing left to name.
         if (!_spawns.IsSpawnedActor(target))
-            ActorRemovalCleanup.Prepare(target, _gaze, _reset, _bindings, Note);
+            ActorRemovalCleanup.Prepare(target, _gaze, _integration, _bindings, Note);
         return _spawns.RemoveActorFromScene(target);
     }
 
@@ -192,7 +189,7 @@ internal sealed partial class ActorRemoveRestore : IActorRemoveRestore
         }, ok => done(ok ? state : null));
         if (!begun.Success)
         {
-            Note($"Duplicate: {begun.Detail}");
+            Note("Duplicate: pose capture could not start.");
             done(null);
         }
     }
@@ -347,17 +344,24 @@ internal sealed partial class ActorRemoveRestore : IActorRemoveRestore
                 poseInfo.Apply(target, raw, Poser.Domain.Posing.TransformComponents.All,
                     Poser.Domain.Posing.TransformComponents.Position | Poser.Domain.Posing.TransformComponents.Scale,
                     forceNewStack: true, drivesIk: false);
-            });
+            }, byName: true);
         }
     }
 
-    public void Restore(object actor, ActorState state, Func<bool>? stillCurrent = null)
+    public void Restore(object actor, ActorState state, Func<bool>? stillCurrent = null, Action<string?>? completed = null)
     {
         if (stillCurrent?.Invoke() == false)
+        {
+            completed?.Invoke(Unavailable);
             return;
-        // Every way this restore ends calls done exactly once in effect; it is
-        // safe to call more than once.
-        var done = HoldRestore();
+        }
+        var release = HoldRestore();
+        void Finish(string? error)
+        {
+            release();
+            if (completed != null) completed(error);
+            else if (error != null) Note(error);
+        }
         try
         {
             // Visibility is a plain field write and needs no body, so it lands
@@ -369,18 +373,20 @@ internal sealed partial class ActorRemoveRestore : IActorRemoveRestore
                 // that assignment, including when a reused slot still has cached bones.
                 _framework.RunOnTick(() =>
                 {
-                    try { PrepareRuntime(target, state, 3600, stillCurrent, done); }
-                    catch { done(); throw; }
+                    try { PrepareRuntime(target, state, 3600, stillCurrent, Finish); }
+                    catch (Exception ex) { Finish(ex.Message); }
                 }, delayTicks: 2);
             else
-                Schedule(target, state, ReadyAttempts, stillCurrent, done);
+                Schedule(target, state, ReadyAttempts, stillCurrent, Finish);
         }
         catch
         {
-            done();
+            release();
             throw;
         }
     }
+
+    private const string Unavailable = "The actor is no longer available for restoration.";
 
     /// <summary>The restores still in progress, each a token its done action
     /// removes. Written from the main thread and from appearance tasks, so it
@@ -417,7 +423,7 @@ internal sealed partial class ActorRemoveRestore : IActorRemoveRestore
         if (attempts <= 0)
         {
             _log.Warning(
-                $"Actor undo: '{actor.Name}' never became posable, so a follow-up on it did not run.");
+                "Actor undo: the actor never became posable, so a follow-up on it did not run.");
             gaveUp?.Invoke();
             return;
         }
@@ -442,7 +448,7 @@ internal sealed partial class ActorRemoveRestore : IActorRemoveRestore
                 catch (Exception ex)
                 {
                     _log.Warning(
-                        $"Actor undo: a follow-up on '{actor.Name}' failed: {ex.Message}");
+                        $"Actor undo: a follow-up failed ({ex.GetType().Name}).");
                     gaveUp?.Invoke();
                 }
             }, delayTicks: 1);
@@ -450,21 +456,19 @@ internal sealed partial class ActorRemoveRestore : IActorRemoveRestore
         catch (Exception ex)
         {
             _log.Warning(
-                $"Actor undo: '{actor.Name}' follow-up could not be scheduled: {ex.Message}");
+                $"Actor undo: the follow-up could not be scheduled ({ex.GetType().Name}).");
             gaveUp?.Invoke();
         }
     }
 
     /// <summary>Tries <see cref="Attempt"/> on a later tick. <paramref name="done"/>
     /// is called when the restore ends, however it ends.</summary>
-    private void Schedule(IActor actor, ActorState state, int attempts, Func<bool>? stillCurrent, Action done,
+    private void Schedule(IActor actor, ActorState state, int attempts, Func<bool>? stillCurrent, Action<string?> done,
         int delayTicks = 1)
     {
         if (attempts <= 0)
         {
-            _log.Warning(
-                $"Actor undo: '{actor.Name}' came back but never became posable, so its pose and placement were not restored.");
-            done();
+            done("The actor never became ready for its pose and placement.");
             return;
         }
         try
@@ -479,27 +483,21 @@ internal sealed partial class ActorRemoveRestore : IActorRemoveRestore
                 }
                 catch (Exception ex)
                 {
-                    _log.Warning(
-                        $"Actor undo: '{actor.Name}' came back but its restore failed: {ex.Message}");
-                    done();
+                    done($"Actor restore failed: {ex.Message}");
                 }
             }, delayTicks: delayTicks);
         }
         catch (Exception ex)
         {
-            _log.Warning(
-                $"Actor undo: '{actor.Name}' restore could not be scheduled: {ex.Message}");
-            done();
+            done($"Could not schedule actor restore: {ex.Message}");
         }
     }
 
-    private void Attempt(IActor actor, ActorState state, int attempts, Func<bool>? stillCurrent, Action done)
+    private void Attempt(IActor actor, ActorState state, int attempts, Func<bool>? stillCurrent, Action<string?> done)
     {
-        // Gone again — a second despawn, a scene load, GPose ending. There is
-        // nothing to restore onto and nothing to report.
         if (actor.Address == nint.Zero || stillCurrent?.Invoke() == false)
         {
-            done();
+            done(Unavailable);
             return;
         }
         if ((state.Pose is not null || state.Runtime is not null) &&
@@ -516,26 +514,24 @@ internal sealed partial class ActorRemoveRestore : IActorRemoveRestore
             return;
         }
 
-        if (!_posing.SetTransformOverride(actor, state.Placement))
-            _log.Warning(
-                $"Actor undo: '{actor.Name}' came back but its placement was refused by the transform owner.");
+        bool placed = _posing.SetTransformOverride(actor, state.Placement);
+        const string refused = "The actor placement was refused.";
+        if (!placed && state.Runtime is null) Note(refused);
 
         if (state.Runtime is { } runtime)
         {
             if (state.FreezePoseOnRestore && _bindings.GetActorId(actor) is { } frozenId)
             {
                 var rewound = _animation.RewindPausedControls(frozenId);
-                if (!rewound.Success) { Note($"'{actor.Name}': {rewound.Detail}"); done(); return; }
+                if (!rewound.Success) { done("Actor undo: the rewind was refused."); return; }
             }
             runtime.Pose.Restore(_skeletons.GetSkeletons(actor), _bonePosing);
-            RestoreRuntime(actor, runtime, stillCurrent);
-            done();
+            RestoreRuntime(actor, runtime, stillCurrent, error => done(error ?? (placed ? null : refused)));
             return;
         }
         if (state.Pose is not { } pose)
         {
-            RestoreRuntime(actor, state.Runtime, stillCurrent);
-            done();
+            done(null);
             return;
         }
         // The next apply pass reads these root scales when converting
@@ -548,7 +544,7 @@ internal sealed partial class ActorRemoveRestore : IActorRemoveRestore
         options.FreezeOnImport = state.FreezePoseOnRestore;
         if (_bindings.GetActorId(actor) is not { } actorId)
         {
-            done();
+            done(null);
             return;
         }
         if (state.CopyBones is not null)
@@ -556,7 +552,7 @@ internal sealed partial class ActorRemoveRestore : IActorRemoveRestore
             // Spawn has no published actor identity yet. Detach only after
             // binding, but before the importer settles and samples its basis.
             var detached = _gaze.SetGazeMode(actor, GazeTargetMode.Detached);
-            if (!detached.Success) { Note($"Duplicate: {detached.Detail}"); done(); return; }
+            if (!detached.Success) { done("Duplicate: gaze could not be detached."); return; }
         }
         void OnReceipt(Poser.Domain.Operations.OperationReceipt receipt)
             {
@@ -567,7 +563,6 @@ internal sealed partial class ActorRemoveRestore : IActorRemoveRestore
                 {
                     if (stillCurrent?.Invoke() != false && receipt.State == Poser.Domain.Operations.OperationReceiptState.Applied)
                     {
-                        RestoreRuntime(actor, state.Runtime, stillCurrent);
                         // The main import owns the pose until completion. Apply
                         // local physics offsets once, in parent-first native order,
                         // instead of racing four framework-tick writes against it.
@@ -577,7 +572,7 @@ internal sealed partial class ActorRemoveRestore : IActorRemoveRestore
                 }
                 finally
                 {
-                    done();
+                    done(null);
                 }
             }
         // A file is keyed by name; live partials can contain different jaw
@@ -588,16 +583,16 @@ internal sealed partial class ActorRemoveRestore : IActorRemoveRestore
             var plan = new PoseImportPlan { ReconcileFace = false };
             plan.Writes.AddRange(copyBones);
             restored = _imports.Begin(actorId, plan, options,
-                $"Restore pose for {actor.Name}", OnReceipt);
+                "Restore pose", OnReceipt);
         }
         else
             restored = _poses.ImportPose(actorId, pose, options,
-                $"Restore pose for {actor.Name}", onReceipt: OnReceipt);
+                "Restore pose", onReceipt: OnReceipt);
         if (!restored.Success)
         {
             _log.Warning(
-                $"Actor undo: '{actor.Name}' came back but its pose was refused: {restored.Detail}");
-            done();
+                "Actor undo: the actor returned but its pose was refused.");
+            done(null);
         }
     }
 }

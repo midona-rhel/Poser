@@ -43,7 +43,7 @@ public interface IActorSpawnService : IDisposable
     /// survive in DrawData behind a creature model, so writing 0 restores the
     /// human look.
     /// </summary>
-    void SetModelCharaId(IActor actor, int modelCharaId);
+    bool SetModelCharaId(IActor actor, int modelCharaId);
 
     /// <summary>The kind a spawned actor was classified as at spawn; null
     /// for plain spawns, clones, and actors not spawned by this service.

@@ -89,7 +89,6 @@ internal sealed class PropLifecycleSlot
 /// brings a prop back as a new object, later undo steps use the new one.</summary>
 internal sealed class PropUndoSteps
 {
-    private readonly EditHistory _history;
     private readonly IPropRemoveRestore _props;
     private readonly LifecycleSlotOwner<object, PropLifecycleSlot> _slots;
 
@@ -98,15 +97,12 @@ internal sealed class PropUndoSteps
         IPropRemoveRestore props,
         Func<object, TransformTargetId?>? propTarget = null)
     {
-        _history = history;
         _props = props;
         _slots = new(
             prop => new PropLifecycleSlot { Live = prop },
             slot => slot.Live, (slot, live) => slot.Live = live,
-            RemoveProp, RestoreProp, retainAliases: true, history: history, transformTarget: propTarget);
+            RemoveProp, RestoreProp, history, propTarget);
     }
-
-    public IPropRemoveRestore Port => _props;
 
     public void Clear() => _slots.Clear();
 
@@ -125,10 +121,7 @@ internal sealed class PropUndoSteps
         if (prop == null)
             return null;
         var slot = _slots.SlotFor(prop);
-        _history.Append(new SceneLifecyclePatch(
-            $"Add object '{_props.Read(prop).Name}'",
-            () => _slots.CaptureAndRemove(slot),
-            () => _slots.Restore(slot)));
+        _slots.RecordCreation(slot, $"Add object '{_props.Read(prop).Name}'");
         return prop;
     }
 
@@ -145,10 +138,7 @@ internal sealed class PropUndoSteps
             return null;
         _props.Apply(prop, state with { Name = name });
         var slot = _slots.SlotFor(prop);
-        _history.Append(new SceneLifecyclePatch(
-            $"Clone object '{state.Name}'",
-            () => _slots.CaptureAndRemove(slot),
-            () => _slots.Restore(slot)));
+        _slots.RecordCreation(slot, $"Clone object '{state.Name}'");
         return prop;
     }
 
@@ -156,12 +146,7 @@ internal sealed class PropUndoSteps
     {
         string description = $"Remove object '{_props.Read(prop).Name}'";
         var slot = _slots.SlotFor(prop);
-        if (!_slots.CaptureAndRemove(slot))
-            return;
-        _history.Append(new SceneLifecyclePatch(
-            description,
-            () => _slots.Restore(slot),
-            () => _slots.CaptureAndRemove(slot)));
+        _slots.Remove(slot, description);
     }
 
     private bool RemoveProp(PropLifecycleSlot slot)

@@ -1,8 +1,10 @@
 using Dalamud.Plugin.Services;
 using Poser.Application.Scene;
+using Poser.Application.Lifecycle;
 using Poser.Application.Transforms;
 using Poser.Domain;
 using Poser.Domain.Scene;
+using Poser.Domain.Identity;
 using Poser.Game.Bindings;
 using Poser.Application.Events;
 using Poser.Game.Appearance;
@@ -26,12 +28,12 @@ public sealed class SceneRefreshAndCleanup : IDisposable
     private readonly StableBindingRegistry _bindings;
     private readonly SceneSession _scene;
     private readonly TransformGestureService _gestures;
-    private readonly EditHistory _history;
+    private readonly Posing.ActorStateSnapshots _snapshots;
     private readonly GroupTransformCoordinator? _groupCoordinator;
     private readonly Poser.Game.Animation.AnimationSession _animation;
     private readonly ActorPresentationSession _presentation;
     private readonly ActorModelIdSession _modelId;
-    private readonly Poser.Application.Integration.IntegrationReset _integration;
+    private readonly Poser.Application.Integration.IntegrationSelectors _integration;
     private readonly Poser.Game.Animation.AnimationSpeedRuntimePort _animationPort;
     private readonly Poser.Game.Animation.FacialPoseCapture _facialCapture;
     private readonly GazeService _gaze;
@@ -56,7 +58,8 @@ public sealed class SceneRefreshAndCleanup : IDisposable
     /// The once-a-second check only refreshes when it differs. Cleared when a
     /// new picture was refused, so the next check tries again.</summary>
     private IReadOnlyList<object?>? _idleSignature;
-    private readonly CoalescedRefresh _refreshQueue = new();
+    private readonly CoalescedRefresh _refreshQueue;
+    private bool _active;
     private bool _friendlyBoneNames;
     private bool _retryPending;
     private TimeSpan _retryInterval = TimeSpan.FromMilliseconds(500);
@@ -67,14 +70,16 @@ public sealed class SceneRefreshAndCleanup : IDisposable
     private readonly IPluginLog? _log;
 
     public SceneRefreshAndCleanup(
+        CoalescedRefresh refreshQueue,
+        IGPoseService gpose,
         StableBindingRegistry bindings,
         SceneSession scene,
         TransformGestureService gestures,
-        EditHistory history,
+        Posing.ActorStateSnapshots snapshots,
         Poser.Game.Animation.AnimationSession animation,
         ActorPresentationSession presentation,
         ActorModelIdSession modelId,
-        Poser.Application.Integration.IntegrationReset integration,
+        Poser.Application.Integration.IntegrationSelectors integration,
         Poser.Game.Animation.AnimationSpeedRuntimePort animationPort,
         Poser.Game.Animation.FacialPoseCapture facialCapture,
         GazeService gaze,
@@ -92,10 +97,12 @@ public sealed class SceneRefreshAndCleanup : IDisposable
         _notices = notices;
         _groups = groups;
         _groupTransforms = groupTransforms;
+        _refreshQueue = refreshQueue;
+        _active = gpose.IsGPosing;
         _bindings = bindings;
         _scene = scene;
         _gestures = gestures;
-        _history = history;
+        _snapshots = snapshots;
         _groupCoordinator = groupCoordinator;
         _animation = animation;
         _presentation = presentation;
@@ -108,15 +115,11 @@ public sealed class SceneRefreshAndCleanup : IDisposable
         _events = events;
         _framework = framework;
         _configuration = configuration;
-        _friendlyBoneNames = configuration.Config.Skeleton.ShowFriendlyBoneNames;
+        _friendlyBoneNames = configuration.Visual.Skeleton.ShowFriendlyBoneNames;
         _configuration.OnConfigurationChanged += OnConfigurationChanged;
         _events.Subscribe<ActorListChangedEvent>(OnActorListChanged);
-        _events.Subscribe<LightListChangedEvent>(OnLightListChanged);
-        _events.Subscribe<CameraListChangedEvent>(OnCameraListChanged);
-        _events.Subscribe<PropListChangedEvent>(OnPropListChanged);
-        _events.Subscribe<OverlayNodeListChangedEvent>(OnOverlayListChanged);
-        _events.Subscribe<WorldObjectListChangedEvent>(OnWorldObjectListChanged);
-        _events.Subscribe<SkeletonChangedEvent>(OnSkeletonChanged);
+        _events.Subscribe<GazeStateChangedEvent>(OnGazeChanged);
+        _events.Subscribe<SceneBindingsChangedEvent>(OnBindingsChanged);
         _events.Subscribe<GPoseStateChangedEvent>(OnGPoseChanged);
         _events.Subscribe<GPoseExitingEvent>(OnGPoseExiting);
         // Every refresh runs on the main thread, in the frame update: it reads
@@ -134,12 +137,8 @@ public sealed class SceneRefreshAndCleanup : IDisposable
         // Unhooking the pump stops any pending missing-skeleton retries.
         _framework.Update -= OnFrameworkUpdate;
         _events.Unsubscribe<ActorListChangedEvent>(OnActorListChanged);
-        _events.Unsubscribe<LightListChangedEvent>(OnLightListChanged);
-        _events.Unsubscribe<CameraListChangedEvent>(OnCameraListChanged);
-        _events.Unsubscribe<PropListChangedEvent>(OnPropListChanged);
-        _events.Unsubscribe<OverlayNodeListChangedEvent>(OnOverlayListChanged);
-        _events.Unsubscribe<WorldObjectListChangedEvent>(OnWorldObjectListChanged);
-        _events.Unsubscribe<SkeletonChangedEvent>(OnSkeletonChanged);
+        _events.Unsubscribe<GazeStateChangedEvent>(OnGazeChanged);
+        _events.Unsubscribe<SceneBindingsChangedEvent>(OnBindingsChanged);
         _events.Unsubscribe<GPoseStateChangedEvent>(OnGPoseChanged);
         _events.Unsubscribe<GPoseExitingEvent>(OnGPoseExiting);
 
@@ -204,12 +203,12 @@ public sealed class SceneRefreshAndCleanup : IDisposable
         }
     }
 
-    private void Refresh()
+    private void Refresh(IReadOnlyList<object?>? idle)
     {
         var refreshWatch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            RefreshCore();
+            RefreshCore(idle);
         }
         finally
         {
@@ -223,11 +222,11 @@ public sealed class SceneRefreshAndCleanup : IDisposable
 
     private void RequestRefresh() => _refreshQueue.Request();
 
-    private void RefreshCore()
+    private void RefreshCore(IReadOnlyList<object?>? idle)
     {
         // Read before building the new picture: reading the skeletons can make
         // the game rebuild one, and the picture below must include that.
-        var idle = _bindings.IdleSignature();
+        idle ??= _bindings.IdleSignature();
         _idleSignature = null;
         var staged = _bindings.RefreshCandidate();
         var candidate = staged.Snapshot;
@@ -262,14 +261,20 @@ public sealed class SceneRefreshAndCleanup : IDisposable
             // changed, the lookup still checks each id and generation against
             // the picture before it updates.
             _bindings.CommitCandidate(staged, _scene.Snapshot);
-            // Retire clothing-only requests against the newly published actor list.
-            _clothingOnly.Reconcile(actor => _scene.Snapshot.FindActor(actor) != null);
-            _groupCoordinator?.BindingsPublished();
             admitted = true;
+            try
+            {
+                _clothingOnly.Reconcile(actor => _scene.Snapshot.FindActor(actor) != null);
+                _groupCoordinator?.BindingsPublished();
+            }
+            catch (Exception ex)
+            {
+                _log?.Error(ex, "Could not reconcile clothing or groups after refreshing scene bindings.");
+            }
             _log?.Debug(
                 "Scene bindings: published " +
-                string.Join(", ", candidate.Actors.Select(actor =>
-                    $"[{actor.Name} skeleton {(actor.CharacterSkeleton is null ? "none" : "bound")}]")));
+                string.Join(", ", candidate.Actors.Select((actor, index) =>
+                    $"[Actor {index + 1} skeleton {(actor.CharacterSkeleton is null ? "none" : "bound")}]")));
 
             // A refused picture is tried again on purpose. Remembering it here
             // would make the next refresh think nothing changed.
@@ -284,7 +289,8 @@ public sealed class SceneRefreshAndCleanup : IDisposable
             // A drag with a target that is gone or was remade is cancelled once,
             // with no undo step. Each undo step is checked the same way.
             _gestures.ReconcileScene(_scene.Contains);
-            _history.Reconcile(
+            _snapshots.Reconcile(_scene.Snapshot);
+            _gestures.History.Reconcile(
                 _scene.Contains,
                 _scene.CurrentTransformTarget,
                 _scene.IsTransformTargetPending);
@@ -317,6 +323,15 @@ public sealed class SceneRefreshAndCleanup : IDisposable
     /// </summary>
     private void OnFrameworkUpdate(IFramework framework)
     {
+        if (!_active)
+        {
+            // Publish the empty scene after exit without polling inactive game slots.
+            if (_refreshQueue.TryTake())
+                Refresh(null);
+            return;
+        }
+
+        IReadOnlyList<object?>? idle = null;
         var now = DateTime.UtcNow;
         if (_retryPending)
         {
@@ -335,11 +350,12 @@ public sealed class SceneRefreshAndCleanup : IDisposable
             // none of our events, so they are polled — through the bone-free
             // signature, so an unchanged scene costs no rebuild at all.
             _nextSlotPollUtc = now + SlotPollInterval;
-            if (!StableBindingRegistry.SameIdleSignature(
-                    _idleSignature, _bindings.IdleSignature()))
+            idle = _bindings.IdleSignature();
+            if (!StableBindingRegistry.SameIdleSignature(_idleSignature, idle))
                 RequestRefresh();
         }
-        _refreshQueue.Drain(Refresh);
+        if (_refreshQueue.TryTake())
+            Refresh(idle);
     }
 
     /// <summary>
@@ -375,24 +391,15 @@ public sealed class SceneRefreshAndCleanup : IDisposable
     private void OnActorListChanged(ActorListChangedEvent _) =>
         RequestRefresh();
 
-    private void OnLightListChanged(LightListChangedEvent _) =>
-        RequestRefresh();
+    private void OnGazeChanged(GazeStateChangedEvent _)
+    {
+        if (_scene.Selection.Primary is not { Kind: SceneEntityKind.GazeTarget, Actor: { } actor } ||
+            _bindings.Resolve(actor) is not { Success: true, Value: { } live }) return;
+        var state = _gaze.GetGazeState(live);
+        _scene.Selection.ReconcileGaze(actor, state.Mode, state.TargetType);
+    }
 
-    private void OnPropListChanged(PropListChangedEvent _) =>
-        RequestRefresh();
-
-    private void OnOverlayListChanged(OverlayNodeListChangedEvent _) =>
-        RequestRefresh();
-
-    /// <summary>Refreshes scene bindings after world objects are acquired or released.</summary>
-    private void OnWorldObjectListChanged(WorldObjectListChangedEvent _) =>
-        RequestRefresh();
-
-    private void OnCameraListChanged(CameraListChangedEvent _) =>
-        RequestRefresh();
-
-    private void OnSkeletonChanged(SkeletonChangedEvent _) =>
-        RequestRefresh();
+    private void OnBindingsChanged(SceneBindingsChangedEvent _) => RequestRefresh();
 
     /// <summary>Bone descriptors retain their display strings in the
     /// committed scene snapshot. A saved toggle or reset therefore needs a
@@ -400,7 +407,7 @@ public sealed class SceneRefreshAndCleanup : IDisposable
     /// signature is only a fallback, not acceptable UI latency.</summary>
     private void OnConfigurationChanged()
     {
-        bool friendly = _configuration.Config.Skeleton.ShowFriendlyBoneNames;
+        bool friendly = _configuration.Visual.Skeleton.ShowFriendlyBoneNames;
         if (_friendlyBoneNames == friendly)
             return;
         _friendlyBoneNames = friendly;
@@ -408,7 +415,7 @@ public sealed class SceneRefreshAndCleanup : IDisposable
     }
 
     /// <summary>
-    /// Restores owned state after the final save capture and before state-change
+    /// Restores owned state after autosave cleanup and before state-change
     /// subscribers unbind actors or destroy spawns. Native GPose actors may
     /// already be gone when this notification arrives, so appearance teardown
     /// also supports releasing provider ownership by name.
@@ -416,10 +423,8 @@ public sealed class SceneRefreshAndCleanup : IDisposable
     private void OnGPoseExiting(GPoseExitingEvent _)
     {
         _refreshQueue.Cancel();
-        if (_gestures.ActiveGesture is { } gesture)
-            _gestures.Cancel(gesture);
-        _history.Clear();
-        // GPoseService captured the final save before this exit notification.
+        _gestures.EndSession();
+        _snapshots.EndSession();
         _configuration.ResetSessionNames();
         ResetOwnedState("GPose exited.");
     }
@@ -428,21 +433,19 @@ public sealed class SceneRefreshAndCleanup : IDisposable
     {
         // Lineages are per native object; a finished session's can never
         // match again, and keeping them grew the registry for good.
-        if (!e.IsGPosing)
+        _active = e.IsGPosing;
+        if (!_active)
+        {
+            _retryPending = false;
             _bindings.ResetLineages();
+        }
         RequestRefresh();
     }
 
     private void ResetOwnedState(string reason) =>
         ResetOwnedStateForLifecycle(
             reason,
-            detail =>
-            {
-                // The capture's result describes its own last run, not this
-                // cancel, so it is not reported as this cancel's failure.
-                _facialCapture.CancelPending(detail);
-                return null;
-            },
+            _ => _facialCapture.CancelPending(),
             () => Failure(_animation.ResetAll()),
             () => Failure(_presentation.ResetAll()),
             () => Failure(_modelId.ResetAll()),

@@ -22,55 +22,31 @@ public sealed class PoseExportCapture : IDisposable
 
     private readonly IFramework _framework;
     private readonly IBonePosingService _posing;
-    private readonly IPoseFileService _poseFiles;
     private readonly IPluginLog _log;
 
-    /// <summary>Tracks whether one slot's refresh batch completed.</summary>
-    private sealed class SlotExport
+    private sealed class Export(IReadOnlyList<ISkeleton> slots, Func<IReadOnlyList<ISkeleton>, bool> write,
+        Action<bool>? finished)
     {
-        public required ISkeleton Skeleton;
-        public bool Ended;
-        public bool Executed;
+        private readonly SkeletonBuild[] _builds = slots.Select(skeleton => new SkeletonBuild(skeleton)).ToArray();
+        public int Remaining = slots.Count;
+        public bool Failed;
+        public bool Ready => Remaining == 0 && !Failed && _builds.All(build => build.Current);
+        public bool Write() => write(slots);
+        public void Finish(bool ok) => finished?.Invoke(ok);
     }
 
-    private sealed class Export
-    {
-        public required long Generation;
-        /// <summary>Writes the refreshed skeletons and returns success.</summary>
-        public required Func<IReadOnlyList<ISkeleton>, bool> Write;
-        /// <summary>The skeletons included in this export.</summary>
-        public required IReadOnlyList<ISkeleton> Skeletons;
-        public required List<SlotExport> Slots;
-        /// <summary>Receives the write result when the export completes.</summary>
-        public Action<bool>? OnFinished;
-        public bool Completing;
-    }
-
-    private readonly List<Export> _pending = new();
+    private readonly Dictionary<long, Export> _pending = [];
     private long _generation;
 
-    public PoseExportCapture(
-        IFramework framework,
-        IBonePosingService posing,
-        IPoseFileService poseFiles,
-        IPluginLog log)
+    public PoseExportCapture(IFramework framework, IBonePosingService posing, IPluginLog log)
     {
         _framework = framework;
         _posing = posing;
-        _poseFiles = poseFiles;
         _log = log;
-        _posing.TransitiveActionsEnded += OnTransitiveActionsEnded;
     }
 
     /// <summary>Whether an export is waiting to complete.</summary>
     public bool IsPending => _pending.Count > 0;
-
-    /// <summary>Arms a file export and reports its eventual write result.</summary>
-    public GestureResult Begin(
-        IReadOnlyList<ISkeleton> slots,
-        string path,
-        Action<bool>? onFinished = null) =>
-        Begin(slots, skeletons => _poseFiles.ExportPose(skeletons, path), onFinished);
 
     /// <summary>Arms an export using the supplied write callback.</summary>
     public GestureResult Begin(
@@ -83,87 +59,34 @@ public sealed class PoseExportCapture : IDisposable
         if (slots.Count == 0)
             return GestureResult.Fail("The actor has no skeleton to export.");
 
-        var export = new Export
-        {
-            Generation = ++_generation,
-            Write = write,
-            Skeletons = slots,
-            Slots = new List<SlotExport>(slots.Count),
-            OnFinished = onFinished,
-        };
-        foreach (var skeleton in slots)
-            export.Slots.Add(new SlotExport { Skeleton = skeleton });
-
-        _pending.Add(export);
-        foreach (var slot in export.Slots)
-        {
-            // Registration requests the pass; the action itself has no work.
-            _posing.RegisterTransitiveAction(slot.Skeleton, static (_, _) => { });
-        }
-
-        _framework.RunOnTick(
-            () => OnTimeout(export.Generation),
-            delayTicks: CompletionTimeoutTicks);
+        var id = ++_generation;
+        _pending.Add(id, new Export(slots.ToArray(), write, onFinished));
+        foreach (var slot in slots)
+            _posing.RegisterTransitiveAction(slot, null, ran => EndSlot(id, ran));
+        _framework.RunOnTick(() => Complete(id), delayTicks: CompletionTimeoutTicks);
         return GestureResult.Ok();
     }
 
-    /// <summary>Records a completed refresh batch; completion runs on the framework thread.</summary>
-    private void OnTransitiveActionsEnded(TransitiveActionOutcome outcome)
+    private void EndSlot(long id, bool ran)
     {
-        foreach (var export in _pending.ToArray())
-            Record(export, outcome);
-    }
-
-    private void Record(Export export, TransitiveActionOutcome outcome)
-    {
-        var complete = true;
-        var known = false;
-        foreach (var slot in export.Slots)
-        {
-            if (ReferenceEquals(slot.Skeleton, outcome.Skeleton) && !slot.Ended)
-            {
-                slot.Ended = true;
-                slot.Executed = outcome.Executed;
-                known = true;
-            }
-            if (!slot.Ended)
-                complete = false;
-        }
-        if (!known || !complete || export.Completing)
+        if (!_pending.TryGetValue(id, out var export))
             return;
-        export.Completing = true;
-        _framework.RunOnTick(() => Complete(export.Generation));
+        export.Failed |= !ran;
+        if (--export.Remaining == 0)
+            _framework.RunOnTick(() => Complete(id));
     }
 
-    /// <summary>Completes the export when the refresh window expires.</summary>
-    private void OnTimeout(long generation)
+    private void Complete(long id)
     {
-        Complete(generation);
-    }
-
-    private void Complete(long generation)
-    {
-        var export = _pending.Find(candidate => candidate.Generation == generation);
-        if (export is null)
+        if (!_pending.Remove(id, out var export))
             return;
-        _pending.Remove(export);
-
-        var refreshed = true;
-        foreach (var slot in export.Slots)
-        {
-            if (slot.Executed)
-                continue;
-            refreshed = false;
-            _log.Warning(
-                "Pose export: the refresh pass never ran for a slot skeleton; " +
-                "capture refused because its transform caches are not current.");
-            break;
-        }
-
         bool ok;
         try
         {
-            ok = refreshed && export.Write(export.Skeletons);
+            var ready = export.Ready;
+            if (!ready)
+                _log.Warning("Pose export needs a completed refresh on each original skeleton.");
+            ok = ready && export.Write();
         }
         catch (Exception ex)
         {
@@ -172,7 +95,7 @@ public sealed class PoseExportCapture : IDisposable
         }
         try
         {
-            export.OnFinished?.Invoke(ok);
+            export.Finish(ok);
         }
         catch (Exception ex)
         {
@@ -180,10 +103,5 @@ public sealed class PoseExportCapture : IDisposable
         }
     }
 
-    /// <summary>Stops listening for refresh completion and drops pending work.</summary>
-    public void Dispose()
-    {
-        _posing.TransitiveActionsEnded -= OnTransitiveActionsEnded;
-        _pending.Clear();
-    }
+    public void Dispose() => _pending.Clear();
 }

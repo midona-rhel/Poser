@@ -41,8 +41,8 @@ public sealed class SceneSaveNarrowingTests
                  })
         {
             var entry = JsonSerializer.Deserialize<SceneFile>(
-                JsonSerializer.Serialize(scene, SceneJsonOptionsAccessor.Options),
-                SceneJsonOptionsAccessor.Options)!;
+                JsonSerializer.Serialize(scene, SceneFile.JsonOptions),
+                SceneFile.JsonOptions)!;
             var options = SceneSaveOptions.Only(category, new[] { key });
             var notes = new List<string>();
             IReadOnlyDictionary<Guid, ActorId> identities = new Dictionary<Guid, ActorId>();

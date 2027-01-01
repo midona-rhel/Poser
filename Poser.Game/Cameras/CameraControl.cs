@@ -46,7 +46,7 @@ public sealed class CameraControl : ICameraControl
     public CameraReading? Read(CameraId id) => Resolve(id) is { } c
         ? new(id,
             c.Name, c.Kind, c.IsLive, c.IsDefault, c.IsLocked,
-            c.Angle, c.Pan, c.Roll, c.Zoom, c.ZoomLimits, c.FoV,
+            c.Angle, c.Pan, c.Roll, c.Zoom, c.ZoomLimits, c.FoV, c.BaseFoV,
             c.PositionOffset, c.WorldPosition, c.FixedPosition,
             c.DisableCollision, c.DelimitCamera, c.IsPortraitMode,
             c.Position, c.Rotation, c.MovementEnabled, c.Move2D,
@@ -54,6 +54,25 @@ public sealed class CameraControl : ICameraControl
             c.Orthographic, c.OrthographicZoom,
             c.DefaultFoV, c.DefaultRoll, c.DefaultRotation)
         : null;
+
+    public DollyFrame? CaptureDolly(CameraId id, Vector2 viewportPoint)
+    {
+        if (Read(id) is not { CanDollyZoom: true } || Resolve(id) is not VirtualCamera camera ||
+            SceneDepth.Read(viewportPoint) is not { } depth) return null;
+        camera.DollyDepth = depth;
+        return camera.Dolly;
+    }
+
+    public Outcome DollyZoom(CameraId id, float offset, DollyFrame? start = null)
+    {
+        if (Read(id) is not { CanDollyZoom: true } view || Resolve(id) is not VirtualCamera camera)
+            return Outcome.Fail("Choose a live, unlocked perspective camera and unpin its position.");
+
+        if ((start ?? CaptureDolly(id, new Vector2(0.5f))) is not { } frame)
+            return Outcome.Fail("Point at a visible surface to set the dolly distance.");
+        return _values.Set(id, CameraProperties.DollyZoom,
+            frame.Zoom(camera.ViewBack, view.BaseFoV, offset, view.ZoomLimits));
+    }
 
     public void Seal() => _values.Seal();
 
@@ -97,7 +116,6 @@ public sealed class CameraControl : ICameraControl
         var before = ResetState.Read(camera);
         camera.ResetProperties();
         var after = ResetState.Read(camera);
-        // A service-based journal key keeps this entry in global history.
         _journal.Record((_cameras, camera), "Reset camera properties", before, after, state =>
         {
             if (Current(camera) is not { } live) return new(false, Unavailable);
@@ -108,8 +126,7 @@ public sealed class CameraControl : ICameraControl
         return Outcome.Ok();
     }
 
-    // Only fields changed by the native reset belong to this edit. Do not use
-    // file import here: it changes the owned reset baseline and other settings.
+    // Keep the values reset changes. Importing a camera would also replace its saved defaults.
     private sealed record ResetState(
         Vector3 PositionOffset, Vector3? FixedPosition, Vector3 TargetOffset,
         IActor? Target, string TargetName, bool TargetLocked,
@@ -156,7 +173,6 @@ public sealed class CameraControl : ICameraControl
         var before = _cameras.LiveCamera;
         if (ReferenceEquals(before, next)) return Outcome.Ok();
         _cameras.SetLive(next);
-        // A service-based journal key keeps this entry in global history.
         _journal.Record(_cameras, "Switch camera", before, next, ValueWrites.Unchecked<IVirtualCamera?>(target =>
         {
             if (target is not null && Current(target) is { } live)

@@ -66,6 +66,8 @@ internal sealed class CustomizePlusPose
         _readProfile = readProfile;
     }
 
+    public void Clear() => _actors.Clear();
+
     /// <summary>Reads again the profiles IK has asked for. Runs on the framework update:
     /// the pose pass is a game hook, which never calls other plugins.</summary>
     public void Refresh()
@@ -95,8 +97,8 @@ internal sealed class CustomizePlusPose
         var text = _readProfile(entry.Actor);
         if (text == entry.Json)
             return;
-        entry.Json = text;
         entry.Body = text == null ? null : CustomizePlusBody.Parse(text);
+        entry.Json = text;
     }
 
     /// <summary>How Customize+ moves <paramref name="bone"/>, with the bones above it where

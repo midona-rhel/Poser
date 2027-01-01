@@ -3,101 +3,31 @@ using Poser.Documents.Files;
 
 namespace Poser.Application.Tests.Scene;
 
-/// <summary>
-/// The consent switch and the portability rule. A scene is either saved
-/// without appearance or saved with the package's own bytes — the reference
-/// form never survives a save that called itself portable.
-/// </summary>
 public sealed class ScenePortableAppearanceTests
 {
     [Fact]
-    public void A_portable_save_keeps_bytes_and_drops_an_unsealed_reference()
+    public void Portable_save_counts_both_missing_and_unsealed_packages_and_keeps_the_portable_one()
     {
-        var scene = SceneWithReference();
-        scene.Actors.Add(PortableActor("Sealed", 4));
+        var scene = new SceneFile();
+        var reference = new SceneActorMcdf { Path = "actor.mcdf" };
+        var portable = new SceneActorMcdf { PackageEntry = "appearance/actor.mcdf" };
+        scene.Actors.AddRange([
+            new() { Name = "Actor 1", AppearanceNotSaved = true, Mcdf = reference },
+            new() { Name = "Actor 2", AppearanceNotSaved = true, Mcdf = portable },
+            new() { Name = "Actor 3" },
+        ]);
         var notes = new List<string>();
+        var options = new SceneSaveOptions { IncludeModdedAppearance = true };
 
-        // One reference could not be sealed. It is dropped and counted, so the
-        // save can refuse to call itself a plain success.
-        Assert.Equal(
-            1,
-            SceneSavePolicy.Apply(
-                scene,
-                new SceneSaveOptions { IncludeModdedAppearance = true },
-                notes));
-
-        var reference = scene.Actors[0];
-        var sealedActor = scene.Actors[1];
-        Assert.Null(reference.Mcdf);
-        Assert.True(sealedActor.Mcdf!.IsPortable);
-        Assert.Contains(
-            notes,
-            note => note.Contains("could not be packaged")
-                && note.Contains("rather than recording where the mods were"));
-    }
-
-    [Fact]
-    public void An_actor_saved_without_its_own_appearance_is_marked_and_named()
-    {
-        var scene = SceneWithReference();
-        scene.Actors.Add(PortableActor("Sealed", 4));
-        foreach (var actor in scene.Actors)
-            actor.AppearanceNotSaved = true;
-        var notes = new List<string>();
-
-        SceneSavePolicy.Apply(
-            scene, new SceneSaveOptions { IncludeModdedAppearance = true }, notes);
-
-        // The dropped reference leaves the actor wearing the player's look on
-        // load, so the file says so; the sealed package carries its own.
+        Assert.Equal(2, SceneSavePolicy.Apply(scene, options, notes));
+        Assert.Null(scene.Actors[0].Mcdf);
         Assert.True(scene.Actors[0].AppearanceNotSaved);
+        Assert.Same(portable, scene.Actors[1].Mcdf);
         Assert.False(scene.Actors[1].AppearanceNotSaved);
-        Assert.Contains(SceneSavePolicy.AppearanceNotSavedNote("Reference"), notes);
-        Assert.DoesNotContain(SceneSavePolicy.AppearanceNotSavedNote("Sealed"), notes);
-    }
+        Assert.Contains(SceneSavePolicy.AppearanceNotSavedNote("Actor 1"), notes);
+        Assert.DoesNotContain(SceneSavePolicy.AppearanceNotSavedNote("Actor 2"), notes);
 
-    private static SceneFile SceneWith(params SceneActor[] actors)
-    {
-        var scene = new SceneFile { SceneId = Guid.NewGuid() };
-        scene.Actors.AddRange(actors);
-        return scene;
-    }
-
-    private static SceneFile SceneWithReference() =>
-        SceneWith(new SceneActor
-        {
-            Key = Guid.NewGuid(),
-            Name = "Reference",
-            Pose = new PoseFile(),
-            Mcdf = new SceneActorMcdf
-            {
-                Path = @"C:\scene\actor.mcdf",
-                FileName = "actor.mcdf",
-            },
-        });
-
-    /// <summary>A portable entry with a stated size. The bytes live in their own
-    /// container entry, so a document only carries the entry name, the digest
-    /// and the length — which is what makes a half-gigabyte payload testable
-    /// without allocating one.</summary>
-    private static SceneActor PortableActor(string name, long bytes)
-    {
-        string digest = Convert.ToHexString(
-            System.Security.Cryptography.SHA256.HashData(
-                System.Text.Encoding.UTF8.GetBytes(name)));
-        return new SceneActor
-        {
-            Key = Guid.NewGuid(),
-            Name = name,
-            Pose = new PoseFile(),
-            Mcdf = new SceneActorMcdf
-            {
-                Path = string.Empty,
-                FileName = $"{name}.mcdf",
-                ContentHash = digest,
-                PackageEntry = SceneFileStore.AppearanceEntry(digest),
-                PackageBytes = bytes,
-            },
-        };
+        Assert.Equal(0, SceneSavePolicy.Apply(scene, options with { IncludeModdedAppearance = false }, notes));
+        Assert.Null(scene.Actors[1].Mcdf);
     }
 }

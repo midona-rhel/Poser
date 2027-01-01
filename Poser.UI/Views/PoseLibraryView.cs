@@ -5,6 +5,7 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
 using Poser.UI.Widgets;
 using Poser.Domain.Library;
+using Poser.Documents.Library;
 using static Poser.UI.Widgets.ActionBarWidgets;
 using static Poser.UI.Widgets.ButtonWidgets;
 using static Poser.UI.Widgets.DropdownWidgets;
@@ -81,10 +82,7 @@ public sealed class PoseLibraryFolderRow
 }
 
 /// <summary>
-/// One tile. <see cref="Id"/> is its ImGui id (the full path, so it stays the
-/// same when the grid is filtered), <see cref="ThumbKey"/> is what the thumbnail
-/// lookup is asked for, and every text it shows (label, modified time, tags) is
-/// built with the row.
+/// The file path identifies the tile and its thumbnail across filter changes.
 /// </summary>
 public sealed class PoseLibraryTileRow
 {
@@ -94,19 +92,25 @@ public sealed class PoseLibraryTileRow
     /// <summary>The formatted modification time, or a summary of the scene contents.
     /// </summary>
     public required string Sub;
+    public DateTime ModifiedAt;
+    public DateTime SectionDay;
     public string Modified = string.Empty;
     public Poser.Documents.Files.SceneMetadataReadOutcome? SceneMetadata;
-    public required string ThumbKey;
-    public bool HasThumbnail;
+    public long FileLength;
+    public required PoseLibraryEntryKind Kind;
+    public Poser.Domain.Scene.WorldAssetKind? WorldKind;
+    public PoseLibraryEntry? Scanned;
+    public PoseLibraryEntry? ThumbnailSource => Scanned is { HasThumbnail: true } ? Scanned : null;
+    public bool HasThumbnail => ThumbnailSource != null;
     public bool Favorite;
     /// <summary>The icon the tile shows when there is no thumbnail: a skeleton
     /// for a pose, a plain file for an Anamnesis <c>.cmp</c>, a person for a
     /// MCDF.</summary>
     public TablerIcon Fallback = TablerIcon.Armature;
     public string? Author;
-    /// <summary>Whether the file behind the tile has been read: author,
-    /// tags, status and a scene's contents arrive on selection.</summary>
+    /// <summary>Whether the browser requested additional details for this tile.</summary>
     public bool Enriched;
+    public bool DetailsPending;
     /// <summary>The tags shown in the info strip. Never null; usually empty.
     /// </summary>
     public IReadOnlyList<string> Tags = Array.Empty<string>();
@@ -128,7 +132,8 @@ public sealed class PoseLibraryTileRow
     /// newer Poser, or too large. The tile shows a warning badge and the info
     /// strip shows <see cref="StatusText"/> instead of author and tags. The tile
     /// can still be seen and selected.</summary>
-    public bool Flagged;
+    public PoseLibraryMetadataStatus Status;
+    public bool Flagged => Status != PoseLibraryMetadataStatus.Valid;
 
     /// <summary>The status line for a flagged tile ("Unreadable: …"), built in
     /// advance. Empty on a healthy tile.</summary>
@@ -227,9 +232,6 @@ public sealed class PoseLibraryViewModel
     /// strips when this changes, instead of comparing everything every frame.</summary>
     public int LayoutRevision;
 
-    /// <summary>Whether the folder list is shown at all.</summary>
-    public bool ShowRail = true;
-
     /// <summary>
     /// How many fixed rows the folder list starts with before the real folders:
     /// two on most tabs ("All …" then "Favorites"), and none on the auto-saves
@@ -259,7 +261,6 @@ public sealed class PoseLibraryViewModel
     public string Query = string.Empty;
 
     public LibraryBrowseSort Sort;
-    public bool ShowSort = true;
     public Action<int>? OnSort;
 
     /// <summary>The tag being filtered on, shown as a chip that can be removed.
@@ -335,7 +336,8 @@ public sealed class PoseLibraryViewModel
     /// frame: shared textures must be looked up again each time, so this can
     /// never give back a stored one. An empty answer draws the fallback icon.
     /// </summary>
-    public Func<string, PoseThumbnail>? ResolveThumbnail;
+    public Func<PoseLibraryEntry, PoseThumbnail>? ResolveThumbnail;
+    public Action<int>? OnVisiblePose;
 
     public Action<string>? OnQuery;
     public Action<int>? OnSelectFolder;
@@ -377,8 +379,8 @@ public sealed class PoseLibraryViewModel
     public Action<int>? OnSpawnTile;
     public Action<int>? OnToggleFavorite;
 
-    /// <summary>The footer's main button: opens the list of actors to apply to.</summary>
-    public Action? OnApplyMenu;
+    /// <summary>The footer acts on the current tile without changing the selection.</summary>
+    public Action? OnApplySelection;
 
     /// <summary>Stops the character-file apply this pane started.</summary>
     public Action? OnCancelImport;
@@ -407,10 +409,8 @@ public sealed class PoseLibraryViewModel
     internal Action<ScrollRegionScope>? Rail;
     internal Action<ScrollRegionScope>? Grid;
     internal Action? SpawnClick;
-    internal Action? ApplyClick;
     internal Action? SettingsClick;
     internal Action<float>? IconSizeChange;
-    internal Action? ApplyMenuClick;
     internal Action? SaveSceneClick;
     internal Action? EditMetadataClick;
 
@@ -488,14 +488,6 @@ public static class PoseLibraryView
     private const float MaximumIconSize = 200f;
 
     private const float SliderWidth = 120f;
-    private const float SortWidth = 110f;
-
-    private static readonly string[] SortOptions = ["Name", "Newest", "Oldest"];
-
-    /// <summary>The grid's scroll bar is half the usual gutter wide, and the
-    /// first column keeps the same space from the left edge, as in the spawn
-    /// browser.</summary>
-    private const float GridBarShare = 0.5f;
 
     /// <summary>Space between the grid and the top bar above and the strip below.
     /// </summary>
@@ -504,8 +496,6 @@ public static class PoseLibraryView
     /// <summary>The icon space in a folder row: a 2px left margin, then a
     /// square as tall as the row with the small icon centred in it.</summary>
     private const float NavigationIconMargin = 2f;
-
-    private const float NavigationPillRadius = 5f;
 
     /// <summary>The indent for one level of subfolder in the folder list.</summary>
     private const float FolderIndent = 12f;
@@ -516,15 +506,11 @@ public static class PoseLibraryView
 
     private const float HeaderPillRadius = 5f;
 
-    /// <summary>The search field's own left padding; the top bar's margin adds
-    /// the rest.</summary>
-    private const float SearchInnerPad = 10f;
-
     private static readonly Action<string> IgnoreQuery = static _ => { };
     private static readonly Action<int> IgnoreSort = static _ => { };
 
     /// <summary>Draws the Library within the current pane rectangle.</summary>
-    public static void Draw(PoseLibraryViewModel vm, Vector2 origin, Vector2 size)
+    public static void Draw(PoseLibraryViewModel vm, Vector2 origin, Vector2 size, int tab)
     {
         if (!(size.X > 0f) || !(size.Y > 0f))
             return;
@@ -547,23 +533,26 @@ public static class PoseLibraryView
             if (vm.Selected >= 0)
                 vm.OnSpawnTile?.Invoke(vm.Selected);
         };
-        vm.ApplyClick ??= () =>
-        {
-            if (vm.Selected >= 0)
-                vm.OnApplyTile?.Invoke(vm.Selected);
-        };
         vm.SettingsClick ??= () => vm.OnOpenSettings?.Invoke();
         vm.IconSizeChange ??= next => vm.OnIconSize?.Invoke(
             Math.Clamp(next, MinimumIconSize, MaximumIconSize));
-        vm.ApplyMenuClick ??= () => vm.OnApplyMenu?.Invoke();
         vm.SaveSceneClick ??= () => vm.OnSaveScene?.Invoke();
         vm.EditMetadataClick ??= () => vm.OnEditMetadata?.Invoke(vm.Selected);
 
         var rects = Bands(
-            vm, origin, size, scale, theme);
+            origin, size, scale, theme);
         DrawBand(vm, rects.Band, scale, theme);
-        DrawRail(vm, rects.Rail, scale, theme);
-        DrawBody(vm, rects.Body, scale, theme);
+        // Each tab remembers its own folder and grid scroll positions.
+        ImGui.PushID(tab);
+        try
+        {
+            DrawRail(vm, rects.Rail, scale, theme);
+            DrawBody(vm, rects.Body, scale, theme);
+        }
+        finally
+        {
+            ImGui.PopID();
+        }
         DrawActionRow(vm, rects.Footer, scale, theme);
 
         if (submit && vm.CanApply && vm.Selected >= 0
@@ -573,7 +562,6 @@ public static class PoseLibraryView
 
     /// <summary>Lays out the toolbar, folders, grid and footer within the pane.</summary>
     private static WindowFrameRects Bands(
-        PoseLibraryViewModel vm,
         Vector2 origin,
         Vector2 size,
         float scale,
@@ -583,12 +571,10 @@ public static class PoseLibraryView
         float rule = MathF.Max(1f, scale);
         float bandBottom = MathF.Min(max.Y, origin.Y + BandHeight * scale);
         float rowTop = MathF.Max(
-            bandBottom, max.Y - theme.Floating.ModalBarHeight * scale);
+            bandBottom, max.Y - theme.Floating.BarHeight * scale);
         // The folder list never takes more than half the pane, so a narrow
         // workspace still shows a grid rather than only folders.
-        float railWidth = vm.ShowRail
-            ? MathF.Min(theme.Settings.NavigationWidth * scale, size.X * 0.5f)
-            : 0f;
+        float railWidth = MathF.Min(theme.Settings.NavigationWidth * scale, size.X * 0.5f);
 
         var draw = ImGui.GetWindowDrawList();
         uint separator = Packed(theme.FormSeparator);
@@ -606,13 +592,7 @@ public static class PoseLibraryView
             new Vector2(origin.X + railWidth - rule, rowTop));
         if (railWidth > rule)
         {
-            // Filled like the surfaces around it: the raised colour at the
-            // window opacity from Settings, never fully solid.
-            draw.AddRectFilled(
-                rail.Min, rail.Max, Packed(theme.SurfaceRaised with
-                {
-                    W = FloatingSurface.FillColor.W,
-                }));
+            draw.AddRectFilled(rail.Min, rail.Max, Packed(theme.Chrome.RailFill));
             draw.AddRectFilled(
                 new Vector2(rail.Max.X, bandBottom),
                 new Vector2(rail.Max.X + rule, rowTop),
@@ -711,7 +691,7 @@ public static class PoseLibraryView
         }
         scope.Button(
             vm.ApplyLabel,
-            vm.ApplyMenuClick!,
+            vm.OnApplySelection!,
             disabled: none || !vm.CanApply,
             variant: vm.ApplyDisruptive ? ButtonVariant.Disruptive : ButtonVariant.Primary);
     }
@@ -745,20 +725,11 @@ public static class PoseLibraryView
             id: RefreshId);
         right -= actionPx + gap;
 
-        if (vm.ShowSort)
-        {
-            ImGui.SetCursorScreenPos(new Vector2(
-                right - SortWidth * scale,
-                band.Min.Y + (band.Size.Y - theme.Controls.WorkspaceHeight * scale) * 0.5f));
-            Dropdown(
-                SortId,
-                SortOptions,
-                (int)vm.Sort,
-                vm.OnSort ?? IgnoreSort,
-                ControlStyle.Workspace with { Width = UiWidth.Fixed(SortWidth) },
-                help: "Sort library entries");
-            right -= SortWidth * scale + gap;
-        }
+        var sortSize = new Vector2(FileSortWidth, theme.Controls.WorkspaceHeight) * scale;
+        var sortMin = new Vector2(right - sortSize.X, band.Min.Y + (band.Size.Y - sortSize.Y) * 0.5f);
+        ImGui.SetCursorScreenPos(sortMin);
+        FileSortDropdown(SortId, vm.Sort, vm.OnSort ?? IgnoreSort);
+        right -= sortSize.X + gap;
 
         // There is no preview switch: on tabs that can preview, the preview in
         // the inspector is always on. The size slider is in the top bar, not
@@ -786,21 +757,17 @@ public static class PoseLibraryView
             right = DrawActiveTag(vm, tag, band, right, scale, theme)
                 - gap;
 
-        // The margin tops up the search field's own padding, so the search
-        // icon lines up with the folder list's icons. The tabs are in the
-        // window's tab strip, not in this bar.
-        float left = band.Min.X
-            + MathF.Max(0f, inset - SearchInnerPad * scale);
+        float left = band.Min.X + inset;
         float width = (right - left) / scale;
         if (!(width > 0f))
             return;
-        ImGui.SetCursorScreenPos(new Vector2(left, band.Min.Y));
+        ImGui.SetCursorScreenPos(new Vector2(left, band.Min.Y + (band.Size.Y - theme.Controls.WorkspaceHeight * scale) * 0.5f));
         FilterPill(
             SearchId,
             vm.Query,
             vm.OnQuery ?? IgnoreQuery,
             "Search",
-            new ControlStyle { Width = UiWidth.Fixed(width) });
+            ControlStyle.Workspace with { Width = UiWidth.Fixed(width) });
     }
 
     /// <summary>The tag chip that clears the tag filter. Clicking anywhere on
@@ -890,13 +857,7 @@ public static class PoseLibraryView
         float scale = ImGuiHelpers.GlobalScale;
         var theme = ActiveTheme;
         float inset = theme.Page.Inset;
-        float gutter = theme.Scrollbar.GutterWidth;
-        // The scroll bar's space is the rows' right-hand inset, not a narrower
-        // row: the row reaches under the scroll bar, while its highlight and
-        // content stop before it. So the space on the right matches the left,
-        // whether or not the scroll bar is shown.
-        float width =
-            MathF.Max(1f, region.ContentWidth + gutter - inset) * scale;
+        float width = MathF.Max(1f, region.ContentWidth - inset) * scale;
         var origin = ImGui.GetCursorScreenPos() + new Vector2(inset * scale, 0f);
 
         // The rows sit directly on top of each other. ImGui's usual space
@@ -921,7 +882,6 @@ public static class PoseLibraryView
                             : TablerIcon.Folder,
                         vm.SelectedFolder == i,
                         width,
-                        gutter * scale,
                         scale,
                         theme))
                     vm.OnSelectFolder?.Invoke(i);
@@ -941,7 +901,6 @@ public static class PoseLibraryView
         TablerIcon icon,
         bool selected,
         float width,
-        float trailingInset,
         float scale,
         Theme theme)
     {
@@ -949,21 +908,13 @@ public static class PoseLibraryView
         var hit = Interactive.Reserve(
             row.Key, new Vector2(width, height), disabled: false);
 
-        // The row reaches under the scroll bar; its highlight and everything
-        // inside it stop here instead, as tree rows do.
-        float contentRight = hit.ScreenMax.X - trailingInset;
-
         var fill = selected
-            ? theme.Chrome.SidebarSelected
+            ? theme.Chrome.SegmentSelected
             : hit.Hovered
                 ? theme.Chrome.SidebarHover
                 : Vector4.Zero;
         if (fill.W > 0f)
-            ImGui.GetWindowDrawList().AddRectFilled(
-                hit.ScreenMin,
-                new Vector2(contentRight, hit.ScreenMax.Y),
-                ImGui.ColorConvertFloat4ToU32(fill),
-                NavigationPillRadius * scale);
+            TreeRowWidgets.DrawNavigationHighlight(hit.ScreenMin, hit.ScreenMax, fill, selected);
 
         float glyph = theme.Controls.SmallIconSize * scale;
         var slotMin = new Vector2(
@@ -976,7 +927,7 @@ public static class PoseLibraryView
         float labelX = slotMin.X + height;
         // The count keeps some space from the highlight's right edge, and the
         // label keeps some space from the count.
-        float labelRight = contentRight - theme.Spacing.Four * scale;
+        float labelRight = hit.ScreenMax.X - theme.Spacing.Four * scale;
         if (row.CountText is { Length: > 0 } count)
         {
             var countStyle = new TextStyle
@@ -1015,7 +966,7 @@ public static class PoseLibraryView
             HoverHelp.Preview(
                 FolderLabelHelpId,
                 hit.ScreenMin,
-                new Vector2(contentRight, hit.ScreenMax.Y),
+                hit.ScreenMax,
                 row.Label);
         return hit.Activated;
     }
@@ -1045,10 +996,9 @@ public static class PoseLibraryView
             GridId,
             body.Size.X / scale,
             body.Size.Y / scale - strip,
-            vm.Grid!,
-            theme.Scrollbar.GutterWidth * GridBarShare);
+            vm.Grid!);
 
-        if (selected)
+        if (selected && (uint)vm.Selected < (uint)vm.Tiles.Count)
             DrawInfoStrip(
                 vm,
                 new WindowFrameRect(
@@ -1110,7 +1060,7 @@ public static class PoseLibraryView
     {
         float scale = ImGuiHelpers.GlobalScale;
         var theme = ActiveTheme;
-        float inset = theme.Scrollbar.GutterWidth * GridBarShare;
+        float inset = theme.Page.Inset;
         float gap = theme.Spacing.Three;
         float icon = Math.Clamp(
             vm.IconSize, MinimumIconSize, MaximumIconSize);
@@ -1120,6 +1070,8 @@ public static class PoseLibraryView
         // The last column has no gap after it, so one gap is added to the width
         // before dividing, rather than taking it off every column.
         int columns = Math.Max(1, (int)MathF.Floor((usable + gap) / pitchX));
+        if (columns > 1)
+            pitchX = (usable - icon) / (columns - 1);
         BuildBands(vm, columns, pitchY, theme);
 
         var spacing = ImGui.GetStyle().ItemSpacing;
@@ -1131,14 +1083,13 @@ public static class PoseLibraryView
             ImGui.Dummy(new Vector2(0f, pad));
             if (vm.Visible.Count == 0)
             {
-                EmptyLine(vm.EmptyText, region.ContentWidth, vm.GridHeight, scale, theme);
+                if (!vm.IsScanning)
+                    EmptyLine(vm.EmptyText, region.ContentWidth, vm.GridHeight, scale, theme);
             }
             else
             {
                 var origin = ImGui.GetCursorScreenPos();
-                // A header reaches from the first tile column to under the scroll
-                // bar; its own content stops before the scroll bar.
-                float width = MathF.Max(1f, usable + inset) * scale;
+                float width = MathF.Max(1f, region.ContentWidth) * scale;
                 // Dragging on empty grid space starts a selection box; tiles drawn on top handle their own clicks.
                 vm.TileRects.Clear();
                 ImGui.InvisibleButton(
@@ -1202,7 +1153,7 @@ public static class PoseLibraryView
             GroupHeader(
                 vm, band.Group,
                 new Vector2(at.X + inset * scale, at.Y),
-                width, inset, scale, theme);
+                width - inset * scale, scale, theme);
             return;
         }
 
@@ -1222,7 +1173,6 @@ public static class PoseLibraryView
         int index,
         Vector2 min,
         float width,
-        float trailingInset,
         float scale,
         Theme theme)
     {
@@ -1231,12 +1181,11 @@ public static class PoseLibraryView
         ImGui.SetCursorScreenPos(min);
         var hit = Interactive.Reserve(
             group.Key, new Vector2(width, height), disabled: false);
-        float contentRight = hit.ScreenMax.X - trailingInset * scale;
 
         if (hit.Hovered)
             ImGui.GetWindowDrawList().AddRectFilled(
                 hit.ScreenMin,
-                new Vector2(contentRight, hit.ScreenMax.Y),
+                hit.ScreenMax,
                 Packed(theme.Chrome.SidebarHover),
                 HeaderPillRadius * scale);
 
@@ -1251,7 +1200,7 @@ public static class PoseLibraryView
             theme.TextMuted);
 
         float labelX = slotMin.X + height;
-        float labelRight = contentRight - theme.Spacing.Four * scale;
+        float labelRight = hit.ScreenMax.X - theme.Spacing.Four * scale;
         var countStyle = new TextStyle
         {
             Size = theme.Typography.CaptionSize,
@@ -1366,6 +1315,8 @@ public static class PoseLibraryView
         Theme theme)
     {
         var tile = vm.Tiles[index];
+        if (tile.HasThumbnail && !tile.Enriched)
+            vm.OnVisiblePose?.Invoke(index);
         var size = new Vector2(icon, icon + CaptionHeight) * scale;
         var draw = ImGui.GetWindowDrawList();
         vm.TileRects.Add((index, min, min + size));
@@ -1391,7 +1342,7 @@ public static class PoseLibraryView
             bool selected = vm.Selected == index || vm.SelectedSet.Contains(index);
 
             var fill = selected
-                ? theme.Chrome.SidebarSelected
+                ? theme.Chrome.SegmentSelected
                 : hovered
                     ? theme.Chrome.WeakOverlay
                     : Vector4.Zero;
@@ -1486,9 +1437,14 @@ public static class PoseLibraryView
         if (!(box.X > 0f) || !(box.Y > 0f))
             return;
 
+        var draw = ImGui.GetWindowDrawList();
+        float radius = theme.Radii.Control * scale;
+        draw.AddRectFilled(boxMin, boxMax, Packed(theme.Chrome.RailFill), radius);
+        draw.AddRect(boxMin, boxMax, Packed(theme.FormSeparator), radius);
+
         PoseThumbnail thumb =
-            tile.HasThumbnail && vm.ResolveThumbnail is { } resolve
-                ? resolve(tile.ThumbKey)
+            tile.ThumbnailSource is { } source && vm.ResolveThumbnail is { } resolve
+                ? resolve(source)
                 : default;
         if (thumb.Ready)
         {
@@ -1506,10 +1462,7 @@ public static class PoseLibraryView
             return;
         }
 
-        // The icon size is rounded down to steps of 8 pixels. The icon cache
-        // draws each new pixel size once, slowly, so dragging the size slider
-        // would draw a new icon every frame and stall the game. Within one
-        // step the size repeats and the cached icon is reused.
+        // Reuse a cached icon while the worker prepares the next size.
         float bucket = 8f * scale;
         float side = MathF.Max(
             bucket,
@@ -1517,7 +1470,7 @@ public static class PoseLibraryView
         var glyphMin = theme.Optical.Snap(
             boxMin + (box - new Vector2(side)) * 0.5f);
         IconIn(
-            glyphMin, glyphMin + new Vector2(side), tile.Fallback, theme.TextDim);
+            glyphMin, glyphMin + new Vector2(side), tile.Fallback, theme.TextMuted, defer: true);
     }
 
     /// <summary>The tile's name and the line under it. The full name shows on hover only when it was
@@ -1656,7 +1609,7 @@ public static class PoseLibraryView
             new Vector2(strip.Max.X, strip.Min.Y + rule),
             Packed(theme.FormSeparator));
 
-        float inset = theme.Scrollbar.GutterWidth * GridBarShare * scale;
+        float inset = theme.Page.Inset * scale;
         float gap = theme.Spacing.Three * scale;
         float x = strip.Min.X + inset;
         float limit = strip.Max.X - inset;

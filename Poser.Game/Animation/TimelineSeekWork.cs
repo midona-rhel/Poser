@@ -10,15 +10,8 @@ namespace Poser.Game.Animation;
 /// </summary>
 internal sealed unsafe class TimelineSeekWork
 {
-    /// <summary>Deferred frames after a seek: clips still pending get their one
-    /// sync as soon as they pass the guard, props are seeked once loaded, then the
-    /// VFX orphan check runs. Only pending clips are touched: a blanket per-frame
-    /// re-sync opened a speed window every frame, and a C009's speed restore lands
-    /// one update later, so the controls ran a frame at 1.0 and snapped back.</summary>
-    public const int ResyncFrames = 20;
-    // A synced clip's in-tick post-start re-sync is cancelled (+0xCC bit 0), so the
-    // seek frame already renders right; no blanket re-sync afterwards.
-    private const int RestartedResyncFrames = 0;
+    private const int ResyncFrames = 20;
+    private const int PropWaitFrames = 300;
 
     internal sealed class Prop
     {
@@ -40,12 +33,10 @@ internal sealed unsafe class TimelineSeekWork
     public float OwnerSpeed;
     public readonly HashSet<nint> PendingHavok = new();
     public readonly List<Prop> Props = new();
-    public HashSet<ulong> VfxBefore { get; private set; } = new();
-    /// <summary>During reload restoration, retry C031 prop clips whose weapon object was
-    /// still loading. Wait for them up to PropWaitFrames.</summary>
+    private readonly HashSet<ulong> _priorEffects = new();
+    /// <summary>A seek can reach a prop before the game finishes loading it. Loop transitions
+    /// leave the next prop start to the game.</summary>
     public bool AllowFire;
-    /// <summary>Upper bound for waiting on a prop's weapon object.</summary>
-    public const int PropWaitFrames = 300;
     public string? Log;
 
     public void Begin(nint character, nint root, HashSet<ulong> vfxBefore)
@@ -53,7 +44,7 @@ internal sealed unsafe class TimelineSeekWork
         Character = character;
         Root = root;
         _rootIdentity = TimelineState.Of(root).Identity;
-        VfxBefore = vfxBefore;
+        _priorEffects.UnionWith(vfxBefore);
         Frame = 0;
         PendingHavok.Clear();
         Props.Clear();
@@ -73,9 +64,9 @@ internal sealed unsafe class TimelineSeekWork
                 continue;
             }
             float target = body - prop.Start;
-            if (target < 0f)
+            if (target < 0f || Superseded(prop, body))
             {
-                prop.Seeked = true; // before its start: the clip fires by itself
+                prop.Seeked = true;
                 continue;
             }
             nint weapon = TimelineSeekEngine.PropWeapon(Character, prop.Clip);
@@ -91,6 +82,16 @@ internal sealed unsafe class TimelineSeekWork
                 continue; // ahead: never step a prop backward
             engine.SeekProp(timeline, target, OwnerSpeed, prop.Synced);
         }
+    }
+
+    // A later summon on the same weapon slot replaces the earlier one.
+    private bool Superseded(Prop prop, float body)
+    {
+        foreach (var other in Props)
+            if (other.Start > prop.Start && other.Start <= body
+                && TimelineSeekEngine.PropWeaponSlot(other.Clip) == TimelineSeekEngine.PropWeaponSlot(prop.Clip))
+                return true;
+        return false;
     }
 
     /// <summary>
@@ -129,27 +130,37 @@ internal sealed unsafe class TimelineSeekWork
         if (currentRoot != Root || TimelineState.Of(Root).Identity != _rootIdentity)
             return false;
         var tree = engine.Collect(Root);
-        if (Frame <= RestartedResyncFrames)
-            engine.SyncHavok(Root, tree.Havok.Keys, PendingHavok);
-        else if (Frame <= ResyncFrames && PendingHavok.Count > 0)
+        if (Frame <= ResyncFrames && PendingHavok.Count > 0)
         {
-            // Only clips still in the live tree: a pending pointer may be gone.
-            var live = new List<nint>();
-            foreach (var clip in tree.Havok.Keys)
-                if (PendingHavok.Contains(clip))
-                    live.Add(clip);
             PendingHavok.IntersectWith(tree.Havok.Keys);
-            if (live.Count > 0)
-                engine.SyncHavok(Root, live, PendingHavok);
+            if (PendingHavok.Count > 0)
+                engine.SyncHavok(Root, new List<nint>(PendingHavok), PendingHavok);
         }
+        // A nested timeline can retire while its root survives. Both PumpProps
+        // and FreezeVfx read the summon clip before resolving its weapon.
+        for (int i = Props.Count - 1; i >= 0; --i)
+            if (!tree.Summons.Contains((Props[i].Clip, Props[i].Start)))
+                Props.RemoveAt(i);
         PumpProps(engine);
         if (OwnerSpeed == 0f)
             FreezeVfx(engine);
         if (Frame < ResyncFrames)
             return true;
-        if (AllowFire && Frame < PropWaitFrames && Props.Exists(p => !p.Seeked))
+        bool waiting = AllowFire && Props.Exists(p => !p.Seeked);
+        if (waiting && Frame < PropWaitFrames)
             return true;
-        int released = engine.ReleaseOrphans(VfxBefore, engine.VfxHandles(tree));
+        // Effects created before a late prop attached have the wrong origin.
+        // At the end of the normal resync window the game has placed the prop.
+        // Rebuild the held frame once, keeping both sets of handles for cleanup.
+        if (AllowFire && !waiting && OwnerSpeed == 0f && TimelineState.Of(Root).Speed == 0f
+            && (tree.Vfx.Count != 0 || tree.AsyncVfx.Count != 0)
+            && Props.Exists(p => p.Fired && p.Timeline != 0 && p.Synced.Count != 0))
+        {
+            AllowFire = false;
+            if (engine.Seek(Character, Root, TimelineState.Of(Root).Clock, this, restart: true) == null)
+                return true;
+        }
+        int released = engine.ReleaseOrphans(_priorEffects, engine.VfxHandles(tree));
         if (released > 0)
             Log = $"released {released} orphaned VFX instance(s)";
         return false;

@@ -32,7 +32,7 @@ public sealed partial class DebugBridge
     /// </summary>
     private void StartKeyMessages(VirtualKey[] keys, int frames)
     {
-        if (_messageFrames > 0 || keys.Length == 0)
+        if (_messageKeys.Length > 0)
             return;
         _messageKeys = keys;
         _messageFrames = frames;
@@ -44,17 +44,18 @@ public sealed partial class DebugBridge
     /// unloading Poser in the middle of a hold would leave the keys down in the game.</summary>
     private void StopKeyMessages()
     {
-        if (_messageFrames == 0)
+        if (_messageKeys.Length == 0)
             return;
         nint window = Process.GetCurrentProcess().MainWindowHandle;
         foreach (var key in _messageKeys.Reverse())
             PostKey(window, key, down: false, repeat: false);
-        _messageFrames = 0;
+        _messageKeys = [];
         _framework.Update -= AdvanceKeyMessages;
     }
 
     private void AdvanceKeyMessages(IFramework framework)
     {
+        if (_messageKeys.Length == 0) return;
         nint window = Process.GetCurrentProcess().MainWindowHandle;
         if (_messageFrame == 0)
         {

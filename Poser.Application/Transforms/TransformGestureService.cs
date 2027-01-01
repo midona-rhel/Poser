@@ -26,7 +26,7 @@ public sealed record BeginTransformGesture(
 /// when a gesture fails, and records undo steps.
 /// Every caller runs on the game's main thread, one call at a time.
 /// </summary>
-public sealed class TransformGestureService : IDisposable, IUndoRunner
+public sealed class TransformGestureService : IDisposable
 {
     private readonly SceneSession _scene;
     private readonly ITransformRuntimePort _runtime;
@@ -390,6 +390,23 @@ public sealed class TransformGestureService : IDisposable, IUndoRunner
         return GestureResult.Ok(gestureId);
     }
 
+    /// <summary>Try to restore the current drag once. A failed restore and its
+    /// history callback belong to the session that is ending.</summary>
+    public void EndSession()
+    {
+        if (_active is { } active)
+            CancelActive(active);
+        ForgetRecovery();
+        History.Clear();
+    }
+
+    private void ForgetRecovery()
+    {
+        PendingRecovery = null;
+        _recoveryCompleted = null;
+        _recoveryRemap = false;
+    }
+
     public GestureResult Cancel(TransformGestureId gestureId)
     {
         if (!TryCompleteRecovery() && PendingRecovery is { } pending)
@@ -416,63 +433,6 @@ public sealed class TransformGestureService : IDisposable, IUndoRunner
             return;
         }
         CancelActive(active);
-    }
-
-    /// <summary>
-    /// Runs the undo or redo of the step <see cref="UndoJournal"/> picked, and
-    /// moves the step to the other list only if it worked. A step that fails
-    /// stays, so it can be tried again. The journal has already retried any
-    /// restore that was still waiting.
-    /// Undo and redo wait for a drag to end: the drag's undo step is recorded
-    /// on release with the values its bones had when it started, so an undo
-    /// run under it would come back when the drag is undone, with its step
-    /// already gone from history.
-    /// </summary>
-    public HistoryRunResult Run(HistoryEntry entry, bool undo, SelectionId? entity)
-    {
-        var verb = undo ? "undo" : "redo";
-        if (_active != null) return new(GestureResult.Fail($"Cancel the active gesture before {verb}."), false);
-        Action commit = undo
-            ? () => History.CommitUndo(entry, entity)
-            : () => History.CommitRedo(entry, entity);
-        if (entry is InverseEntry inverse)
-            return new(RunLifecycle(undo ? inverse.Undo : inverse.Redo,
-                $"Could not {verb} {inverse.Description.ToLowerInvariant()}.",
-                commit, inverse.FailureDetail), true);
-        return new(RestorePatch((TransformPatch)entry, undo, commit), true);
-    }
-
-    /// <summary>
-    /// Runs the undo or redo of a step that carries its own undo and redo
-    /// actions, and moves the step only if the action worked. A step that fails
-    /// stays, so it can be tried again.
-    /// </summary>
-    private static GestureResult RunLifecycle(
-        Func<bool> act, string failure, Action commit, Func<string?>? failureDetail = null)
-    {
-        bool landed;
-        try
-        {
-            landed = act();
-        }
-        catch (Exception exception)
-        {
-            return GestureResult.Fail($"{failure} {exception.Message}");
-        }
-        if (!landed)
-            return GestureResult.Fail(failureDetail?.Invoke() ?? failure);
-        commit();
-        return GestureResult.Ok();
-    }
-
-    /// <summary>Starts a step that takes several frames. Waits for a drag to
-    /// end, for the same reason as <see cref="Run"/>.</summary>
-    public HistoryRunResult Replay(JournalStep step, bool before, SelectionId? entity)
-    {
-        if (_active != null) return new(GestureResult.Fail("Cancel the active gesture before undo or redo."), false);
-        return new(RunLifecycle(before ? step.Undo : step.Redo,
-            $"Could not {(before ? "undo" : "redo")} {step.Description.ToLowerInvariant()}.",
-            () => { }, step.FailureDetail), true);
     }
 
     public GestureResult RunValueTransition(Action action)
@@ -524,7 +484,7 @@ public sealed class TransformGestureService : IDisposable, IUndoRunner
         return recovery;
     }
 
-    private GestureResult RestorePatch(TransformPatch patch, bool before, Action commit)
+    internal GestureResult RestorePatch(TransformPatch patch, bool before, Action commit)
     {
         // A redraw can replace the bones during an undo, just as during a drag.
         // A restore left waiting is retried on the same bones of the redrawn body.
@@ -542,11 +502,7 @@ public sealed class TransformGestureService : IDisposable, IUndoRunner
         // restoring. The step fails and stays in history, to be tried on the
         // redrawn body.
         if (recovery.Attempts.All(attempt => attempt.Status == TransformPortStatus.StaleTarget))
-        {
-            PendingRecovery = null;
-            _recoveryCompleted = null;
-            _recoveryRemap = false;
-        }
+            ForgetRecovery();
         return RecoveryResult(recovery);
     }
 

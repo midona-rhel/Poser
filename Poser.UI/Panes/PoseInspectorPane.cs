@@ -37,19 +37,19 @@ using static Poser.UI.Widgets.TransformGridWidgets;
 
 namespace Poser.UI;
 
-/// <summary>Renders Inspector rail and workspace pose controls.</summary>
+/// <summary>Draws the Inspector and its pose controls.</summary>
 public partial class PoseInspectorPane : IDisposable
 {
     private readonly IPoseInteraction _interaction;
     private readonly Application.Posing.IIkConfigurationPort _ikPort;
-    private readonly IIkBake _ikBake;
+    private readonly IkCommands _ikCommands;
     private readonly ITransformEditing _transformEditing;
     private readonly IPoseCommands _poseCommands;
     private readonly IActorResetControl _actorReset;
     private readonly IGazeControl _gazeValues;
     private readonly EditorState _editorState;
-    private readonly SelectionScope _selection;
-    private readonly SelectionScope _workspaceSelection;
+    private readonly CurrentSelection _selection;
+    private readonly CurrentSelection _workspaceSelection;
     private readonly SceneSession _scene;
     private readonly global::Poser.Application.Scene.SceneGroups _groups;
     private readonly GroupTransformCoordinator _groupCoordinator;
@@ -59,23 +59,16 @@ public partial class PoseInspectorPane : IDisposable
     private readonly ParentingSection _parentingSection;
     private bool _openParenting = true;
 
-    public Func<int, Vector2, bool>? DrawMapInline;
-    public Func<bool>? HasHumanoidMap;
-
     // The Expression workspace supplies this window's picker row.
     public Action<FormScope, ActorId>? DrawExpressionRow;
-
-    public Func<bool>? GetMapMirror;
-    public Action<bool>? SetMapMirror;
 
     // Swaps displayed X and Y rotation columns.
     public Func<bool>? GetSwapRotationXY;
 
-    private int _poseView = 2;
-
     private BoneMatrixViewModel? _matrixVm;
     private string _matrixFilter = "";
     private ulong _matrixRevision;
+    private bool _matrixShowNsfw;
     // A different skeleton empties the bone list cache.
     private SkeletonId? _matrixSkeletonId;
 
@@ -90,7 +83,6 @@ public partial class PoseInspectorPane : IDisposable
     private readonly TransformClipboard _transformClipboard;
     private readonly BonePick _bonePick;
     private readonly FrameProfiler _profiler;
-    private string? _transformClipboardNote;
     private Transform? _dragStart;
     private Transform? _cleanDisplayedCurrent;
     private TransformGestureId? _cleanGesture;
@@ -120,17 +112,13 @@ public partial class PoseInspectorPane : IDisposable
         }
     }
 
-    private bool _openTranslation = true;
-    private bool _openIk;
-    private bool _openActorIk;
-    private bool _openSurfaceActorIk;
+    private bool _openIk = true;
+    private bool _openActorIk = true;
     private bool _openPose = true;
 
-    // The rail and the workspace open and close their sections separately.
     private bool _openSurfaceExpression = true;
     private bool _openSurfaceGaze = true;
     private readonly List<ActorId> _gazeCandidates = new();
-    private bool _openSurfacePose = true;
 
     // Reuse gaze picker buffers across frames.
     private readonly List<Domain.Scene.ActorDescriptor> _gazeOthers = new();
@@ -157,7 +145,7 @@ public partial class PoseInspectorPane : IDisposable
     /// <summary>For an IK target in Bone mode: the actor whose bones the list
     /// shows, the picker, and the choices. The window that shows this pane builds
     /// the choices: the same grouped bone list the camera's tracking picker uses.</summary>
-    private global::Poser.Domain.Identity.ActorId? _ikBoneActor;
+    private (TransformTargetId Target, bool Fabrik, global::Poser.Domain.Identity.ActorId? Actor)? _ikBoneFilter;
     private readonly SearchPicker<global::Poser.UI.BoneChoice> _ikBonePicker =
         new("ik-bone-target");
     private IReadOnlyList<global::Poser.UI.BoneChoice> _ikBoneChoices =
@@ -202,7 +190,7 @@ public partial class PoseInspectorPane : IDisposable
         IViewportReads viewport,
         ExpressionInspectorSection expressionSection,
         Application.Posing.IIkConfigurationPort ikPort,
-        IIkBake ikBake,
+        IkCommands ikCommands,
         CameraPane cameraPane,
         OverlayPane overlayPane,
         SkeletonOverlayPresentation overlayPresentation,
@@ -226,7 +214,7 @@ public partial class PoseInspectorPane : IDisposable
         _notices = notices;
         _placement = placement;
         _ikPort = ikPort;
-        _ikBake = ikBake;
+        _ikCommands = ikCommands;
         _cameraPane = cameraPane;
         _overlayPane = overlayPane;
         _properties = properties;
@@ -249,7 +237,6 @@ public partial class PoseInspectorPane : IDisposable
     private readonly SkeletonOverlayPresentation _overlayPresentation;
     private readonly UserNotices _notices;
     private readonly ISelectionPlacement _placement;
-    private bool _openCameraTracking = true;
 
     // Which transforms the selection edits, worked out again only when the
     // selection, the scene or the groups change.
@@ -358,53 +345,13 @@ public partial class PoseInspectorPane : IDisposable
                 AppShellView.CancelAxisEdit();
         }
         _primary = primary;
-        _selectionSnapshot = selected.ToArray();
-    }
-
-    public void Draw(Vector2 origin, Vector2 size)
-    {
-        RefreshSelection();
-        _viewport.RequestBoneSnapshot();
-        using var profile = _profiler.Scope("Workspace · Pose");
-        float s = ImGuiHelpers.GlobalScale;
-        var dl = ImGui.GetWindowDrawList();
-        var cursor = origin;
-
-        // The selected actor can lose its skeleton during a redraw.
-        var surfaceSkeleton = PrimarySkeletonDescriptor();
-        if (surfaceSkeleton != null)
-        {
-            cursor.Y += DrawPoseSurface(
-                dl,
-                cursor,
-                size,
-                s,
-                surfaceSkeleton);
-        }
-        else
-        {
-            ImGui.SetCursorScreenPos(
-                origin + new Vector2(
-                    0f,
-                    ActiveTheme.Spacing.Four * s));
-            Text(
-                "Select an actor or bone in the sidebar.",
-                new TextStyle
-                {
-                    Size = ActiveTheme.Typography.LabelSize,
-                    Color = ActiveTheme.FormHint,
-                });
-            cursor.Y +=
-                ActiveTheme.Controls.FormRowHeight * s;
-        }
-        ImGui.SetCursorScreenPos(new Vector2(origin.X, cursor.Y));
+        if (selectionChanged) _selectionSnapshot = selected.ToArray();
     }
 
     private string ActorLabel(ActorId id) =>
         _scene.Snapshot.FindActor(id) is { } actor ? ActorNames.Display(_configuration, actor) : "";
 
-    /// <summary>The camera the rail's rotation ball edits; null when the
-    /// selection is not a camera.</summary>
+    /// <summary>The rotation ball edits this camera when a camera is selected.</summary>
     public Application.Presentation.CameraReading? BallCamera() =>
         IsCameraSelection ? _cameraPane.BallCamera() : null;
 
@@ -595,269 +542,6 @@ public partial class PoseInspectorPane : IDisposable
             ImGui.SetCursorScreenPos(new Vector2(_originX, _cursor.Y));
     }
 
-    public void DrawRailSections(Vector2 origin, float width)
-    {
-        using var profile = _profiler.Scope("Rail · sections");
-        // The rail's bone rows read the copy of the bones Poser takes each
-        // frame, once the game has finished the pose.
-        _viewport.RequestBoneSnapshot();
-        // The drag checks run even when the Translation section is closed.
-        UpdateGestureGuards();
-
-        var stack = new SectionStack("pose-rail", origin, width);
-
-        if (_primary == null)
-        {
-            stack.Finish();
-            return;
-        }
-
-        if (IsMultiEntitySelection)
-        {
-            stack.Section(
-                "translation",
-                "",
-                _openTranslation,
-                next => _openTranslation = next,
-                DrawTransform,
-                divider: false);
-            stack.Finish();
-            return;
-        }
-
-        if (_primary is { Kind: SceneEntityKind.Camera })
-        {
-            if (_cameraPane.HasRailCamera)
-            {
-                stack.Section(
-                    "translation",
-                    "",
-                    _openTranslation,
-                    next => _openTranslation = next,
-                    _cameraPane.DrawRailTranslation,
-                    divider: false);
-                stack.Section(
-                    "camera-tracking",
-                    "Tracking",
-                    _openCameraTracking,
-                    next => _openCameraTracking = next,
-                    _cameraPane.DrawRailTracking);
-            }
-            stack.Finish();
-            return;
-        }
-
-        // Overlay placement uses screen coordinates.
-        if (IsOverlaySelection)
-        {
-            if (_overlayPane.HasRailNode)
-                stack.Section(
-                    "overlay-placement",
-                    "Placement",
-                    _openTranslation,
-                    next => _openTranslation = next,
-                    _overlayPane.DrawRailPlacement,
-                    divider: false);
-            stack.Finish();
-            return;
-        }
-
-        // Gaze points have no actor transform rows.
-        if (_primary is not { Kind: SceneEntityKind.GazeTarget })
-            stack.Section(
-                "translation",
-                "",
-                _openTranslation,
-                next => _openTranslation = next,
-                DrawTransform,
-                divider: false);
-
-        if (_primary is { } parentable && _parentingSection.Supports(parentable))
-            stack.Section("parenting", "Parenting", _openParenting, next => _openParenting = next,
-                form => _parentingSection.Draw(form, parentable));
-
-        if (_primary is { Kind: SceneEntityKind.Bone, Bone: { } railBone })
-        {
-            // Bones with no parent to bend, and virtual bones, have no IK.
-            if (_ikPort.Get(TransformTargetId.ForBone(railBone)) is { } ikConfig)
-                stack.Section(
-                    "ik",
-                    "IK",
-                    _openIk,
-                    next => _openIk = next,
-                    form => DrawIk(form, railBone, ikConfig));
-        }
-        else if (_primary is
-                 { Kind: SceneEntityKind.Actor or SceneEntityKind.GazeTarget })
-        {
-            var skeleton = PrimarySkeletonDescriptor();
-            if (skeleton != null)
-            {
-                stack.Section(
-                    "pose",
-                    "Pose",
-                    _openPose,
-                    next => _openPose = next,
-                    form => DrawPoseActions(form, skeleton, wide: false));
-                stack.Section(
-                    "actor-ik",
-                    "IK",
-                    _openActorIk,
-                    next => _openActorIk = next,
-                    form => DrawActorIk(form, skeleton.Id.Actor));
-            }
-        }
-
-        stack.Finish();
-    }
-
-    private float DrawPoseSurface(
-        ImDrawListPtr dl,
-        Vector2 cursor,
-        Vector2 size,
-        float s,
-        SkeletonDescriptor skeleton)
-    {
-        float tabsHeightPx = AppShellView.ToolbarHeight;
-        float width = size.X;
-        float height = Math.Max(size.Y, (tabsHeightPx + 1f) * s);
-        float tabsHeight = tabsHeightPx * s;
-        float bodyHeight = Math.Max(1f, height - tabsHeight);
-
-        float segmentedHeightPx =
-            ActiveTheme.Controls.NavigationHeight;
-        ImGui.SetCursorScreenPos(cursor + new Vector2(
-            0f,
-            (tabsHeightPx - segmentedHeightPx) * 0.5f * s));
-        bool humanoid = HasHumanoidMap!();
-        if (!humanoid && _poseView == 1) _poseView = 0;
-        int visibleView = !humanoid && _poseView > 1 ? _poseView - 1 : _poseView;
-        SegmentedControl(
-            "##pose-surface",
-            humanoid ? new[] { "Body", "Face", "Matrix", "3D", "Expression", "Other" }
-                : new[] { "Bones", "Matrix", "3D", "Expression", "Other" },
-            visibleView,
-            selected => _poseView = !humanoid && selected > 0 ? selected + 1 : selected,
-            alignFirstTabToCursor: true);
-
-        if (humanoid && _poseView is 0 or 1)
-        {
-            bool swapped = GetMapMirror!();
-            ActionBar(
-                "pose-surface-mirror",
-                cursor,
-                new Vector2(
-                    width + AppShellView.ScrollbarWidth * s,
-                    tabsHeight),
-                _ => { },
-                right => right.Switch(
-                    "Mirror",
-                    swapped,
-                    next => SetMapMirror!(next),
-                    "Swap left and right on the body and face maps"),
-                ActionBarSeparator.None);
-        }
-        else if (_poseView == 3)
-        {
-            var resetStyle = ControlStyle.Workspace;
-            var resetSize =
-                MeasureButton("Reset View", resetStyle);
-            ImGui.SetCursorScreenPos(new Vector2(
-                cursor.X + width + AppShellView.ScrollbarWidth * s
-                    - resetSize.X,
-                cursor.Y + (tabsHeight - resetSize.Y) * 0.5f));
-            Button(
-                "Reset View",
-                Reset3DCamera,
-                style: resetStyle,
-                help: "Reset the 3D view's angle, zoom, and pan",
-                id: "pose-3d-reset");
-        }
-
-        float shellLeft =
-            cursor.X - AppShellView.MainHorizontalPadding * s;
-        float shellWidth = width
-            + (AppShellView.MainHorizontalPadding * 2f
-                + AppShellView.ScrollbarWidth) * s;
-        dl.AddRectFilled(
-            new Vector2(
-                shellLeft,
-                cursor.Y + tabsHeight - 1f * s),
-            new Vector2(
-                shellLeft + shellWidth,
-                cursor.Y + tabsHeight),
-            ImGui.ColorConvertFloat4ToU32(
-                ColorEx.ApplyAlpha(
-                    ActiveTheme.FormSeparator)));
-
-        var bodyOrigin = new Vector2(cursor.X, cursor.Y + tabsHeight);
-        ImGui.SetCursorScreenPos(bodyOrigin);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        float bodyContentHeight = bodyHeight;
-        var bodyFlags =
-            ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
-        if (ImGui.BeginChild("##pose-surface-content",
-                new Vector2(
-                    width
-                        + (AppShellView.MainHorizontalPadding
-                            + AppShellView.ScrollbarWidth) * s,
-                    bodyHeight),
-                false, bodyFlags))
-        {
-            var scrolledOrigin = ImGui.GetCursorScreenPos();
-            // Views that scroll also get the width of the window's scrollbar strip.
-            float surfaceWidth = _poseView switch
-            {
-                2 or 4 or 5 => width
-                    + (AppShellView.ScrollbarWidth
-                        + AppShellView.MainHorizontalPadding) * s,
-                3 => width + AppShellView.ScrollbarWidth * s,
-                _ => width,
-            };
-            bodyContentHeight = DrawPoseSurfaceContent(
-                ImGui.GetWindowDrawList(),
-                scrolledOrigin,
-                surfaceWidth,
-                bodyHeight,
-                s,
-                skeleton);
-        }
-        ImGui.EndChild();
-        ImGui.PopStyleVar();
-
-        return height;
-    }
-
-    private float DrawPoseSurfaceContent(
-        ImDrawListPtr dl,
-        Vector2 cursor,
-        float width,
-        float viewportHeight,
-        float s,
-        SkeletonDescriptor skeleton)
-    {
-        if (_poseView is 0 or 1)
-        {
-            ImGui.SetCursorScreenPos(cursor);
-            // The map needs the actor's body skeleton, which can be missing
-            // while a weapon bone is selected.
-            if (!DrawMapInline!(_poseView, new Vector2(width, viewportHeight)))
-                TextAt(new Vector2(cursor.X, cursor.Y + 8f * s), "Select an actor to use the map.", new TextStyle { Size = ActiveTheme.Typography.LabelSize, Color = ActiveTheme.FormHint });
-            return viewportHeight;
-        }
-
-        if (_poseView == 3)
-            return Draw3DView(dl, cursor, width, viewportHeight, skeleton, s);
-
-        if (_poseView == 4)
-            return DrawExpressionSurface(cursor, width, viewportHeight, s);
-
-        if (_poseView == 5)
-            return DrawActorSurface(cursor, width, viewportHeight, s, skeleton);
-
-        return DrawMatrixSurface(cursor, width, viewportHeight, s, skeleton);
-    }
-
     // The scrolling area takes the width it is given.
     private static bool SurfaceBand(
         Vector2 cursor,
@@ -882,95 +566,23 @@ public partial class PoseInspectorPane : IDisposable
         float s,
         Func<Vector2, float, float> body)
     {
-        var theme = ActiveTheme;
+        void DrawRows(Vector2 origin, Vector2 size)
+        {
+            float consumed = body(origin, size.X);
+            if (consumed <= 0f) return;
+            ImGui.SetCursorScreenPos(new Vector2(origin.X, origin.Y + consumed));
+            ImGui.Dummy(new Vector2(size.X, s));
+        }
+
+        if (InInspector)
+        {
+            InspectorLayout.Body(id, min, max - min, DrawRows);
+            return;
+        }
         ImGui.SetCursorScreenPos(min);
-        ScrollRegion(
-            id,
-            (max.X - min.X) / s,
-            (max.Y - min.Y) / s,
-            region =>
-            {
-                var origin = ImGui.GetCursorScreenPos();
-                float contentWidth = MathF.Max(
-                    0f, region.ContentWidth - theme.Page.Inset) * s;
-                float consumed = body(origin, contentWidth);
-                if (consumed <= 0f)
-                    return;
-                ImGui.SetCursorScreenPos(
-                    new Vector2(origin.X, origin.Y + consumed));
-                ImGui.Dummy(new Vector2(contentWidth, MathF.Max(1f, s)));
-            });
-    }
-
-    private float DrawExpressionSurface(
-        Vector2 cursor,
-        float width,
-        float viewportHeight,
-        float s)
-    {
-        if (!SurfaceBand(cursor, width, viewportHeight, s, out var min, out var max))
-            return viewportHeight;
-
-        InsetScrollSurface(
-            "##pose-expression-scroll", min, max, s,
-            (origin, contentWidth) =>
-                PageForm.Section(
-                    "pose-surface-expression",
-                    "Expression",
-                    origin,
-                    contentWidth,
-                    _openSurfaceExpression,
-                    next => _openSurfaceExpression = next,
-                    form => _expressionSection.Draw(
-                        form, OwningActorId(), paired: true,
-                        DrawExpressionRow),
-                    divider: false));
-        return viewportHeight;
-    }
-
-    private float DrawActorSurface(
-        Vector2 cursor,
-        float width,
-        float viewportHeight,
-        float s,
-        SkeletonDescriptor skeleton)
-    {
-        if (!SurfaceBand(cursor, width, viewportHeight, s, out var min, out var max))
-            return viewportHeight;
-
-        var actorId = skeleton.Id.Actor;
-        InsetScrollSurface(
-            "##pose-actor-scroll", min, max, s,
-            (origin, contentWidth) =>
-            {
-                var stack = new SectionStack(
-                    "pose-surface", origin, contentWidth);
-                // IK precedes the remaining actor pose sections.
-                stack.Section(
-                    "actor-ik",
-                    "IK",
-                    _openSurfaceActorIk,
-                    next => _openSurfaceActorIk = next,
-                    form => DrawActorIk(form, actorId),
-                    divider: stack.Any);
-                if (!_interaction.IsCreature(actorId))
-                    stack.Section(
-                        "gaze",
-                        "Gaze",
-                        _openSurfaceGaze,
-                        next => _openSurfaceGaze = next,
-                        form => DrawGaze(form, actorId, wide: true),
-                        divider: stack.Any);
-                stack.Section(
-                    "pose",
-                    "Pose",
-                    _openSurfacePose,
-                    next => _openSurfacePose = next,
-                    form => DrawPoseActions(form, skeleton, wide: true),
-                    divider: stack.Any);
-                return stack.Bottom - origin.Y;
-            });
-        return viewportHeight;
+        ScrollRegion(id, (max.X - min.X) / s, (max.Y - min.Y) / s, region =>
+            DrawRows(ImGui.GetCursorScreenPos(), new Vector2(
+                MathF.Max(0f, region.ContentWidth - ActiveTheme.Page.Inset) * s, max.Y - min.Y)));
     }
 
     private float DrawMatrixSurface(
@@ -1019,10 +631,12 @@ public partial class PoseInspectorPane : IDisposable
 
         if (_matrixVm == null ||
             _matrixRevision != _scene.Revision ||
+            _matrixShowNsfw != _configuration.Config.Display.ShowNsfwBones ||
             _matrixSkeletonId != matrixSkeleton.Id)
         {
+            _matrixShowNsfw = _configuration.Config.Display.ShowNsfwBones;
             _matrixVm = BoneMatrixBuilder.Build(
-                _configuration.Config.Display.ShowNsfwBones,
+                _matrixShowNsfw,
                 matrixSkeleton,
                 _workspaceSelection,
                 (id, additive, range) =>
@@ -1043,13 +657,7 @@ public partial class PoseInspectorPane : IDisposable
                         _workspaceSelection.Select(id);
                     }
                 },
-                (ids, additive) =>
-                {
-                    if (!additive)
-                        _workspaceSelection.Select(ids[0]);
-                    foreach (var id in ids.Skip(additive ? 0 : 1))
-                        _workspaceSelection.Add(id);
-                },
+                (ids, additive) => _workspaceSelection.SelectBones(ids, additive),
                 _matrixFilter);
             _matrixRevision = _scene.Revision;
             _matrixSkeletonId = matrixSkeleton.Id;
@@ -1070,8 +678,7 @@ public partial class PoseInspectorPane : IDisposable
         return viewportHeight;
     }
 
-    /// <summary>The Parenting bar at the bottom of the window, shown while
-    /// the Pose tab is open.</summary>
+    /// <summary>Draws the child propagation controls under the Pose and Bones views.</summary>
     internal void DrawParentingBar(
         Vector2 cursor,
         Vector2 size,
@@ -1116,13 +723,8 @@ public partial class PoseInspectorPane : IDisposable
                         },
                         help);
                 }
-                // Named in full, because a plain "Clear" in this bar looks
-                // like it clears the parenting checkboxes.
-                bar.Button(
-                    "Clear selection",
-                    _workspaceSelection.Clear,
-                    "Deselect everything");
             },
+            right => right.Button("Clear selection", _workspaceSelection.Clear, "Deselect everything"),
             separator: ActionBarSeparator.None);
     }
 
@@ -1143,9 +745,9 @@ public partial class PoseInspectorPane : IDisposable
     private float Draw3DView(ImDrawListPtr dl, Vector2 origin, float width, float height, SkeletonDescriptor skeleton, float s)
     {
         var camera = ActiveTheme.Pose3D;
-        float inset = ActiveTheme.Page.Inset * s;
-        var min = origin + new Vector2(inset, inset);
-        var max = origin + new Vector2(width, height) - new Vector2(inset, inset);
+        float inset = (InInspector ? ActiveTheme.Page.ActionGap : ActiveTheme.Page.Inset) * s;
+        var min = origin + new Vector2(InInspector ? 0f : inset, inset);
+        var max = origin + new Vector2(width, height) - new Vector2(InInspector ? 0f : inset, inset);
         if (max.X <= min.X || max.Y <= min.Y)
             return height;
         var canvasSize = max - min;
@@ -1291,6 +893,9 @@ public partial class PoseInspectorPane : IDisposable
 
 
     // Every axis row edits through the same single drag.
+    private bool IsCapsule => !IsMultiEntitySelection && _primary?.Overlay is { } id &&
+        _viewport.GetCollider(id)?.Shape == IkColliderShape.Capsule;
+
     private void DrawTransform(FormScope form)
     {
         using var profile = _profiler.Scope("Rail · TRANSLATION");
@@ -1298,8 +903,7 @@ public partial class PoseInspectorPane : IDisposable
         var pos = transform.Position;
         var euler = _dragEuler ?? PoseMath.QuaternionToEuler(transform.Rotation);
         var scale = transform.Scale;
-        bool capsule = !IsMultiEntitySelection && _primary?.Overlay is { } capsuleId &&
-            _viewport.GetCollider(capsuleId)?.Shape == IkColliderShape.Capsule;
+        bool capsule = IsCapsule;
 
         void Apply(Vector3 next, DomainOperation operation)
         {
@@ -1473,48 +1077,6 @@ public partial class PoseInspectorPane : IDisposable
             form.Number("Endcap spacing", stem, next => Dimensions(radius, next), dragSpeed, "0.000",
                 disabled: !canEdit, onCommit: Commit, fill: true);
         }
-        DrawTransformClipboard(form, transform, canEdit);
-    }
-
-    private void DrawTransformClipboard(
-        FormScope form,
-        Transform current,
-        bool canEdit)
-    {
-        if (_selection.Selected.Count != 1 || EffectiveSelection()?.Primary is not
-            { Kind: TransformTargetKind.Actor } target)
-            return;
-
-        form.Actions("Transform", actions =>
-        {
-            actions.Button(
-                "Copy",
-                () =>
-                {
-                    _transformClipboard.Copied = current;
-                    _transformClipboardNote = null;
-                },
-                help: "Copy this actor's position, rotation and scale");
-            actions.Button(
-                "Paste",
-                () =>
-                {
-                    var copied = _transformClipboard.Copied!.Value;
-                    var written = _transformEditing.SetAbsolute(
-                        target,
-                        new Domain.Transforms.PoseTransform(
-                            copied.Position, copied.Rotation, copied.Scale),
-                        "Paste transform");
-                    _transformClipboardNote =
-                        written.Success ? null : written.Detail;
-                },
-                disabled: !canEdit || _transformClipboard.Copied == null,
-                help: _transformClipboard.Copied == null
-                    ? "Nothing has been copied yet"
-                    : "Write the copied position, rotation and scale onto this actor");
-        });
-        if (_transformClipboardNote is { } note)
-            form.Status(note);
     }
 
     private bool _gazeActorUnavailableNote;
@@ -1523,10 +1085,9 @@ public partial class PoseInspectorPane : IDisposable
     // for that actor.
     private (ActorId Actor, string Text)? _gazeRefusal;
 
-    private void DrawGaze(FormScope form, ActorId actor, bool wide)
+    private void DrawGaze(FormScope form, ActorId actor)
     {
-        using var profile = _profiler.Scope(
-            wide ? "Surface · GAZE" : "Rail · GAZE");
+        using var profile = _profiler.Scope("Gaze");
         if (!_gazeValues.IsAvailable)
         {
             form.Status($"Gaze unavailable: {_gazeValues.UnavailableDetail}");
@@ -1590,11 +1151,6 @@ public partial class PoseInspectorPane : IDisposable
                 return;
             if (current == GazeTargetMode.Position)
                 _workspaceSelection.Select(SelectionId.ForGazeTarget(actor));
-            else if (previous == GazeTargetMode.Position &&
-                     _workspaceSelection.Primary is
-                         { Kind: SceneEntityKind.GazeTarget } stranded &&
-                     stranded.ActorLineage == actor.LogicalId)
-                _workspaceSelection.Select(SelectionId.ForActor(actor));
         }
 
         (string[] Items, int Selected) TargetItems()
@@ -1622,35 +1178,11 @@ public partial class PoseInspectorPane : IDisposable
             }
         }
 
-        const string atHelp = "Choose which actor this one looks at";
-        form.Custom("Mode", ActiveTheme.Controls.WorkspaceHeight, row =>
-        {
-            var theme = ActiveTheme;
-            float gap = theme.Page.ActionGap * row.Scale;
-            float atWidth = wide
-                ? MeasureText("At", new TextStyle
-                    { Size = theme.Typography.LabelSize, Weight = FontWeight.Regular }).X
-                : 0f;
-            // The two choices share the row.
-            float choiceWidth = MathF.Max(1f,
-                (row.ControlWidth - atWidth - gap * (wide ? 2f : 0f))
-                / (wide ? 2f : 1f) / row.Scale);
-            ActionBar("gaze-mode-row", row.ControlOrigin,
-                new Vector2(row.ControlWidth, ActiveTheme.Controls.WorkspaceHeight * row.Scale),
-                actions =>
-                {
-                    actions.Dropdown("Mode", GazeModeOptions, ModeIndex(), PickMode,
-                        style: ControlStyle.Workspace with { Width = UiWidth.Fixed(choiceWidth) });
-                    if (wide)
-                    {
-                        var (items, selected) = TargetItems();
-                        actions.Label("At");
-                        actions.Dropdown("At", items, selected, PickTarget, help: atHelp,
-                            disabled: state.Settings.Mode != GazeTargetMode.Entity || others.Count == 0,
-                            style: ControlStyle.Workspace with { Width = UiWidth.Fixed(choiceWidth) });
-                    }
-                }, separator: ActionBarSeparator.None);
-        });
+        var (items, selected) = TargetItems();
+        form.Pair("Mode", cell => cell.Dropdown("##gaze-mode", GazeModeOptions, ModeIndex(), PickMode),
+            "At", cell => cell.Dropdown("##gaze-at", items, selected, PickTarget,
+                disabled: state.Settings.Mode != GazeTargetMode.Entity || others.Count == 0,
+                help: "Choose which actor this one looks at"));
 
         if (_gazeActorUnavailableNote && others.Count == 0)
             form.Status("Actor mode needs another actor in the scene.");
@@ -1680,27 +1212,13 @@ public partial class PoseInspectorPane : IDisposable
         if (_gazeRefusal is { } refusal && refusal.Actor == actor)
             form.Status(refusal.Text);
 
-        DrawGazeParts(form, actor, state, wide, Record);
-
-        if (!wide)
-        {
-            var (items, selected) = TargetItems();
-            form.Dropdown(
-                "At",
-                items,
-                selected,
-                PickTarget,
-                help: atHelp,
-                disabled: state.Settings.Mode != GazeTargetMode.Entity
-                    || others.Count == 0);
-        }
+        DrawGazeParts(form, actor, state, Record);
     }
 
     private void DrawGazeParts(
         FormScope form,
         ActorId actor,
         GazeReading state,
-        bool wide,
         Action<Outcome> record)
     {
         bool off = state.Settings.Mode == GazeTargetMode.None;
@@ -1802,155 +1320,38 @@ public partial class PoseInspectorPane : IDisposable
                 "0.000",
                 help: "The world point this part looks at",
                 disabled: !enabled,
-                fullWidth: !wide,
+                fullWidth: InInspector,
                 actions: actions =>
                 {
                     PointIcon(actions, label, part, enabled);
                     CameraIcon(actions, label, part, enabled);
                 });
 
-        if (wide)
+        form.Actions("Parts", actions =>
         {
-            form.Actions("Parts", actions =>
+            foreach (var (label, part) in GazePartChips)
             {
-                foreach (var (label, part) in GazePartChips)
-                {
-                    var flag = part;
-                    bool enabled = !off && state.Settings.TargetType.HasFlag(flag);
-                    // The part buttons share the row equally.
-                    actions.Button(
-                        label,
-                        () => SetPart(flag, !enabled),
-                        style: ControlStyle.Workspace with
-                        { Width = UiWidth.Fill },
-                        disabled: off,
-                        variant: enabled
-                            ? ButtonVariant.Primary
-                            : ButtonVariant.Secondary,
-                        help: off
-                            ? "Choose a gaze mode to control this part"
-                            : "Let this part follow the gaze target");
-                    LockIcon(actions, label, flag, enabled);
-                }
-            });
-            if (point)
-                foreach (var (label, part) in GazePartChips)
-                    PointRow(label, part, state.Settings.TargetType.HasFlag(part));
-            return;
-        }
-
-        foreach (var (label, part) in GazePartChips)
-        {
-            var flag = part;
-            bool enabled = !off && state.Settings.TargetType.HasFlag(flag);
-            form.SwitchActions(
-                label,
-                enabled,
-                next => SetPart(flag, next),
-                actions => LockIcon(actions, label, flag, enabled),
-                disabled: off,
-                help: off
-                    ? "Choose a gaze mode to control this part"
-                    : "Let this part follow the gaze target");
-            if (point)
-                PointRow(label, flag, enabled);
-        }
-    }
-
-    /// <summary>The last bake message sent to the notices, so a failure that
-    /// stays on the bake is reported only once.</summary>
-    private string? _forwardedBakeNote;
-
-    /// <summary>A bake fails a few frames after the click, when the game next
-    /// updates the pose. Its message is shown as a notice, not as text in the panel.</summary>
-    private void ForwardBakeNote()
-    {
-        var text = _ikBake.Note?.Text;
-        if (text == _forwardedBakeNote)
-            return;
-        _forwardedBakeNote = text;
-        if (text != null && text.StartsWith("Bake:", StringComparison.Ordinal))
-            _notices.Report(Outcome.Fail(text["Bake:".Length..].TrimStart()), "Bake");
-    }
-
-    private void DrawIkChainList(
-        FormScope form,
-        BoneId selected,
-        TransformTargetId selectedTarget)
-    {
-        var chains = ActorIkChains(selected);
-        if (chains.Count <= 1)
-            return;
-
-        int armedCount = chains.Count(chain => _ikPort.Get(chain)?.Enabled == true);
-        form.Actions(
-            $"Chains ({armedCount}/{chains.Count} live)",
-            actions =>
-            {
+                var flag = part;
+                bool enabled = !off && state.Settings.TargetType.HasFlag(flag);
+                // The part buttons share the row equally.
                 actions.Button(
-                    "Enable all",
-                    () => SetEveryChain(chains, true),
-                    disabled: armedCount == chains.Count,
-                    help: "Turn Live IK on for every limb this actor has");
-                actions.Button(
-                    "Disable all",
-                    () => SetEveryChain(chains, false),
-                    disabled: armedCount == 0,
-                    help: "Turn Live IK off for every limb this actor has");
-            },
-            help: SelectedChainLabel(chains, selectedTarget));
-    }
-
-    private void SetEveryChain(
-        IReadOnlyList<TransformTargetId> chains,
-        bool enabled)
-    {
-        foreach (var chain in chains)
-        {
-            // Each chain keeps its own configuration.
-            if (_ikPort.Get(chain) is { } chainConfig &&
-                chainConfig.Enabled != enabled)
-                _ikPort.Set(chain, chainConfig with { Enabled = enabled });
-        }
-    }
-
-    private string SelectedChainLabel(
-        IReadOnlyList<TransformTargetId> chains,
-        TransformTargetId selectedTarget) =>
-        chains.Contains(selectedTarget) && selectedTarget.Bone is { } bone
-            ? "Editing " +
-              Domain.Posing.BoneInfo.BoneInfoService.GetDisplayName(bone.CanonicalName) +
-              " below"
-            : "Live IK across every limb of this actor";
-
-    private IReadOnlyList<TransformTargetId> ActorIkChains(BoneId owner) =>
-        ActorIkChains(owner.Skeleton.Actor);
-
-    private IReadOnlyList<TransformTargetId> ActorIkChains(ActorId owner)
-    {
-        var chains = new List<TransformTargetId>();
-        foreach (var actor in _scene.Snapshot.Actors)
-        {
-            if (actor.Id.LogicalId != owner.LogicalId)
-                continue;
-            foreach (var endpoint in Domain.Posing.IkChains.SupportedEndpoints)
-            foreach (var skeleton in actor.Skeletons)
-            foreach (var descriptor in skeleton.Bones)
-            {
-                if (!string.Equals(
-                        descriptor.Id.CanonicalName,
-                        endpoint,
-                        StringComparison.Ordinal))
-                    continue;
-                var target = TransformTargetId.ForBone(descriptor.Id);
-                if (!chains.Contains(target) && _ikPort.IsSupported(target))
-                    chains.Add(target);
+                    label,
+                    () => SetPart(flag, !enabled),
+                    style: ControlStyle.Workspace with
+                    { Width = UiWidth.Fill },
+                    disabled: off,
+                    variant: enabled
+                        ? ButtonVariant.Primary
+                        : ButtonVariant.Secondary,
+                    help: off
+                        ? "Choose a gaze mode to control this part"
+                        : "Let this part follow the gaze target");
+                LockIcon(actions, label, flag, enabled);
             }
-
-            break;
-        }
-
-        return chains;
+        });
+        if (point)
+            foreach (var (label, part) in GazePartChips)
+                PointRow(label, part, state.Settings.TargetType.HasFlag(part));
     }
 
     /// <summary>The rows for Bone mode: which actor, and which bone, chosen from
@@ -1968,7 +1369,8 @@ public partial class PoseInspectorPane : IDisposable
         // The dropdown starts with Any actor. The bone list needs an actor
         // chosen; picking in the view is limited to the chosen actor, or open
         // to every actor with Any actor.
-        var shownActor = _ikBoneActor ?? current?.Skeleton.Actor;
+        var shownActor = _ikBoneFilter is { } filter && filter.Target == ikTarget && filter.Fabrik == fabrik
+            ? filter.Actor : current?.Skeleton.Actor;
         int actorIndex = -1;
         var names = new string[actors.Count + 1];
         names[0] = "Any actor";
@@ -1982,7 +1384,7 @@ public partial class PoseInspectorPane : IDisposable
             "Actor",
             names,
             actorIndex + 1,
-            next => _ikBoneActor = next == 0 ? null : actors[next - 1].Id,
+            next => _ikBoneFilter = (ikTarget, fabrik, next == 0 ? null : actors[next - 1].Id),
             help: "Whose bone to follow; Any actor lets the pick in the view choose");
         var actorDescriptor = actorIndex >= 0 ? actors[actorIndex] : null;
         string boneLabel = current is { } picked
@@ -1996,7 +1398,7 @@ public partial class PoseInspectorPane : IDisposable
                 : _ikPort.SetBoneTarget(ikTarget, bone);
             if (!_notices.Report(result, "IK ▸ Bone"))
                 return;
-            _ikBoneActor = bone.Skeleton.Actor;
+            _ikBoneFilter = (ikTarget, fabrik, bone.Skeleton.Actor);
             _targetPicking = null;
         }
         form.Actions("Bone", actions =>
@@ -2021,10 +1423,7 @@ public partial class PoseInspectorPane : IDisposable
                 },
                 disabled: actorDescriptor == null,
                 help: "Pick the bone from a list");
-            actions.IconButton(
-                TablerIcon.Crosshair,
-                () => _bonePick.Begin(
-                    multi: false, Aim, onlyActor: actorDescriptor?.Id),
+            _bonePick.Button(actions, this, ikTarget.ToSelectionId(), multi: false, Aim, onlyActor: actorDescriptor?.Id,
                 help: actorDescriptor == null
                     ? "Pick the bone in the view"
                     : "Pick the bone in the view on this actor");
@@ -2117,38 +1516,34 @@ public partial class PoseInspectorPane : IDisposable
         }
 
         bool armed = config.Enabled;
-        bool canBake = armed && _ikBake.CanBake(ikTarget);
+        bool canBake = armed && _ikCommands.CanBake(ikTarget);
 
-        DrawIkChainList(form, boneId, ikTarget);
-
-        form.Switch(
+        form.SwitchActions(
             "Live IK",
             armed,
-            next => Apply(config with { Enabled = next }, "Live IK"));
-        form.Actions(string.Empty, actions =>
+            next => Apply(config with { Enabled = next }, "Live IK"), actions =>
         {
             actions.Button(
                 "Reset",
                 () =>
                 {
-                    _ikPort.ResetDefaults(ikTarget);
+                    _notices.Report(_ikPort.ResetDefaults(ikTarget), "Reset", refusal: true);
                     config = _ikPort.Get(ikTarget)!;
                 });
             actions.Button(
                 "Bake",
                 () =>
                 {
-                    _notices.Report(_ikBake.Begin(ikTarget).Outcome, "Bake");
+                    _notices.Report(_ikCommands.Bake([ikTarget]), "Bake", refusal: true);
                     config = _ikPort.Get(ikTarget)!;
                 },
                 disabled: !canBake);
         });
-        ForwardBakeNote();
 
         bool twoJointAvailable = _ikPort.IsTwoJointAvailable(ikTarget);
         var solverItems = twoJointAvailable
             ? TwoJointSolverItems : CcdSolverItems;
-        // On an arm or leg the list starts with Two Joint; elsewhere it starts
+        // On an arm or leg the list starts with Two Joint. Elsewhere it starts
         // with CCD. The offset gives both lists the same numbering.
         int offset = twoJointAvailable ? 0 : 1;
         int solverIndex = config.Solver switch
@@ -2158,8 +1553,7 @@ public partial class PoseInspectorPane : IDisposable
             Domain.Posing.IkSolver.Fabrik => 2 - offset,
             _ => 3 - offset,
         };
-        form.Dropdown(
-            "Solver",
+        form.Dropdown("Solver",
             solverItems,
             solverIndex,
             next =>
@@ -2181,28 +1575,16 @@ public partial class PoseInspectorPane : IDisposable
                 }, "Solver");
             },
             help: "Two Joint is a real arm or leg; CCD and FABRIK bend a chain; Rope hangs it");
-        form.Slider(
-            "Swivel",
+        form.Slider("Swivel",
             config.SwivelDegrees,
             -Domain.Posing.IkChainConfig.MaxSwivelDegrees,
             Domain.Posing.IkChainConfig.MaxSwivelDegrees,
             next => Adjust(config with { SwivelDegrees = next }),
             format: "0°",
             help: "Spin the bend around the line from root to tip, degrees");
-        if (config.Solver is (IkSolver.Fabrik or IkSolver.Rope) && config.Fabrik != null)
-            DrawFabrikTargets(form, boneId, ikTarget, config);
-        else
-        {
-        DrawIkTarget(form, boneId, ikTarget, config.TargetMode, fabrik: false,
-            mode => Apply(config with { TargetMode = mode }, "IK ▸ Target"));
-        if (config.Solver != Domain.Posing.IkSolver.TwoJoint)
-            form.Switch(
-                "Keep rotation",
-                config.HoldRotation,
-                next => Apply(config with { HoldRotation = next }, "Keep rotation"),
-                disabled: config.TargetMode == Domain.Posing.IkTargetMode.Actor,
-                help: "The tip keeps its rotation to the held spot or bone as well");
-        }
+        DrawIkTarget(form, boneId, ikTarget, config,
+            mode => Apply(config with { TargetMode = mode }, "Target"),
+            value => Apply(config with { HoldRotation = value }, "Keep rotation"));
 
         if (config.Solver == Domain.Posing.IkSolver.TwoJoint)
         {
@@ -2286,6 +1668,9 @@ public partial class PoseInspectorPane : IDisposable
                 form.Slider("Parent depth", config.ParentDepth, 0, IkChainConfig.MaxDepth - config.ChildDepth,
                     next => Adjust(config with { ParentDepth = (int)MathF.Round(next) }), format: "0",
                     help: "Links toward parents; zero disables this side. The far end stays anchored");
+                form.Slider("Child depth", config.ChildDepth, 0, IkChainConfig.MaxDepth - config.ParentDepth,
+                    next => Adjust(config with { ChildDepth = (int)MathF.Round(next) }), format: "0",
+                    help: "Links toward children; stops at a branch. Zero disables this side");
                 form.Switch("Colliders", config.Collisions,
                     next => Apply(config with { Collisions = next }, "Colliders"),
                     help: "Avoid enabled IK colliders with this chain");
@@ -2299,9 +1684,6 @@ public partial class PoseInspectorPane : IDisposable
                         format: "0.000", help: "Diameter of every segment in this chain, in world yalms",
                         onBegin: () => { _overlayPresentation.IkWidthTarget = ikTarget.Bone; _overlayPresentation.IkWidthRadius = config.CollisionRadius; },
                         onCommit: () => _overlayPresentation.IkWidthTarget = null);
-                form.Slider("Child depth", config.ChildDepth, 0, IkChainConfig.MaxDepth - config.ParentDepth,
-                    next => Adjust(config with { ChildDepth = (int)MathF.Round(next) }), format: "0",
-                    help: "Links toward children; stops at a branch. Zero disables this side");
             }
             else form.Slider(
                 "Depth",
@@ -2343,30 +1725,27 @@ public partial class PoseInspectorPane : IDisposable
 
     private void DrawActorIk(FormScope form, ActorId actorId)
     {
-        var chains = ActorIkChains(actorId);
+        var chains = _ikCommands.Endpoints(actorId);
         int armed = chains.Count(chain => _ikPort.Get(chain)?.Enabled == true);
-        int bakeable = chains.Count(_ikBake.CanBake);
+        var bakeable = chains.Where(_ikCommands.CanBake).ToArray();
 
-        form.ReadOnly("Chains", $"{armed} of {chains.Count} live");
-        form.Actions("Live", actions =>
-        {
-            actions.Button("Enable all",
-                () => SetEveryChain(chains, true),
-                disabled: armed == chains.Count);
-            actions.Button("Disable all",
-                () => SetEveryChain(chains, false),
-                disabled: armed == 0);
-        });
-        form.Actions("Solved", actions =>
-        {
-            actions.Button("Bake all",
-                () => SetEveryChain(chains, false),
-                disabled: bakeable == 0);
-            actions.Button("Show bones",
-                () => ShowChainBones(chains),
-                disabled: armed == 0);
-        });
-        ForwardBakeNote();
+        form.Custom(string.Empty, ActiveTheme.Controls.FormRowHeight, row =>
+            ActionBar("actor-ik-actions", row.Origin, new Vector2(row.Width, row.RowHeight * row.Scale),
+                left => left.Label($"{armed}/{chains.Count} live"), actions =>
+                {
+                    actions.Button("Enable all",
+                        () => _notices.Report(_ikCommands.SetEnabled(chains, true), "Enable all", refusal: true),
+                        disabled: armed == chains.Count);
+                    actions.Button("Disable all",
+                        () => _notices.Report(_ikCommands.SetEnabled(chains, false), "Disable all", refusal: true),
+                        disabled: armed == 0);
+                    actions.Button("Bake all",
+                        () => _notices.Report(_ikCommands.Bake(bakeable), "Bake all", refusal: true),
+                        disabled: bakeable.Length == 0);
+                    actions.Button("Show bones",
+                        () => ShowChainBones(chains),
+                        disabled: armed == 0);
+                }, ActionBarSeparator.None));
 
     }
 
@@ -2374,7 +1753,7 @@ public partial class PoseInspectorPane : IDisposable
     {
         var bones = new List<BoneId>();
         foreach (var chain in chains)
-            foreach (var id in _ikBake.AffectedChain(chain))
+            foreach (var id in _ikCommands.AffectedChain(chain))
                 if (!bones.Contains(id)) bones.Add(id);
         _overlayPresentation.SetVisible(bones, true);
     }
@@ -2391,17 +1770,19 @@ public partial class PoseInspectorPane : IDisposable
         var boneId = _primary?.Bone;
         var boneName = boneId?.CanonicalName ?? string.Empty;
         bool hasAuthoredEdits = _poseCommands.HasAuthoredEdits(actorId);
+        var button = wide ? ControlStyle.Workspace : ControlStyle.Workspace with { Width = UiWidth.Fill };
         form.Actions("Edit", actions =>
         {
-            if (boneId is { } flipId)
-                actions.Button(
-                    "Flip bone",
-                    () => _poseCommands.FlipBone(TransformTargetId.ForBone(flipId), boneName),
-                    help: "Mirror only this bone's own adjustment. Does nothing on a bone you haven't edited.");
+            actions.Button("Flip bone", () =>
+            {
+                if (boneId is { } flipId)
+                    _poseCommands.FlipBone(TransformTargetId.ForBone(flipId), boneName);
+            }, style: button, disabled: boneId == null,
+                help: boneId == null ? "Select a bone first." : "Mirror the selected bone's adjustment.");
             actions.Button(
                 "Mirror edits",
                 () => _poseCommands.Mirror(actorId),
-                disabled: !hasAuthoredEdits,
+                style: button, disabled: !hasAuthoredEdits,
                 help: hasAuthoredEdits
                     ? "Swap your edits between left and right across this actor"
                     : "No edits to mirror");
@@ -2412,53 +1793,36 @@ public partial class PoseInspectorPane : IDisposable
             actions.Button(
                 "Stash",
                 () => _poseCommands.Stash(actorId),
-                help: "Save this actor's pose so you can apply it to another actor. Replaces whatever was stashed before.");
+                style: button, help: "Save this actor's pose so you can apply it to another actor. Replaces whatever was stashed before.");
             actions.Button(
                 "Apply stash",
                 () => _poseCommands.ApplyStash(actorId),
-                disabled: !hasStash,
+                style: button, disabled: !hasStash,
                 help: hasStash
                     ? $"Apply the stashed pose to this actor. Stashed from {_poseCommands.StashedFrom} at {_poseCommands.StashedAt:HH:mm:ss} UTC."
                     : "Nothing stashed yet");
         });
         void Resets(ActionScope actions)
         {
-            if (boneId != null)
-            {
-                var selectedCount = SelectedBoneIds().Count;
-                actions.Button(
-                    "Bone",
-                    ResetSelectedBones,
-                    help: selectedCount > 1
-                        ? $"Reset the pose of all {selectedCount} selected bones"
-                        : "Reset this bone's pose");
-            }
+            actions.Button("Bone", ResetSelectedBones, style: button, disabled: boneId == null,
+                help: boneId == null ? "Select a bone first." : "Reset the pose of the selected bones.");
             actions.Button(
                 "Body",
-                () => _poseCommands.Reset(actorId, PoseRegion.Body));
+                () => _poseCommands.Reset(actorId, PoseRegion.Body), style: button);
             actions.Button(
                 "Face",
-                () => _poseCommands.Reset(actorId, PoseRegion.Face));
+                () => _poseCommands.Reset(actorId, PoseRegion.Face), style: button);
             actions.Button(
                 "Hair",
-                () => _poseCommands.Reset(actorId, PoseRegion.Hair));
+                () => _poseCommands.Reset(actorId, PoseRegion.Hair), style: button);
             actions.Button(
                 "All",
                 () => _notices.Report(_actorReset.ResetAll(actorId).Outcome, "Reset all"),
                 help: "Reset this actor's pose, expression, gaze, IK, animation, appearance, and mod integrations. Its placement in the world and the stashed pose are kept.",
-                variant: ButtonVariant.Danger);
+                style: button, variant: ButtonVariant.Danger);
         }
 
-        if (wide)
-        {
-            form.Actions("Reset", Resets);
-        }
-        else
-        {
-            form.Label("Reset");
-            form.Actions(string.Empty, Resets, fullWidth: true);
-        }
-
+        form.Actions("Reset", Resets);
     }
 
     // Cache the rail header until an input changes.
@@ -2496,8 +1860,11 @@ public partial class PoseInspectorPane : IDisposable
 
     private void InvalidateRailHeader() => _railHeaderPrimed = false;
 
+    private BoneId? _parentBone;
+
     private (string Who, string Sub, int Linked) ComputeRailHeader()
     {
+        _parentBone = null;
         if (_primary is { Kind: SceneEntityKind.Bone })
         {
             var bones = SelectedBoneIds();
@@ -2508,7 +1875,7 @@ public partial class PoseInspectorPane : IDisposable
                     ? $"{cats[0]} — {bones.Count} bones"
                     : $"{bones.Count} bones";
                 string sub = string.Join(" · ", bones.Take(3).Select(b => b.CanonicalName)) + (bones.Count > 3 ? " …" : "");
-                return (who, sub, bones.Count);
+                return (who, sub, 0);
             }
             if (bones.Count == 1)
             {
@@ -2523,6 +1890,7 @@ public partial class PoseInspectorPane : IDisposable
                 if (linked < 2)
                     linked = 0;
                 var descriptor = siblings?.FirstOrDefault(candidate => candidate.Id.Equals(bone));
+                _parentBone = descriptor?.Parent;
                 return (descriptor?.DisplayName ?? bone.CanonicalName, bone.CanonicalName, linked);
             }
         }
@@ -2613,9 +1981,6 @@ public partial class PoseInspectorPane : IDisposable
         return ("", "", 0);
     }
 
-    public bool IsLightSelection =>
-        _primary is { Kind: SceneEntityKind.Light };
-
     public bool IsGazeSelection =>
         _primary is { Kind: SceneEntityKind.GazeTarget };
 
@@ -2638,8 +2003,8 @@ public partial class PoseInspectorPane : IDisposable
 
     public void ResetActorTransform()
     {
-        _transformEditing.ClearActorOverrides(
-            SelectedActorIds().Select(TransformTargetId.ForActor).ToList());
+        _notices.Report(_transformEditing.ClearActorOverrides(
+            SelectedActorIds().Select(TransformTargetId.ForActor).ToList()).Outcome, "Reset transform");
     }
 
     /// <summary>Restores the selected camera's framing.</summary>
@@ -2844,6 +2209,7 @@ public partial class PoseInspectorPane : IDisposable
     {
         if (cancel && _cleanGesture is { } gesture)
             _transformEditing.Cancel(gesture);
+        _planeDrag = null;
         _dragStart = null;
         _dragEuler = null;
         _cleanGesture = null;

@@ -15,13 +15,21 @@ namespace Poser.Application.Tests.Appearance;
 
 public sealed class AppearanceControlTests
 {
-    [Theory]
-    [InlineData("item")]
-    public void Equipment_inverse_refusals_preserve_failure_and_can_retry(string action)
+    [Fact]
+    public void Only_successful_outfit_edits_are_owned_and_can_be_undone()
     {
         var f = new Fixture();
+        var actor = f.Runtime.Actor;
         var before = f.Runtime.ReadWardrobe();
-        Assert.True(Edit(f, action).Success);
+        f.Runtime.RefuseSlot = EquipSlot.Head;
+        Assert.False(f.Wardrobe.SetItem(actor, EquipSlot.Head, 99, 3, 4, "Item").Success);
+        Assert.True(f.Wardrobe.SetOutfit(actor, "Outfit", _ => null).Success);
+        Assert.False(f.Integration.OverridesFor(actor).DesignOwned);
+        Assert.False(f.History.CanUndo);
+        f.Runtime.RefuseSlot = EquipSlot.Body;
+        Assert.False(f.Wardrobe.SetOutfit(actor, "Outfit", _ => new(99, 3, 4)).Success);
+        Assert.True(f.Integration.OverridesFor(actor).DesignOwned);
+        Assert.Equal(before.Slot(EquipSlot.Body), f.Runtime.Slots[EquipSlot.Body]);
         var after = f.Runtime.ReadWardrobe();
         var step = Assert.IsType<JournalStep>(f.History.PeekUndo());
         f.Runtime.Refuse = true;
@@ -85,12 +93,6 @@ public sealed class AppearanceControlTests
         Assert.True(result?.Success);
     }
 
-    private static IntegrationResult Edit(Fixture f, string action) => action switch
-    {
-        "item" => f.Wardrobe.SetItem(f.Runtime.Actor, EquipSlot.Head, 99, 3, 4, "Item"),
-        _ => f.Wardrobe.SetOutfit(f.Runtime.Actor, "Outfit", _ => new(99, 3, 4)),
-    };
-
     private static void EqualWardrobe(WardrobeState expected, WardrobeState actual)
     {
         Assert.Equal(expected.Facewear, actual.Facewear);
@@ -108,16 +110,17 @@ public sealed class AppearanceControlTests
         public bool CaptureFailure;
         public IWardrobeControl Wardrobe { get; }
         public ICustomizeControl Customize { get; }
+        public IntegrationSelectors Integration { get; }
 
         public Fixture()
         {
             var port = DispatchProxy.Create<IIntegrationRuntimeFake, RuntimeProxy>();
             Runtime = (RuntimeProxy)(object)port;
-            var integration = new IntegrationGraph(port, null!, this).Selectors;
+            Integration = new IntegrationGraph(port, null!, this).Selectors;
             var disruptive = new DisruptiveSteps(History, this, new ValueJournal(History), this);
             var journal = new ValueJournal(History);
-            Wardrobe = new WardrobeSession(journal, integration, disruptive, this);
-            Customize = new CustomizeSession(journal, integration, disruptive, this);
+            Wardrobe = new WardrobeSession(journal, Integration, disruptive, this);
+            Customize = new CustomizeSession(journal, Integration, disruptive, this);
         }
 
         public IntegrationValue<ActorStateSnapshot> Capture(ActorId actor) =>
@@ -144,7 +147,6 @@ public sealed class AppearanceControlTests
         public bool Refuse;
         public bool NormalizeBody;
         public EquipSlot? RefuseSlot;
-        public List<string> Writes { get; } = new();
         public Dictionary<EquipSlot, WardrobeSlot> Slots { get; } = new()
         {
             [EquipSlot.Head] = new(10, 1, 2), [EquipSlot.Body] = new(20, 0, 0),
@@ -169,7 +171,6 @@ public sealed class AppearanceControlTests
                 case nameof(IIntegrationRuntimeFake.GetGlamourerStateJson):
                     return IntegrationValue<string>.Fail("State unavailable");
             }
-            Writes.Add(method.Name);
             if (Refuse || method.Name == nameof(IIntegrationRuntimeFake.SetItem) && (EquipSlot)args![1]! == RefuseSlot)
                 return IntegrationResult.Fail("Write refused");
             switch (method.Name)

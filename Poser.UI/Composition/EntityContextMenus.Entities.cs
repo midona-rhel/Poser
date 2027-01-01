@@ -1,3 +1,4 @@
+using Poser.Application.Animation;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -7,6 +8,7 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Windowing;
 using Poser.Application.Scene;
+using Poser.Application.Presentation;
 using Poser.Application.Selection;
 using Poser.Domain.Identity;
 using Poser.Domain.Presentation;
@@ -59,13 +61,13 @@ internal sealed partial class EntityContextMenus
             new("Set game target", TablerIcon.Crosshair)
             { OnInvoke = () => _actorControl.SetGameTarget(actorId), Place = MenuPlace.View },
             VisibilityItem(visible, () => SetEntityVisible(id, !visible)),
-            PlaybackItem(playing, () => { if (playing) _animation.Pause(actorId); else _animation.Resume(actorId); },
+            PlaybackItem(playing, () => _notices.Report(_animation.SetPlaying(actorId, !playing), "Animation playback"),
                 disabled: !_animation.IsSupported(actorId)),
             RenameItem("Rename actor", shown, name => _configuration.SetNickname(actorId.LogicalId, name),
                 clear: () => _configuration.SetNickname(actorId.LogicalId, null),
                 clearHelp: "Remove the nickname and show the real name"),
-            new("Create collider", TablerIcon.Cube, disabled: !posable || _actorColliderCapture.Busy)
-            { OnInvoke = () => CreateActorCollider(actorId, shown), Place = MenuPlace.More },
+            new("Create collider", TablerIcon.Cube, disabled: !_colliders.CanCreate(actorId))
+            { OnInvoke = () => _colliders.Create(actorId, "Create collider"), Place = MenuPlace.More },
             new("Export Idle Pose…", TablerIcon.Upload, disabled: !posable || _poseFileSection.IdleExportBusy,
                 help: "Bake body and expression into a Penumbra PMP")
             { OnInvoke = () => _poseFileSection.OpenIdleExport(actorId), Place = MenuPlace.More },
@@ -81,11 +83,11 @@ internal sealed partial class EntityContextMenus
         // owner, so it has no Duplicate, Save or Destroy of its own.
         if (!attached)
         {
-            items.Add(DuplicateItem(() => DuplicateAndSelect(id), () => DuplicateAndSelect(id, withPose: true),
+            items.Add(DuplicateItem(() => _duplication.DuplicateAndSelect(id), () => _duplication.DuplicateAndSelect(id, withPose: true),
                 posable: posable, disabled: actor.IsCompanion));
             items.Add(SaveToLibraryItem(id, "actor", shown, disabled: !posable));
             if (_actorControl.Read(actorId)?.CanRemove == true)
-                items.Add(DestroyItem(() => DestroyActor(actorId, actor.Name)));
+                items.Add(DestroyItem(() => DestroyActor(actorId)));
         }
 
         if (_companions.ActionsFor(actorId) is { } companion)
@@ -105,43 +107,13 @@ internal sealed partial class EntityContextMenus
         DrawMenu("##actor-ctx", ref _ctxOpenRequested, items, id);
     }
 
-    private async void DestroyActor(ActorId actorId, string rawName)
+    private async void DestroyActor(ActorId actorId)
     {
-        var id = SelectionId.ForActor(actorId);
-        if (_scene.Snapshot.FindActor(actorId)?.IsAdopted == true)
+        bool adopted = _scene.Snapshot.FindActor(actorId)?.IsAdopted == true;
+        if (await _entityActions.Remove(SelectionId.ForActor(actorId)) == 1 && !adopted)
         {
-            await RemoveEntitiesSafely([id]);
-            return;
-        }
-        var removed = await RemoveEntitiesSafely([id]);
-        if (removed is null)
-            return;
-        string name = ActorNames.Clean(rawName);
-        if (removed == 1)
-        {
-            // Deselect the actor with its bones and bone groups, and nothing else.
             _selection.RemoveActorLineage(actorId.LogicalId);
-            _notices.Done($"Destroyed '{name}'.");
-        }
-        else
-            _notices.Report(Domain.Outcome.Fail($"'{name}' could not be destroyed."), "Destroy");
-    }
-
-    private async void CreateActorCollider(ActorId actorId, string name)
-    {
-        try
-        {
-            var result = await _actorColliderCapture.CreateAsync(actorId, name);
-            var group = result.Group;
-            _selection.Select(group.Members[0]);
-            foreach (var member in group.Members.Skip(1)) _selection.Add(member);
-            _groups.ActiveGroupId = group.Id;
-            if (result.Warning != null) _notices.Note(result.Warning);
-        }
-        catch (Exception ex)
-        {
-            _log.Error(ex, "Actor collider capture failed");
-            _notices.Report(Domain.Outcome.Fail(ex.Message), "Create collider", refusal: true);
+            _notices.Done("Actor destroyed.");
         }
     }
 
@@ -150,31 +122,31 @@ internal sealed partial class EntityContextMenus
         if (_scene.Snapshot.FindActor(actorId.LogicalId) is not { } actor)
             return [];
         _presetActorId = actorId;
-        var presets = _bonePresets.Presets;
+        var scope = BoneVisibilityDefaults.All(actor);
+        var presets = _configuration.Config.Skeleton.BoneVisibilityPresets;
         var items = new List<ContextMenuItem>();
         if (presets.Count == 0)
             items.Add(new("No presets yet", TablerIcon.Circle, disabled: true,
                 help: "Show the bones you want, then save them as a preset"));
         foreach (var preset in presets)
         {
-            var name = preset.Name;
-            items.Add(new(name, _bonePresets.IsApplied(actor, name) ? TablerIcon.CircleDot : TablerIcon.Circle,
+            var bones = BoneVisibilityDefaults.Match(scope, preset.Bones);
+            items.Add(new(preset.Name, _overlayPresentation.AreVisible(bones) ? TablerIcon.CircleDot : TablerIcon.Circle,
                 keepOpen: true, help: $"{preset.Bones.Count} bones")
-            { OnInvoke = () => _bonePresets.Toggle(actor, name) });
+            { OnInvoke = () => _overlayPresentation.SetVisible(bones, !_overlayPresentation.AreVisible(bones)) });
         }
         items.Add(ContextMenuItem.Separator);
         items.Add(new("Toggle other", TablerIcon.Crosshair, disabled: presets.Count == 0,
             help: "Hide everything the presets claim and show the rest")
-        { OnInvoke = () => _bonePresets.ToggleOther(actor) });
+        { OnInvoke = () => _overlayPresentation.ApplyPresets(scope, showOther: true) });
         items.Add(new("Hide every bone", TablerIcon.EyeOff, help: "Take this actor's overlay back to nothing")
-        { OnInvoke = () => _bonePresets.Clear(actor) });
+        { OnInvoke = () => _overlayPresentation.SetVisible(scope, false) });
         items.Add(ContextMenuItem.Separator);
         items.Add(new("Manage presets", TablerIcon.Edit, help: "Save what this actor shows as a new preset, or delete one")
         {
             OnInvoke = () =>
             {
                 _presetNameValue = string.Empty;
-                _presetSaveNote = null;
                 _presetManagerOpen = true;
             },
         });
@@ -197,7 +169,7 @@ internal sealed partial class EntityContextMenus
             "Bone visibility presets",
             () =>
         {
-            var presets = _bonePresets.Presets;
+            var presets = _configuration.Config.Skeleton.BoneVisibilityPresets;
             if (presets.Count == 0)
                 Text("No presets stored yet.");
             var theme = ActiveTheme;
@@ -228,18 +200,13 @@ internal sealed partial class EntityContextMenus
                 ImGui.SetCursorScreenPos(row + new Vector2(0f, rowHeight + gap));
             }
             if (doomed != null)
-            {
-                _bonePresets.Delete(doomed);
-                _presetSaveNote = null;
-            }
+                _notices.Report(BoneVisibilityDefaults.Delete(_configuration, doomed), "Delete preset");
             ImGui.Dummy(new Vector2(0f, gap));
             TextInput(
                 "##bone-preset-name",
                 _presetNameValue,
                 next => _presetNameValue = next,
                 placeholder: "New preset name");
-            if (_presetSaveNote is { Length: > 0 } note)
-                Text(note);
         },
         footer: () =>
         {
@@ -253,8 +220,8 @@ internal sealed partial class EntityContextMenus
                     disabled: actor == null || string.IsNullOrWhiteSpace(_presetNameValue),
                     help: "Store every bone currently shown in the overlay under that name"))
             {
-                _presetSaveNote = _bonePresets.SaveCurrent(_presetNameValue, actor!);
-                if (_presetSaveNote == null)
+                var result = BoneVisibilityDefaults.Save(_configuration, _presetNameValue, actor!, _overlayPresentation.IsVisible);
+                if (_notices.Report(result, "Save preset"))
                     _presetNameValue = string.Empty;
             }
         });
@@ -315,7 +282,7 @@ internal sealed partial class EntityContextMenus
             Submenu("Bone presets", TablerIcon.Eye, MenuPlace.BonePresetsMenu, BuildBonePresetSubmenu(owner.Id)),
             Submenu("Tree", TablerIcon.Folder, MenuPlace.TreeMenu, BuildTreeSubmenu(_ctxBoneExpandKey)),
         };
-        var mapTargets = _boneMap.AddToPresetActions(boneId);
+        var mapTargets = _boneMap.AddToPresetActions(boneId, _notices);
         if (mapTargets.Length > 0)
             items.Add(new ContextMenuItem("Preset", TablerIcon.Edit, submenuItems: mapTargets));
         DrawMenu(menu, ref _boneCtxOpenRequested, items);
@@ -343,7 +310,7 @@ internal sealed partial class EntityContextMenus
         var items = new List<ContextMenuItem>
         {
             VisibilityItem(!hidden, () => _referenceImages.SetHidden(image, !hidden)),
-            RenameItem("Rename reference image", image.Name, next => image.Entry.Name = next),
+            RenameItem("Rename reference image", image.Name, next => _referenceImages.Rename(image, next)),
             DuplicateItem(() => _referenceImages.Duplicate(image)),
             new("Remove", TablerIcon.Trash, danger: true)
             { OnInvoke = () => _referenceImages.Close(image), Place = MenuPlace.Lifetime },
@@ -468,7 +435,6 @@ internal sealed partial class EntityContextMenus
 
     /// <summary>The name prompt every Rename and Save to library uses.</summary>
     private readonly Controls.EntityNameModal _names;
-    private readonly LibrarySavePrompt _librarySave;
 
     public void DrawLightContextMenu()
     {
@@ -492,10 +458,11 @@ internal sealed partial class EntityContextMenus
             DuplicateItem(id),
             SaveToFileItem(() => _lightPane.OpenSave(lightId)),
             SaveToLibraryItem(id, "light", light.Name),
-            // A light Poser made is destroyed; one taken from the world goes back.
-            light.Ownership == LightOwnership.Spawned ? DestroyItem(id) : ReleaseItem(id),
-            DestroyAllItem("lights", _scene.Snapshot.Lights.Count == 0, _removalDialog.ConfirmDestroyAllLights),
         };
+        if (light.Ownership != LightOwnership.GPose)
+            items.Add(light.Ownership == LightOwnership.Spawned ? DestroyItem(id) : ReleaseItem(id));
+        items.Add(DestroyAllItem("lights", !_scene.Snapshot.Lights.Any(l => l.Ownership != LightOwnership.GPose),
+            _removalDialog.ConfirmDestroyAllLights));
         DrawMenu("##light-ctx", ref _lightCtxOpenRequested, items, id);
     }
 
@@ -520,12 +487,13 @@ internal sealed partial class EntityContextMenus
             DuplicateItem(id),
             SaveToLibraryItem(id, "prop", prop.Name),
             DestroyItem(id),
-            DestroyAllItem("objects", _scene.Snapshot.Props.Count == 0, _removalDialog.ConfirmDestroyAllProps),
+            DestroyAllItem("props", _scene.Snapshot.Props.Count == 0, _removalDialog.ConfirmDestroyAllProps),
         };
         DrawMenu("##prop-ctx", ref _propCtxOpenRequested, items, id);
     }
 
-    /// <summary>The camera menu. The main camera can't be destroyed.</summary>
+    public Action<CameraId>? OnDolly { get; set; }
+
     public void DrawCameraContextMenu()
     {
         if (!_cameraCtxOpenRequested && !FloatingMenu.IsOpen("##camera-ctx")) return;
@@ -545,6 +513,9 @@ internal sealed partial class EntityContextMenus
                 disabled: camera.IsLive && camera.IsDefault)
             { OnInvoke = () => _cameraControl.SetLive(cameraId, !camera.IsLive), Place = MenuPlace.View },
             LockItem(camera.IsLocked, () => _entityActions.ToggleLock(id)),
+            new(Documents.Config.KeybindRegistry.Dolly, TablerIcon.Camera, disabled: !camera.CanDollyZoom,
+                help: "Drag horizontally on the live perspective camera to change the field of view and distance together")
+            { OnInvoke = () => OnDolly?.Invoke(cameraId), Place = MenuPlace.Framing },
             new("Look at tracked actor", TablerIcon.Crosshair, disabled: !CanRecenterOnTracked(cameraId),
                 help: "Swing the camera back onto whoever it tracks")
             { OnInvoke = () => RecenterCameraOnTrackedActor(cameraId), Place = MenuPlace.Framing },
@@ -652,7 +623,7 @@ internal sealed partial class EntityContextMenus
         {
             HandleItem(groupId),
             RenameItem("Rename group", group.Name, next => _groupSteps.Rename(groupId, next)),
-            DuplicateItem(() => DuplicateGroup(group, withPose: false), () => DuplicateGroup(group, withPose: true)),
+            DuplicateItem(() => _duplication.DuplicateGroup(group, withPose: false), () => _duplication.DuplicateGroup(group, withPose: true)),
             SaveGroupToLibraryItem(members, group.Name),
             LockItem(group.Locked, () => _entityActions.ToggleGroupLock(groupId)),
             VisibilityItem(!group.Hidden, () => _groupSteps.SetHidden(group, !group.Hidden)),
@@ -674,7 +645,7 @@ internal sealed partial class EntityContextMenus
             ]),
             // Each member is removed the way its own kind is; the empty group
             // then goes by itself.
-            DestroyItem(() => _ = RemoveEntitiesSafely(group.Members.ToArray())),
+            DestroyItem(() => _ = RemoveEntitiesSafely(group.Members.ToArray())) with { Disabled = group.Members.Count == 0 },
         };
         DrawMenu("##group-ctx", ref _groupCtxOpenRequested, items);
     }
@@ -711,8 +682,8 @@ internal sealed partial class EntityContextMenus
         var items = new List<ContextMenuItem>
         {
             // Only a set with an actor in it can be copied in its pose.
-            DuplicateItem(() => DuplicateSelection(withPose: false),
-                anyActor ? () => DuplicateSelection(withPose: true) : null),
+            DuplicateItem(() => _duplication.DuplicateSelection(withPose: false),
+                anyActor ? () => _duplication.DuplicateSelection(withPose: true) : null),
             VisibilityItem(anyVisible, () => SetSelectionVisible(!anyVisible)),
             MoveToCameraItem(_selection.Selected),
             DestroyItem(DestroySelection),

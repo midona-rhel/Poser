@@ -21,14 +21,12 @@ internal sealed class IntegrationGraph : IDisposable
         Ownership = new IntegrationOwnership(port, port);
         Mcdf = new McdfTransaction(port, port, port, port, files, sessions, Ownership,
             poses == null ? null : new Lazy<IPoseSnapshotPort>(() => poses));
-        Reset = new IntegrationReset(port, port, port, port, Ownership, Mcdf);
-        Selectors = new IntegrationSelectors(port, port, port, port, Ownership, Mcdf, Reset);
+        Selectors = new IntegrationSelectors(port, port, port, port, Ownership, Mcdf);
     }
 
     public IntegrationOwnership Ownership { get; }
     public McdfTransaction Mcdf { get; }
     public IntegrationSelectors Selectors { get; }
-    public IntegrationReset Reset { get; }
 
-    public void Dispose() => Reset.Dispose();
+    public void Dispose() => Selectors.Dispose();
 }

@@ -16,43 +16,35 @@ using Poser.UI.Widgets;
 using static Poser.UI.Widgets.ButtonWidgets;
 using static Poser.UI.Widgets.DropdownWidgets;
 using static Poser.UI.Widgets.PageForm;
-using static Poser.UI.Widgets.SwitchWidgets;
 using static Poser.UI.Widgets.Themes;
 using static Poser.UI.Widgets.TransformGridWidgets;
 
 namespace Poser.UI;
 
-/// <summary>
-/// Camera-scoped presentation. Reads are detached and property writes use exact IDs;
-/// angular controls translate native radians to display degrees.
-/// </summary>
+/// <summary>Camera angles appear in degrees. The game stores them in radians.</summary>
 public sealed class CameraPane
 {
     public Action? RequestDestroyAll { get; set; }
+    private const float MinFoVDegrees = DollyDrag.MinDegrees;
+    private const float MaxFoVDegrees = DollyDrag.MaxDegrees;
     private const float Rad2Deg = 180f / MathF.PI;
     private const float Deg2Rad = MathF.PI / 180f;
 
     private readonly SceneSession _scene;
-    private readonly SelectionScope _selection;
+    private readonly CurrentSelection _selection;
     private readonly ICameraTargetControl _targets;
 
     private readonly EntityActions _entityActions;
 
-    /// <summary>Reports failed camera actions to the user.</summary>
     private readonly UserNotices _notices;
 
-    // Expanded state of the camera page sections.
     private bool _openGeneral = true;
     private bool _openCamera = true;
     private bool _openMovement = true;
     private bool _openTarget = true;
-    private bool _openLimits = true;
     private bool _openActions = true;
 
-    /// <summary>MainWindow supplies the actor and bone picker state because it
-    /// already owns the scene's exact descriptor snapshot.</summary>
-    public Action<FormScope, CameraId>? DrawTrackingActors;
-
+    public Action<FormScope, CameraId, bool>? DrawTrackingActors;
 
     private readonly FileDialog _saveBrowser =
         new("Save Camera", new[] { ".xivc" }, isSaveMode: true);
@@ -61,15 +53,12 @@ public sealed class CameraPane
     private readonly global::Poser.UI.Controls.RememberedFolder _folder =
         new(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
 
-    // An imported or cloned camera is only selectable once the scene refresh
-    // has bound it, exactly like a spawned light.
+    // Wait for the scene list to include the new camera before selecting it.
     private readonly IPendingSceneCreation _pendingCreation;
 
-    private readonly LibrarySavePrompt _librarySave;
 
     private readonly ScenePane _scenePane;
     private readonly ICameraControl _values;
-    private readonly ISceneCreation _creation;
 
     private readonly global::Poser.Application.Settings.ConfigurationService _configuration;
 
@@ -80,17 +69,13 @@ public sealed class CameraPane
         ICameraTargetControl targets,
         EntityActions entityActions,
         UserNotices notices,
-        global::Poser.UI.Controls.EntityNameModal names,
         ScenePane scenePane,
         ICameraControl values,
-        ISceneCreation creation,
         IPendingSceneCreation pendingCreation)
     {
         _configuration = configuration;
         _values = values;
-        _creation = creation;
         _pendingCreation = pendingCreation;
-        _librarySave = new LibrarySavePrompt(scenePane, names);
         _scene = scene;
         _selection = properties.Selection;
         _scenePane = scenePane;
@@ -109,21 +94,14 @@ public sealed class CameraPane
         _loadBrowser.Draw();
     }
 
-    /// <summary>Opens the camera load dialog. <paramref name="control"/> is
-    /// the name of the button or row that opened it; a failure is reported
-    /// under it.</summary>
     public void OpenLoad(string control)
     {
         _folder.Open(_loadBrowser, path => _scenePane.LoadEntry(
             path, _configuration.Config.DefaultSpawnPlacement, control));
     }
 
-    /// <summary>Frames one exact actor through the live orbit camera. The
-    /// binding is resolved at invocation so a stale or despawned menu entry
-    /// cannot reach a native camera setter.</summary>
     public void CenterOnActor(ActorId actorId) => _notices.Report(_targets.CenterOnActor(actorId), "Center camera", refusal: true);
 
-    /// <summary>Resets the exact selected camera from the inspector rail.</summary>
     public void ResetSelectedCameraTransform()
     {
         if (_selection.Primary is not
@@ -132,17 +110,11 @@ public sealed class CameraPane
         ResetCameraTransform(cameraId);
     }
 
-    /// <summary>Resets only the translation of one exact camera.</summary>
     public void ResetCameraTransform(CameraId cameraId)
     {
         _notices.Report(_values.ResetPosition(cameraId), "Reset position", refusal: true);
     }
 
-    /// <summary>
-    /// The Camera tab: what the camera is and what is done with it as a whole
-    /// — the view it frames, its limits, its file, and the lifetime actions.
-    /// Translation and bone tracking live on the inspector rail.
-    /// </summary>
     public void DrawCamera(Vector2 origin, Vector2 size) =>
         DrawTab("camera", origin, size, (page, _, camera) =>
         {
@@ -155,39 +127,37 @@ public sealed class CameraPane
                     next => _openMovement = next,
                     form => MovementRows(form, camera));
                 page.Section("Camera", _openCamera, next => _openCamera = next,
-                    form => FreeCameraRows(form, camera));
+                    form => { FreeCameraRows(form, camera); ProjectionRow(form, camera); });
             }
             else
             {
                 page.Section("Camera", _openCamera, next => _openCamera = next,
-                    form => OrbitRows(form, camera));
+                    form => { OrbitRows(form, camera); ProjectionRow(form, camera); });
             }
-            page.Section("Limits", _openLimits, next => _openLimits = next,
-                form => LimitRows(form, camera));
-            if (camera.Kind != CameraKind.Free)
-                page.Section("Target", _openTarget, next => _openTarget = next,
-                    form => TargetRows(form, camera));
-            page.Section("File", form => FileRows(form, camera), allowDisclosure: false);
-            page.Section("Actions", _openActions, next => _openActions = next,
-                form => ActionRows(form, camera));
+
+            if (InInspector || camera.Kind != CameraKind.Free)
+                page.Section("Tracking", _openTarget, next => _openTarget = next, form =>
+                {
+                    if (camera.Kind != CameraKind.Free) TargetRows(form, camera);
+                    if (InInspector) DrawTrackingActors?.Invoke(form, camera.Id, camera.Kind == CameraKind.Free);
+                });
+            page.Section("Actions", _openActions, next => _openActions = next, form =>
+            {
+                FileRows(form, camera);
+                ActionRows(form, camera);
+            });
         });
 
-    // ── inspector-rail sections ──────────────────────────────────────────
+    internal float TranslationHeight => TargetCamera().Camera?.Kind == CameraKind.Free
+        ? TransformGridHeightFor(1)
+        : TransformGridHeightFor(2) + ActiveTheme.Controls.FormRowHeight;
 
-    /// <summary>Whether a camera is the primary selection — the inspector
-    /// rail's gate for the two camera sections.</summary>
-    public bool HasRailCamera => TargetCamera().Camera != null;
-
-    /// <summary>The rail's translation for a camera: the value it edits is
-    /// the offset; free cameras edit their absolute position.</summary>
     public void DrawRailTranslation(FormScope form)
     {
         var (_, camera) = TargetCamera();
         if (camera == null)
             return;
         bool locked = camera.IsLocked;
-        // A camera is an entity, so its rows take the entity drag speed the
-        // settings page sets — the same one an actor or a light is moved at.
         float perPixel = _configuration.Config
             .Transform.For(isBone: false);
         static float Axis(Vector3 v, int axis) =>
@@ -199,8 +169,6 @@ public sealed class CameraPane
             _ => v with { Z = next },
         };
 
-        // The universal transform grid — the same presentation an actor's
-        // inspector wears, with the camera's own rows.
         if (camera.Kind == CameraKind.Free)
         {
             form.Custom(
@@ -260,18 +228,6 @@ public sealed class CameraPane
             help: "Hold this world position");
     }
 
-
-    /// <summary>Draws camera tracking controls on the inspector rail.</summary>
-    public void DrawRailTracking(FormScope form)
-    {
-        var (_, camera) = TargetCamera();
-        if (camera == null)
-            return;
-        TrackingRows(form, camera);
-    }
-
-    /// <summary>The tabs' shared frame: the target lookup and the empty
-    /// state.</summary>
     private void DrawTab(
         string id,
         Vector2 origin,
@@ -291,11 +247,13 @@ public sealed class CameraPane
         });
     }
 
-    // ── sections ─────────────────────────────────────────────────────────
-
     private void GeneralRows(FormScope form, CameraReading camera)
     {
         bool locked = camera.IsLocked;
+        form.TextInput("Name", camera.Name, value => _values.Set(camera.Id, CameraProperties.Name, value),
+            help: "Name it in the sidebar");
+        form.ReadOnly("Type", camera.IsDefault ? "Main camera (default)" :
+            camera.Kind == CameraKind.Free ? "Free camera" : "Game camera", help: "Set at creation");
         form.Cells(cells =>
         {
             cells.Cell(
@@ -308,43 +266,33 @@ public sealed class CameraPane
                 cell => cell.Switch("##camera-portrait", camera.IsPortraitMode,
                     value => _notices.Report(_values.SetPortrait(camera.Id, value), "Portrait", refusal: true), disabled: locked),
                 help: "Quarter-turn for portrait framing");
-        });
-        form.Cells(cells =>
-        {
-            cells.Cell(
-                "Name",
-                cell => cell.TextInput("##camera-name", camera.Name,
-                    value => _values.Set(camera.Id, CameraProperties.Name, value)),
-                help: "Name it in the sidebar");
-            cells.Cell(
-                "Type",
-                cell => cell.Text(
-                    camera.IsDefault
-                        ? "Main camera (default)"
-                        : camera.Kind == CameraKind.Free
-                            ? "Free camera"
-                            : "Game camera"),
-                help: "Set at creation");
-        });
+        }, fixedColumns: 2);
     }
 
     private void OrbitRows(FormScope form, CameraReading camera)
     {
         bool locked = camera.IsLocked;
-        // Zoom's response is front-loaded — most framing lives in the first
-        // few meters — so the log track gives that band the travel, exactly
-        // like the environment's distance sliders.
+        form.Cells(cells =>
+        {
+            cells.Cell(
+                "Collision",
+                cell => cell.Switch("##camera-collision",
+                    !camera.DisableCollision,
+                    value => _values.Set(camera.Id, CameraProperties.DisableCollision, !value)),
+                help: "Let walls push the camera");
+            cells.Cell(
+                "Delimit",
+                cell => cell.Switch("##camera-delimit",
+                    camera.DelimitCamera,
+                    value => _values.Set(camera.Id, CameraProperties.DelimitCamera, value)),
+                help: "Lift zoom and pitch limits");
+        }, fixedColumns: 2);
         var limits = camera.ZoomLimits;
-        form.Slider("Zoom", camera.Zoom, limits.X, limits.Y,
-            value => _values.Set(camera.Id, CameraProperties.Zoom, value),
-            disabled: locked,
-            scale: SliderScale.Log,
-            help: "Distance from the pivot", onBegin: _values.Seal);
-        FovRollRow(form, camera, locked);
-
-        // Angle and pan are wrap-around headings, not bounded travels — a
-        // track would lie about their range, so they take the bare numeric
-        // well: drag to adjust, double-click to type.
+        form.Pair("Zoom", cell => cell.Slider("##camera-zoom", camera.Zoom, limits.X, limits.Y,
+                value => _values.Set(camera.Id, CameraProperties.Zoom, value),
+                disabled: locked, scale: SliderScale.Log, help: "Distance from the pivot", onBegin: _values.Seal),
+            "Dolly", cell => DollyZoom(cell, camera));
+        FovRollRow(form, camera);
         var angle = camera.Angle;
         form.Cells(cells =>
         {
@@ -362,7 +310,7 @@ public sealed class CameraPane
                         camera.Angle with { Y = value * Deg2Rad }), "Angle Y", refusal: true),
                     perPixel: 0.25f, format: "0.0", disabled: locked),
                 help: "Orbit above or below, degrees");
-        });
+        }, fixedColumns: 2);
         var pan = camera.Pan;
         form.Cells(cells =>
         {
@@ -380,7 +328,7 @@ public sealed class CameraPane
                         camera.Pan with { Y = value * Deg2Rad }), "Tilt", refusal: true),
                     perPixel: 0.25f, format: "0.0", disabled: locked),
                 help: "Tip the view, degrees");
-        });
+        }, fixedColumns: 2);
     }
 
     private void TargetRows(FormScope form, CameraReading camera)
@@ -405,8 +353,7 @@ public sealed class CameraPane
         if (selected < 0 && displayedId is { } missingId &&
             target.GameTargetName is { } nativeName && nativeTargetId == missingId)
         {
-            // Keep the native game target truthful even during a snapshot
-            // handoff; the next refresh will place it among normal actors.
+            // The game target can change before the actor list refreshes.
             choices.Add((missingId, nativeName));
             labels.Add(nativeName);
             selected = labels.Count - 1;
@@ -421,10 +368,7 @@ public sealed class CameraPane
                     { Width = UiWidth.Content };
                 float buttonWidth = MeasureButton(
                     "Recenter", buttonStyle).X;
-                // Cap the actor dropdown width while leaving room for Recenter.
-                float dropdownWidth = MathF.Min(
-                    160f * row.Scale,
-                    MathF.Max(1f, row.ControlWidth - buttonWidth - gap));
+                float dropdownWidth = MathF.Max(1f, row.ControlWidth - buttonWidth - gap);
                 float controlHeight = ActiveTheme.Controls
                     .WorkspaceHeight;
                 ImGui.SetCursorScreenPos(row.CenterControl(controlHeight));
@@ -469,29 +413,24 @@ public sealed class CameraPane
                     "Recenter",
                     () => _notices.Report(_targets.Recenter(cameraId, _selection.Primary), "Recenter", refusal: true),
                     style: buttonStyle,
-                    disabled: locked,
-                    help: "Center the followed actor",
+                    disabled: locked || !camera.IsLive,
+                    help: camera.IsLive ? "Center the followed actor" : "Look through this camera first",
                     id: "##camera-recenter");
 
-                // The lock toggle right-aligns on the same row — following
-                // and locking are one thought.
-                float lockWidth = ActiveTheme.Controls.SwitchWidth
-                    * row.Scale;
-                ImGui.SetCursorScreenPos(new Vector2(
-                    row.ControlOrigin.X + row.ControlWidth - lockWidth * 2f,
-                    row.CenterControl(
-                        ActiveTheme.Controls.SwitchHeight).Y));
-                Switch(
-                    "##camera-actor-lock",
-                    target.IsTargetLocked,
-                    enabled => _notices.Report(_targets.SetTargetLocked(cameraId, enabled), "Lock on actor", refusal: true),
-                    disabled: locked,
-                    help: "Lock onto the followed actor");
-                if (!target.IsTracking && !target.IsTargetLocked &&
-                    ImGui.IsItemHovered() &&
-                    ImGui.IsMouseClicked(ImGuiMouseButton.Right))
-                    _notices.Report(_targets.ToggleGameTarget(cameraId), "Game target", refusal: true);
             });
+        void SetLock(bool enabled) =>
+            _notices.Report(_targets.SetTargetLocked(cameraId, enabled), "Lock on actor", refusal: true);
+        const string lockHelp = "Lock onto the followed actor. Right-click when unlocked to toggle the game target.";
+        Action? toggleTarget = target.IsTracking || target.IsTargetLocked ? null :
+            () => _notices.Report(_targets.ToggleGameTarget(cameraId), "Game target", refusal: true);
+        if (InInspector)
+            form.Pair("Lock on actor", cell => cell.Switch("##camera-actor-lock", target.IsTargetLocked,
+                    SetLock, locked, lockHelp, toggleTarget),
+                "Tracking", cell => cell.Switch("##camera-track", target.IsTracking,
+                    value => _targets.SetTracking(cameraId, value), locked, "Keep the tracked bones in view every frame"));
+        else
+            form.Switch("Lock on actor", target.IsTargetLocked, SetLock, disabled: locked,
+                help: lockHelp, onRightClick: toggleTarget);
     }
 
     private void MovementRows(FormScope form, CameraReading camera)
@@ -504,65 +443,73 @@ public sealed class CameraPane
                     value => _values.Set(camera.Id, CameraProperties.MovementEnabled, value)),
                 help: "Fly with WASD while live");
             cells.Cell(
-                "Lateral",
+                "Horizontal only",
                 cell => cell.Switch("##camera-move2d", camera.Move2D,
                     value => _values.Set(camera.Id, CameraProperties.Move2D, value)),
                 help: "Stay in the horizontal plane");
-        });
-        // The slider ends are the wheel's clamp: the row and the notch read
-        // the same two numbers, so a scrolled speed can never sit off the end
-        // of the control that shows it.
+        }, fixedColumns: 2);
         form.Pair(
             "Speed",
             cell => cell.Slider("##camera-speed", camera.MovementSpeed,
                 FreeCameraSpeed.Minimum, FreeCameraSpeed.Maximum,
                 value => _values.Set(camera.Id, CameraProperties.MovementSpeed, value),
                 format: "0.000",
-                help: "Flight speed; the wheel adjusts it", onBegin: _values.Seal),
+                help: "Flight speed. The wheel adjusts it", onBegin: _values.Seal),
             "Sensitivity",
             cell => cell.Slider("##camera-sensitivity",
                 camera.MouseSensitivity, FreeCameraSensitivity.Minimum, FreeCameraSensitivity.Maximum,
                 value => _values.Set(camera.Id, CameraProperties.MouseSensitivity, value),
                 format: "0.000",
                 help: "How far a right-drag turns the view", onBegin: _values.Seal));
-        form.Switch("Delimit angle", camera.DelimitAngle,
-            value => _values.Set(camera.Id, CameraProperties.DelimitAngle, value),
-            help: "Let pitch wrap past vertical");
     }
 
-    /// <summary>FoV and roll share one row for both camera kinds: the two
-    /// lens facts, side by side.</summary>
-    private void FovRollRow(
-        FormScope form, CameraReading camera, bool locked)
+    private void FovRollRow(FormScope form, CameraReading camera)
     {
-        form.Cells(cells =>
+        form.Pair("FoV", cell => cell.Slider("##camera-fov", camera.FoV * Rad2Deg, MinFoVDegrees, MaxFoVDegrees,
+                value => _values.Set(camera.Id, CameraProperties.FoV, value * Deg2Rad),
+                format: "0.0", altReset: camera.DefaultFoV * Rad2Deg, onBegin: _values.Seal,
+                help: "Lens offset, degrees"),
+            "Roll", cell => cell.Slider("##camera-roll", camera.Roll * Rad2Deg, -180f, 180f,
+                value => _values.Set(camera.Id, CameraProperties.Roll, value * Deg2Rad),
+                format: "0.0", disabled: camera.IsLocked, altReset: camera.DefaultRoll * Rad2Deg, onBegin: _values.Seal,
+                help: "Tilt around the view axis, in degrees"));
+    }
+
+    private CameraId? _dollyCamera;
+    private DollyFrame? _dollyStart;
+
+    private void DollyZoom(FormPairCell cell, CameraReading camera)
+    {
+        // The slider and its numeric field share one sample per edit.
+        if (!ImGui.IsMouseDown(ImGuiMouseButton.Left)) _dollyCamera = null;
+        void Change(float degrees)
         {
-            // The lock stops roll, which turns the camera, but not the field of view.
-            cells.Cell(
-                "FoV",
-                cell => cell.Slider("##camera-fov", camera.FoV * Rad2Deg,
-                    -44f, 120f,
-                    value => _values.Set(camera.Id, CameraProperties.FoV, value * Deg2Rad),
-                    format: "0.0",
-                    altReset: camera.DefaultFoV * Rad2Deg, onBegin: _values.Seal),
-                help: "Lens offset, degrees");
-            cells.Cell(
-                "Roll",
-                cell => cell.Slider("##camera-roll", camera.Roll * Rad2Deg,
-                    -180f, 180f,
-                    value => _values.Set(camera.Id, CameraProperties.Roll, value * Deg2Rad),
-                    format: "0.0", disabled: locked,
-                    altReset: camera.DefaultRoll * Rad2Deg, onBegin: _values.Seal),
-                help: "Tilt around the view axis, in degrees");
-        });
+            if (_dollyCamera != camera.Id)
+            {
+                _values.Seal();
+                _dollyCamera = camera.Id;
+                _dollyStart = _values.CaptureDolly(camera.Id, new Vector2(0.5f));
+                if (_dollyStart == null)
+                    _notices.Report(Outcome.Fail("Center the view on a visible surface."), "Dolly", refusal: true);
+            }
+            if (_dollyStart is { } start)
+                _notices.Report(_values.DollyZoom(camera.Id, degrees * Deg2Rad, start), "Dolly", refusal: true);
+        }
+        cell.Slider("##camera-dolly", camera.FoV * Rad2Deg, DollyDrag.Minimum(camera),
+            MaxFoVDegrees, Change, format: "0.0", disabled: !camera.CanDollyZoom,
+            onBegin: () => _dollyCamera = null, onCommit: () => _dollyCamera = null,
+            help: "Keep the surface at the center of the view framed as the field of view changes.");
     }
 
     private void FreeCameraRows(
         FormScope form, CameraReading camera)
     {
         bool locked = camera.IsLocked;
-        FovRollRow(form, camera, locked);
-        // Headings, like the orbit camera's angle rows: bare numeric wells.
+        FovRollRow(form, camera);
+        form.Pair("Dolly", cell => DollyZoom(cell, camera),
+            "Delimit angle", cell => cell.Switch("##camera-angle-limit", camera.DelimitAngle,
+                value => _values.Set(camera.Id, CameraProperties.DelimitAngle, value),
+                help: "Let pitch wrap past vertical"));
         var rotation = camera.Rotation;
         form.Cells(cells =>
         {
@@ -582,40 +529,17 @@ public sealed class CameraPane
                     perPixel: 0.25f, format: "0.0", disabled: locked,
                     altReset: camera.DefaultRotation.Y * Rad2Deg),
                 help: "Look up or down, degrees");
-        });
+        }, fixedColumns: 2);
     }
 
-    private void LimitRows(FormScope form, CameraReading camera)
+    private void ProjectionRow(FormScope form, CameraReading camera)
     {
-        if (camera.Kind != CameraKind.Free)
-        {
-            form.Cells(cells =>
-            {
-                cells.Cell(
-                    "Collision",
-                    cell => cell.Switch("##camera-collision",
-                        !camera.DisableCollision,
-                        value => _values.Set(camera.Id, CameraProperties.DisableCollision, !value)),
-                    help: "Let walls push the camera");
-                cells.Cell(
-                    "Delimit",
-                    cell => cell.Switch("##camera-delimit",
-                        camera.DelimitCamera,
-                        value => _values.Set(camera.Id, CameraProperties.DelimitCamera, value)),
-                    help: "Lift zoom and pitch limits");
-            });
-        }
-        form.Pair(
-            "Orthographic",
-            cell => cell.Switch("##camera-ortho", camera.Orthographic,
-                value => _values.Set(camera.Id, CameraProperties.Orthographic, value),
-                help: "Flatten perspective entirely"),
-            "Ortho zoom",
-            cell => cell.Slider("##camera-ortho-zoom",
-                camera.OrthographicZoom, 0.1f, 10f,
+        form.Pair("Orthographic", cell => cell.Switch("##camera-orthographic", camera.Orthographic,
+                value => _values.Set(camera.Id, CameraProperties.Orthographic, value)),
+            "Zoom", cell => cell.Slider("##camera-ortho-zoom", camera.OrthographicZoom, 0.1f, 10f,
                 value => _values.Set(camera.Id, CameraProperties.OrthographicZoom, value),
-                disabled: !camera.Orthographic,
-                help: "Width of the flat view", onBegin: _values.Seal));
+                disabled: !camera.Orthographic, onBegin: _values.Seal),
+            help: "Flatten perspective and set the width of the view.");
     }
 
     private void FileRows(FormScope form, CameraReading camera)
@@ -626,7 +550,7 @@ public sealed class CameraPane
                 help: "Add a camera from a file to the scene");
             actions.Button("Save to file…", () => OpenSave(camera.Id));
             actions.Button("Save to library",
-                () => _librarySave.Ask(SelectionId.ForCamera(camera.Id), "camera", camera.Name));
+                () => _scenePane.AskSaveEntry(SelectionId.ForCamera(camera.Id), "camera", camera.Name));
         });
     }
 
@@ -635,16 +559,7 @@ public sealed class CameraPane
         form.Actions("Camera", actions =>
         {
             actions.Button("Clone",
-                () =>
-                {
-                    var clone = _creation.Duplicate(SelectionId.ForCamera(camera.Id));
-                    if (clone.Handle == null)
-                    {
-                        _notices.Report(new Outcome(false, clone.Detail), "Camera ▸ Clone");
-                        return;
-                    }
-                    _pendingCreation.SelectWhenReady(clone.Handle);
-                },
+                () => _pendingCreation.DuplicateAndSelect(SelectionId.ForCamera(camera.Id)),
                 help: "Duplicate this camera");
             if (!camera.IsDefault)
                 actions.Button("Destroy",
@@ -660,37 +575,23 @@ public sealed class CameraPane
                 () => RequestDestroyAll?.Invoke(), variant: ButtonVariant.Danger), alignRight: true);
     }
 
-    private void TrackingRows(FormScope form, CameraReading camera)
-    {
-        DrawTrackingActors?.Invoke(form, camera.Id);
-    }
-
     public void FollowActor(ActorId actorId, string displayName, CameraId cameraId) =>
         _notices.Report(_targets.Follow(cameraId, actorId, displayName), "Follow", refusal: true);
 
     public void ToggleTrackedBone(CameraId cameraId, BoneId boneId) =>
         _notices.Report(_targets.ToggleTrackedBone(cameraId, boneId), "Track bone", refusal: true);
 
-    // ── actions ──────────────────────────────────────────────────────────
-
     private void SetLive(CameraReading camera, bool live) =>
         _notices.Report(_values.SetLive(camera.Id, live), "Live", refusal: true);
 
-    /// <summary>Public for the sidebar context menu: same dialog, same pump.
-    /// </summary>
     public void OpenSave(CameraId id)
     {
         _folder.Open(_saveBrowser,
-            path => _scenePane.SaveEntryTo(SelectionId.ForCamera(id), path));
+            path => _scenePane.SaveEntryTo(SelectionId.ForCamera(id), path, _saveBrowser.CreateOnly));
     }
 
-    // ── state ────────────────────────────────────────────────────────────
-
-    /// <summary>The rail's camera for the rotation ball; null when the
-    /// selection resolves to no camera.</summary>
     public CameraReading? BallCamera() => TargetCamera().Camera;
 
-    /// <summary>Resolves the selected camera; stale IDs return a null reading.</summary>
     private (CameraId Id, CameraReading? Camera) TargetCamera()
     {
         if (_selection.Primary is not

@@ -41,17 +41,16 @@ public static class SceneRelativePlacement
 /// Relative placement also turns it by the change in the anchor's heading.</summary>
 public static class ScenePlacementRebase
 {
-    internal static void RebaseCompanionPlacement(
-        SceneActor actor, Func<Vector3, Vector3> move, Quaternion turn)
+    /// <summary>Older scenes store placement in the pose instead of ModelTransform.</summary>
+    public static PoseFile.BoneData? SavedPlacement(PoseFile? pose)
     {
-        if (actor.CompanionPose?.ModelAbsoluteValues is not { } placement)
-            return;
+        if (pose?.ModelAbsoluteValues is not { } placement)
+            return null;
         // The pose codec's legacy unset marker is not a world-space origin.
         if (placement.Position == Vector3.Zero &&
             placement.Rotation == Quaternion.Identity && placement.Scale == Vector3.Zero)
-            return;
-        placement.Position = move(placement.Position);
-        placement.Rotation = Quaternion.Normalize(turn * placement.Rotation);
+            return null;
+        return placement;
     }
 
     public static string? Rebase(
@@ -77,8 +76,7 @@ public static class ScenePlacementRebase
     /// <summary>
     /// The one walk over every world-space point a document states, shared by
     /// both rebases. <paramref name="turn"/> null is a pure translation: entity
-    /// rotations are left exactly as saved (the companion and group codecs
-    /// still take the identity turn, as they always did).
+    /// rotations are left exactly as saved (the group codec uses an identity turn).
     /// </summary>
     internal static void MoveAll(
         SceneFile scene, Func<Vector3, Vector3> move, Quaternion? turn, float yawDelta)
@@ -87,6 +85,13 @@ public static class ScenePlacementRebase
             turn is { } by ? Quaternion.Normalize(by * rotation) : rotation;
         var codecTurn = turn ?? Quaternion.Identity;
 
+        void MovePose(PoseFile? pose)
+        {
+            if (SavedPlacement(pose) is not { } placement) return;
+            placement.Position = move(placement.Position);
+            placement.Rotation = Turn(placement.Rotation);
+        }
+
         foreach (var actor in scene.Actors)
         {
             if (actor.ModelTransform is { } placement)
@@ -94,7 +99,8 @@ public static class ScenePlacementRebase
                 placement.Position = move(placement.Position);
                 placement.Rotation = Turn(placement.Rotation);
             }
-            RebaseCompanionPlacement(actor, move, codecTurn);
+            else MovePose(actor.Pose);
+            MovePose(actor.CompanionPose);
             // The gaze's world points are points in THIS scene: an actor
             // looking at a spot on the floor must keep looking at the same spot
             // on the moved floor. They are moved whatever the mode says,

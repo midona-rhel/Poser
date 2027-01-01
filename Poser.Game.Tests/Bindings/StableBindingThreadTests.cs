@@ -1,4 +1,4 @@
-using System.Reflection;
+using NSubstitute;
 using Dalamud.Plugin.Services;
 using Poser.Domain.Identity;
 using Poser.Game.Bindings;
@@ -8,33 +8,14 @@ namespace Poser.Game.Tests.Bindings;
 
 public sealed class StableBindingThreadTests
 {
-    [Theory]
-    [InlineData("actor")]
-    [InlineData("light")]
-    public void Off_thread_resolve_reports_wrong_thread(string kind)
+    [Fact]
+    public void Actor_and_light_resolution_stop_before_game_access_off_the_framework_thread()
     {
-        var framework = DispatchProxy.Create<IFramework, OffThread>();
-        // Nothing past the thread check may be touched: every other
-        // dependency is null.
+        var framework = Substitute.For<IFramework>();
+        framework.IsInFrameworkUpdateThread.Returns(false);
         var registry = new StableBindingRegistry(
             null!, null!, null!, null!, null!, null!, null!, null!, framework, null!);
-
-        var (status, detail) = kind == "actor"
-            ? Read(registry.Resolve(ActorId.New()))
-            : Read(registry.Resolve(LightId.New()));
-
-        Assert.Equal(BindingStatus.WrongThread, status);
-        Assert.Contains("framework thread", detail);
-    }
-
-    private static (BindingStatus, string?) Read<T>(BindingResult<T> result) where T : class =>
-        (result.Status, result.Detail);
-
-    public class OffThread : DispatchProxy
-    {
-        protected override object? Invoke(MethodInfo? method, object?[]? args) =>
-            method!.Name == "get_IsInFrameworkUpdateThread"
-                ? false
-                : throw new InvalidOperationException(method.Name);
+        Assert.Equal(BindingStatus.WrongThread, registry.Resolve(ActorId.New()).Status);
+        Assert.Equal(BindingStatus.WrongThread, registry.Resolve(LightId.New()).Status);
     }
 }

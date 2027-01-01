@@ -1,11 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Poser.Domain.Preferences;
 
 namespace Poser.Documents.Config;
 
-/// <summary>One action's two chords. Both are ordinary config text
-/// (<see cref="KeyChord"/>'s vocabulary); empty is unbound.</summary>
 public sealed class KeybindSlots
 {
     public string Primary { get; set; } = string.Empty;
@@ -21,9 +20,6 @@ public sealed class KeybindSlots
 
     public KeybindSlots Copy() => new(Primary, Secondary);
 
-    /// <summary>The chord in a slot: 0 is primary, 1 is secondary. Slots are
-    /// addressed by index because the rebind UI is two identical columns and
-    /// a bool would read as "the other one".</summary>
     public string this[int slot]
     {
         get => slot == 0 ? Primary : Secondary;
@@ -37,7 +33,6 @@ public sealed class KeybindSlots
     }
 }
 
-/// <summary>Which tool's chords a preset speaks.</summary>
 public enum KeybindPreset
 {
     Poser,
@@ -45,26 +40,31 @@ public enum KeybindPreset
     Ktisis,
 }
 
-/// <summary>One bindable action: the id it persists under, the group its
-/// settings row sits in, and the sentence its row explains itself with.</summary>
 public sealed record KeybindAction(string Id, string Group, string Help);
 
-/// <summary>
-/// Lists every bindable action and the default chords for each preset. The
-/// runtime binder, settings page, and shortcut labels all use this list.
-///
-/// <para>Ids are the persisted keys and are frozen: the seven original ids
-/// are the ones a pre-dual-slot config already holds, so renaming one would
-/// silently unbind it.</para>
-///
-/// <para>Preset chords are transcribed from the reference sources —
-/// Brio <c>Config/InputManagerConfiguration.cs</c>, Ktisis
-/// <c>Actions/Handlers/**</c>. An action the reference has no counterpart for
-/// keeps Poser's own default; where the reference deliberately ships the
-/// action unbound, so does the preset.</para>
-/// </summary>
+/// <summary>Action IDs are also the keys in saved settings.</summary>
 public static class KeybindRegistry
 {
+    public const string Search = "Search actions";
+    public const string Wheel = "Radial menu";
+    public const string BakeIk = "Bake IK";
+    public const string EnableIk = "Enable IK";
+    public const string Light = "Toggle light";
+    public const string Shadows = "Toggle light shadows";
+    public const string Reflections = "Toggle light reflections";
+    public const string GeneratePhysics = "Generate physics";
+    public const string Dolly = "Dolly cam";
+    public const string Portrait = "Toggle portrait";
+    public const string Center = "Center camera on actor";
+    public const string Physics = "Toggle scene physics";
+    public const string Playback = "Play / pause actor";
+    public const string Flight = "FREE CAMERA";
+    public static readonly string[] DefaultWheel =
+    [
+        "Translate mode", "Rotate mode", "Scale mode", "Toggle transform space",
+        "Toggle bone overlay", "Open pose library", "Undo", "Redo",
+    ];
+
     public const string GroupEditing = "EDITING";
     public const string GroupGizmo = "GIZMO";
     public const string GroupOverlay = "OVERLAY";
@@ -72,23 +72,29 @@ public static class KeybindRegistry
     public const string GroupScene = "SCENE";
     public const string GroupPose = "POSE";
 
-    // ── actions ──────────────────────────────────────────────────────────
-
     public static IReadOnlyList<KeybindAction> Actions { get; } =
     [
+        new(Search, "QUICK ACTIONS", "Find an action by name or shortcut"),
+        new(Wheel, "QUICK ACTIONS", "Hold the key, point at an action and release to run it"),
+        new("Fly forward", Flight, "Move forward"),
+        new("Fly backward", Flight, "Move backward"),
+        new("Fly left", Flight, "Move left"),
+        new("Fly right", Flight, "Move right"),
+        new("Fly up", Flight, "Ascend"),
+        new("Fly down", Flight, "Descend"),
         new("Undo", GroupEditing, "Undo the last move, rotation or scale"),
         new("Redo", GroupEditing, "Reapply the change you undid"),
-        new("Undo selected entity", GroupEditing, "Undo the selected entity's latest independent change; bones use their actor"),
+        new("Undo selected entity", GroupEditing, "Undo the selected entity's latest independent change"),
         new("Redo selected entity", GroupEditing, "Redo the selected entity's latest independent change"),
         new("Deselect", GroupEditing, "Drop the current selection"),
 
-        new("Import pose", GroupPose, "Open import options for the globally selected actor"),
-        new("Import pose from file", GroupPose, "Choose a pose file for the globally selected actor"),
-        new("Export pose", GroupPose, "Open export options for the globally selected actor"),
-        new("Export pose to file", GroupPose, "Choose where to save the globally selected actor's pose"),
-        new("Copy pose", GroupPose, "Copy the globally selected actor's pose to the clipboard"),
-        new("Paste pose", GroupPose, "Import a clipboard pose onto the globally selected actor"),
-        new("Play / pause actor", GroupPose, "Toggle playback for the globally selected actor, like its context menu"),
+        new("Import pose", GroupPose, "Open import options for the selected actor"),
+        new("Import pose from file", GroupPose, "Choose a pose file for the selected actor"),
+        new("Export pose", GroupPose, "Open export options for the selected actor"),
+        new("Export pose to file", GroupPose, "Choose where to save the selected actor's pose"),
+        new("Copy pose", GroupPose, "Copy the selected actor's pose to the clipboard"),
+        new("Paste pose", GroupPose, "Import a clipboard pose onto the selected actor"),
+        new(Playback, GroupPose, "Toggle playback for the selected actor, like its context menu"),
 
         new("Translate mode", GroupGizmo, "Gizmo moves the selection"),
         new("Rotate mode", GroupGizmo, "Gizmo rotates the selection"),
@@ -120,26 +126,36 @@ public static class KeybindRegistry
         new("Next tab", GroupWindows, "Move to the next inspector tab"),
         new("Previous tab", GroupWindows, "Move to the previous inspector tab"),
 
+        new(BakeIk, GroupPose, "Bake the selected live IK endpoints or all live chains on the selected actor"),
+        new(EnableIk, GroupPose, "Enable live IK on the selected chain end"),
+        new(Light, GroupScene, "Activate or deactivate the selected light"),
+        new(Shadows, GroupScene, "Switch dynamic shadows on or off for the selected light"),
+        new(Reflections, GroupScene, "Switch reflections on or off for the selected light"),
+        new(GeneratePhysics, GroupPose, "Create body colliders that follow the bones of the selected actor"),
+        new(Dolly, GroupScene, "Adjust dolly zoom on the live perspective camera"),
+        new(Portrait, GroupScene, "Rotate the live camera between portrait and landscape"),
+        new(Center, GroupScene, "Center the camera on the selected actor"),
+        new(Physics, GroupScene, "Pause or resume hair and clothing physics for the whole scene"),
         new("Next camera", GroupScene, "Make the next camera live"),
         new("Previous camera", GroupScene, "Make the previous camera live"),
         new("Freeze all actors", GroupScene, "Pause every actor's animation"),
         new("Resume all actors", GroupScene, "Resume every actor's animation"),
     ];
 
-    // ── presets ──────────────────────────────────────────────────────────
+    public static readonly KeybindAction[] Commands = Actions
+        .Where(action => action.Group != Flight && action.Id is not (Search or Wheel)).ToArray();
 
-    /// <summary>
-    /// Poser's own chords. The seven originals are unchanged; the overlay
-    /// toggle takes Ctrl+O because BOTH references ship that chord for it,
-    /// and every other new action ships unbound. Redo carries a second
-    /// default — Ctrl+Shift+Z, what a Ktisis user's hand already does —
-    /// which is the whole point of a second slot. Deselect takes Escape,
-    /// which is what both references bind it to (Brio's <c>Posing_Esc</c>,
-    /// Ktisis's <c>Select_None</c>) and what the window no longer answers.
-    /// </summary>
     private static readonly Dictionary<string, KeybindSlots> PoserDefaults =
         new(StringComparer.Ordinal)
         {
+            [Search] = new("E"),
+            [Wheel] = new("Q"),
+            ["Fly forward"] = new("W"),
+            ["Fly backward"] = new("S"),
+            ["Fly left"] = new("A"),
+            ["Fly right"] = new("D"),
+            ["Fly up"] = new("Space"),
+            ["Fly down"] = new("C"),
             ["Undo"] = new("Ctrl+Z"),
             ["Redo"] = new("Ctrl+Y", "Ctrl+Shift+Z"),
             ["Undo selected entity"] = new("Alt+Z"),
@@ -153,14 +169,6 @@ public static class KeybindRegistry
             ["Toggle bone overlay"] = new("Ctrl+O"),
         };
 
-    /// <summary>
-    /// Brio's <c>_defaultKeyBindings</c>. Read the constructor positionally:
-    /// <c>KeyConfig(key, requireShift, requireCtrl, requireAlt)</c> — so
-    /// <c>new KeyConfig(M, true)</c> is Shift+M, not Ctrl+M.
-    ///
-    /// <para>Brio ships its four gizmo-operation binds as NO_KEY, so this
-    /// preset leaves them unbound rather than inventing chords for them.</para>
-    /// </summary>
     private static readonly Dictionary<string, KeybindSlots> BrioDefaults =
         new(StringComparer.Ordinal)
         {
@@ -173,11 +181,6 @@ public static class KeybindRegistry
             ["Resume all actors"] = new("Shift+N"),
         };
 
-    /// <summary>
-    /// Ktisis's <c>KeybindInfo.Default</c> combos. The toolbar window binds
-    /// (F1–F8) map onto Poser's equivalent surfaces where one exists; the
-    /// freecam movement binds have no Poser counterpart and are absent.
-    /// </summary>
     private static readonly Dictionary<string, KeybindSlots> KtisisDefaults =
         new(StringComparer.Ordinal)
         {
@@ -205,11 +208,6 @@ public static class KeybindRegistry
             _ => PoserDefaults,
         };
 
-    /// <summary>
-    /// Returns every registered action in registry order. Actions absent from
-    /// the selected preset are returned unbound; applying a preset does not
-    /// preserve their previous chords.
-    /// </summary>
     public static Dictionary<string, KeybindSlots> Bindings(
         KeybindPreset preset)
     {
@@ -219,20 +217,23 @@ public static class KeybindRegistry
         foreach (var action in Actions)
             result[action.Id] = table.TryGetValue(action.Id, out var slots)
                 ? slots.Copy()
-                : new KeybindSlots();
+                : action.Group == Flight || action.Id is Search or Wheel
+                    ? Default(action.Id)
+                    : new KeybindSlots();
         return result;
     }
 
-    /// <summary>Poser's shipped chords for one action, for a stored binding
-    /// that has no entry at all (a config written before the action
-    /// existed).</summary>
+    private static readonly KeybindSlots Unbound = new();
+
+    // Shortcut dispatch only reads these values. Editable bindings come from Resolve.
+    public static KeybindSlots Slots(UIConfiguration ui, string id) =>
+        ui.Bindings.TryGetValue(id, out var saved) ? saved : PoserDefaults.GetValueOrDefault(id, Unbound);
+
     public static KeybindSlots Default(string actionId) =>
         PoserDefaults.TryGetValue(actionId, out var slots)
             ? slots.Copy()
             : new KeybindSlots();
 
-    /// <summary>The stored bindings filled out to the whole registry, so
-    /// every caller iterates one shape.</summary>
     public static Dictionary<string, KeybindSlots> Resolve(
         IReadOnlyDictionary<string, KeybindSlots> stored)
     {
@@ -246,57 +247,34 @@ public static class KeybindRegistry
         return result;
     }
 
-    // ── conflicts ────────────────────────────────────────────────────────
-
-    /// <summary>One slot of one action: the pair a conflict is reported
-    /// against, and the pair the settings page addresses a row by.</summary>
     public readonly record struct SlotRef(string ActionId, int Slot);
 
-    /// <summary>
-    /// Returns each slot whose parsed chord is used by another slot. Both
-    /// slots are reported, including duplicate primary and secondary chords
-    /// on the same action.
-    ///
-    /// <para>Unbound slots never conflict: "nothing" is not a chord.</para>
-    /// </summary>
+    private static IEnumerable<(SlotRef Slot, KeyChord Chord)> BoundSlots(
+        IReadOnlyDictionary<string, KeybindSlots> bindings)
+    {
+        foreach (var (action, slots) in bindings)
+            for (int i = 0; i < 2; i++)
+                if (KeyChord.Parse(slots[i]) is { IsBound: true } chord)
+                    yield return (new(action, i), chord);
+    }
+
+    /// <summary>Returns the action that already owns the chord, excluding the slot being edited.</summary>
+    public static string? Holder(IReadOnlyDictionary<string, KeybindSlots> bindings, SlotRef target, KeyChord chord)
+    {
+        foreach (var (slot, bound) in BoundSlots(bindings))
+            if (slot != target && bound == chord)
+                return slot.ActionId;
+        return null;
+    }
+
     public static Dictionary<SlotRef, IReadOnlyList<string>> Conflicts(
         IReadOnlyDictionary<string, KeybindSlots> bindings)
     {
-        ArgumentNullException.ThrowIfNull(bindings);
-        var holders = new Dictionary<string, List<SlotRef>>(
-            StringComparer.OrdinalIgnoreCase);
-        foreach (var action in Actions)
-        {
-            if (!bindings.TryGetValue(action.Id, out var slots))
-                continue;
-            for (int slot = 0; slot < 2; slot++)
-            {
-                // Compared as PARSED chords rendered back to canonical text:
-                // "ctrl+z" and "Ctrl+Z" are one binding, and unparseable text
-                // is unbound on both sides of the comparison.
-                string chord = KeyChord.Parse(slots[slot]).ToString();
-                if (chord.Length == 0)
-                    continue;
-                if (!holders.TryGetValue(chord, out var list))
-                    holders[chord] = list = [];
-                list.Add(new SlotRef(action.Id, slot));
-            }
-        }
-
         var conflicts = new Dictionary<SlotRef, IReadOnlyList<string>>();
-        foreach (var (_, list) in holders)
-        {
-            if (list.Count < 2)
-                continue;
-            foreach (var slot in list)
-            {
-                var others = new List<string>(list.Count - 1);
-                foreach (var other in list)
-                    if (other != slot && !others.Contains(other.ActionId))
-                        others.Add(other.ActionId);
-                conflicts[slot] = others;
-            }
-        }
+        foreach (var group in BoundSlots(bindings).GroupBy(entry => entry.Chord, entry => entry.Slot))
+            if (group.Count() > 1)
+                foreach (var slot in group)
+                    conflicts[slot] = group.Where(other => other != slot).Select(other => other.ActionId).Distinct().ToArray();
         return conflicts;
     }
 }

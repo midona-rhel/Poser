@@ -23,10 +23,11 @@ public static class IdleModDiagnostics
         var encoder = new IdleHavokEncoder(scanner);
         PapAnimationDocument ReadGame(string gamePath) => new(data.GetFile(gamePath)!.Data);
         string prefix = $"chara/human/{race}/animation/a0001/bt_common/emote/pose01_";
-        var files = IdlePapBuilder.Files(race, face, ReadGame(prefix + "start.pap"), ReadGame(prefix + "loop.pap"),
-            ReadGame($"chara/human/{race}/animation/{face}/nonresident/emot/joy.pap"),
-            encoder.Extract(entry.HavokBytes, 0), encoder.Extract(hold.HavokBytes, 0),
-            encoder.Extract(entry.HavokBytes, 1), encoder.Extract(hold.HavokBytes, 1));
+        var template = ReadGame($"chara/human/{race}/animation/{face}/nonresident/emot/joy.pap");
+        var files = IdlePapBuilder.BodyFiles(race, 1, ReadGame(prefix + "start.pap"), ReadGame(prefix + "loop.pap"),
+            template.FaceClip.Name, encoder.Extract(entry.HavokBytes, 0), encoder.Extract(hold.HavokBytes, 0), 45, 70)
+            .Concat(IdlePapBuilder.FaceFiles(race, 1, face, template,
+                encoder.Extract(entry.HavokBytes, 1), encoder.Extract(hold.HavokBytes, 1), 45, 70)).ToArray();
         new IdleModPackage("Poser idle expression test", "Rebuilt facial library routing. Use the same character, face, skeleton mods and Customize+ profile as the original test.", files).WriteNew(destination);
         return new { ok = true, destination };
     }

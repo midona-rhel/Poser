@@ -86,7 +86,7 @@ public sealed unsafe partial class AnimationNativeState
     // mode for client objects; with no emote playing it only clears the pose.
     private delegate void StopLoopedEmoteDelegate(EmoteController* controller, nint flags);
     private readonly StopLoopedEmoteDelegate? _stopLoopedEmote;
-    private readonly GPoseMotionRecords _gposeMotion;
+    internal readonly GPoseMotionRecords Motion;
     // TimelineContainer::SetWeaponDrawn 0x1408BFBC0 (patchcheck TimelineContainer.SetWeaponDrawn):
     // Flags3 bit 6, a looped emote stopped, and the draw (1) or sheathe (2) row through
     // the queued play; the ornament rider too.
@@ -237,7 +237,7 @@ public sealed unsafe partial class AnimationNativeState
             "EmoteController.StopLoopedEmote", "a Full body animation played over a sitting or looped emote no longer stops that emote or clears its pose");
         _actionTimelineRow = Optional<ActionTimelineRowDelegate>(Poser.Game.Natives.NativeSignatures.Sheet_GetActionTimelineRow,
             "Sheet.GetActionTimelineRow", "an additive animation such as a nod stops the Upper body layer");
-        _gposeMotion = new GPoseMotionRecords(sigScanner, log);
+        Motion = new GPoseMotionRecords(sigScanner, log);
     }
 
     private T? Required<T>(string signature, string name, List<string> missing) where T : Delegate
@@ -395,9 +395,13 @@ public sealed unsafe partial class AnimationNativeState
         return binding.ptr != null && binding.ptr->Animation.ptr != null;
     }
 
-    /// <summary>Reads controls with bound animations and a token based on skeleton address
-    /// and control count. The token detects those changes, but cannot detect a
-    /// replacement or reordering that keeps the same address and count.</summary>
+#if DEBUG
+    public IReadOnlyList<ScrubControlReading> ProbeControls(ActorId actor)
+    {
+        var character = Resolve(actor, out _);
+        return character == null ? Array.Empty<ScrubControlReading>() : CollectControls(character, out _);
+    }
+
     internal static List<ScrubControlReading> CollectControls(Character* character, out ulong token)
     {
         var result = new List<ScrubControlReading>();
@@ -413,7 +417,9 @@ public sealed unsafe partial class AnimationNativeState
         return result;
     }
 
-    /// <summary>The token <see cref="CollectControls"/> gives, without the readings.</summary>
+#endif
+
+    /// <summary>Reject indexed drags when the skeleton or bound control count changes.</summary>
     internal static ulong ControlToken(Character* character)
     {
         int count = 0;
@@ -435,12 +441,12 @@ public sealed unsafe partial class AnimationNativeState
     /// cleared. Unless BaseOverride already repeats it, it also plays at priority 1 or
     /// more, so the base-idle pick leaves it until it ends, as the game does with actions.
     /// </summary>
-    internal Outcome PlayTimeline(Character* character, ushort timeline) =>
-        Play(character, timeline, leaveLoop: true);
+    internal Outcome PlayTimeline(ActorId actor, Character* character, ushort timeline) =>
+        Play(character, timeline, actor);
 
     /// <summary>A row played again as it was (a redraw's replay): the mode stays.</summary>
     internal Outcome ReplayTimeline(Character* character, ushort timeline) =>
-        Play(character, timeline, leaveLoop: false);
+        Play(character, timeline);
 
     /// <summary>An intro played again with its loop queued behind it, as the game queues
     /// an emote (TimelineContainer::PlayActionTimeline): a redraw clears the queue, and
@@ -452,14 +458,14 @@ public sealed unsafe partial class AnimationNativeState
             return true;
         });
 
-    private Outcome Play(Character* character, ushort timeline, bool leaveLoop)
+    private Outcome Play(Character* character, ushort timeline, ActorId? owner = null)
     {
         if (_timelineSheet.GetRowOrDefault(timeline) == null)
             return Outcome.Fail("Timeline playback failed: the game has no such animation.");
         bool fullBody = TimelineSlot(timeline) is AnimationSlot.Base or null;
-        if (fullBody && leaveLoop)
+        if (fullBody && owner is { } actor)
         {
-            _gposeMotion.TakeOver(character);
+            Motion.TakeOver(actor, character);
             LeaveForFullBody(character);
         }
         var sequencer = &character->Timeline.TimelineSequencer;
@@ -528,9 +534,10 @@ public sealed unsafe partial class AnimationNativeState
     /// is played again. A capture in the mode the actor is still in (a layer reset's
     /// own snapshot) keeps the emote and pose it runs.
     /// </summary>
-    internal Outcome RestoreFullBody(Character* character, CharacterModes mode, byte param,
-        ushort baseOverride, ushort slotTimeline)
+    internal Outcome RestoreFullBody(Character* character, BaseAnimationCapture capture)
     {
+        var mode = (CharacterModes)capture.Mode;
+        var (_, param, baseOverride, slotTimeline) = capture;
         bool loop = mode is CharacterModes.EmoteLoop or CharacterModes.InPositionLoop;
         bool sameMode = character->Mode == mode && character->ModeParam == param;
         // Already in the captured state (a layer reset that never touched the Full
@@ -538,25 +545,21 @@ public sealed unsafe partial class AnimationNativeState
         // standing pose replayed after a redraw, to the base-idle pick.
         if (sameMode && character->Timeline.BaseOverride == baseOverride
             && character->Timeline.TimelineSequencer.TimelineIds[0] == slotTimeline)
-        {
-            _gposeMotion.GiveBack(character, mode, param, baseOverride, slotTimeline);
             return Outcome.Ok();
-        }
         if (!sameMode)
             LeaveForFullBody(character);
         character->Timeline.BaseOverride = loop ? (ushort)0 : baseOverride;
         _cancelTimeline!(&character->Timeline, nint.Zero, nint.Zero);
         if (!loop || IsRealPlayer(character))
-        {
-            _gposeMotion.GiveBack(character, mode, param, baseOverride, slotTimeline);
             return Outcome.Ok();
-        }
         if (!sameMode)
             EnterLoopMode(character, mode, param);
-        var replayed = param == 0 && slotTimeline != 0 ? ReplayTimeline(character, slotTimeline) : Outcome.Ok();
-        _gposeMotion.GiveBack(character, mode, param, baseOverride, slotTimeline);
-        return replayed;
+        return param == 0 && slotTimeline != 0 ? ReplayTimeline(character, slotTimeline) : Outcome.Ok();
     }
+
+    internal static BaseAnimationCapture CaptureBase(Character* character) => new(
+        (byte)character->Mode, character->ModeParam, character->Timeline.BaseOverride,
+        character->Timeline.TimelineSequencer.TimelineIds[0]);
 
     /// <summary>Enters a loop mode and keeps the placement Poser gave the actor: the
     /// chair's enter hook sets the sit height into DrawOffset/CameraOffset. Not for the
@@ -570,10 +573,6 @@ public sealed unsafe partial class AnimationNativeState
         character->CameraOffset = cameraOffset;
         ClearEmoteCancelPending(character);
     }
-
-    /// <summary>Stops GPose replaying the actor's recorded motion before a stance
-    /// takes the Full body.</summary>
-    internal void TakeOverGPoseMotion(Character* character) => _gposeMotion.TakeOver(character);
 
     /// <summary>
     /// A row with +0x14 bit 2 (the additives measured: add_yes, add_no) makes
@@ -596,15 +595,18 @@ public sealed unsafe partial class AnimationNativeState
             }
         }
 #if DEBUG
+        bool previous = _probeOurWrite;
         _probeOurWrite = true;
 #endif
-        bool played = play();
-        if (rowFlags != null)
-            *rowFlags |= 4;
+        try { return play(); }
+        finally
+        {
+            if (rowFlags != null)
+                *rowFlags |= 4;
 #if DEBUG
-        _probeOurWrite = false;
+            _probeOurWrite = previous;
 #endif
-        return played;
+        }
     }
 
     /// <summary>The game's posture (EmoteController::GetPosture): 0 standing, 1 ground
@@ -661,7 +663,7 @@ public sealed unsafe partial class AnimationNativeState
     /// The local player uses PlayEmoteRows instead. Returns true once the game
     /// has accepted one of this emote's animations in the full-body slot.
     /// </summary>
-    internal bool PlayEmoteFromStart(Character* character, uint emoteId, ushort loop)
+    internal bool PlayEmoteFromStart(ActorId actor, Character* character, uint emoteId, ushort loop)
     {
         if (_emoteSheet.GetRowOrDefault(emoteId) is not { } emote)
             return false;
@@ -673,12 +675,12 @@ public sealed unsafe partial class AnimationNativeState
         // seated, is played as it is. Starting the emote through the game would
         // stand the actor up first and play the standing version.
         if (loop != 0 && loop != standingLoop)
-            return Play(character, loop, leaveLoop: false).Success;
+            return Play(character, loop).Success;
         ushort first = intro != 0 ? intro : standingLoop;
         if (first == 0)
             return false;
         var sequencer = &character->Timeline.TimelineSequencer;
-        _gposeMotion.TakeOver(character);
+        Motion.TakeOver(actor, character);
         LeaveForFullBody(character);
         // Pose emotes and paused loops without an EmoteMode need EmoteLoop mode
         // so the normal idle animation leaves them playing.

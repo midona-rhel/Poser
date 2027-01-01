@@ -39,7 +39,7 @@ public sealed class EnvironmentPane
     private EnvironmentReading _reading = new();
     private readonly IEnvironmentControl _values;
     private readonly ITextureProvider _textures;
-    private readonly global::Poser.Application.Library.ILibrarySceneSave _librarySave;
+    private readonly global::Poser.Application.Library.LibrarySceneSave _librarySave;
 
     private const string TimeUnavailable =
         "Poser could not hook the game clock, so the time cannot be held";
@@ -147,7 +147,7 @@ public sealed class EnvironmentPane
 
     public EnvironmentPane(
         ITextureProvider textures,
-        global::Poser.Application.Library.ILibrarySceneSave librarySave,
+        global::Poser.Application.Library.LibrarySceneSave librarySave,
         UserNotices notices,
         global::Poser.UI.Controls.EntityNameModal names,
         IEnvironmentControl values)

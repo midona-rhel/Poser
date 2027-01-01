@@ -93,11 +93,7 @@ public partial class MainWindow
     private void OnRowClicked(ShellSidebarRow row)
     {
         ApplyRowClick(row);
-        // The row was clicked while the shell is already drawing, and the tab
-        // strip is a function of the selection's type: without this the rest
-        // of the frame renders the incoming pane through the outgoing strip's
-        // viewport contract, and draws the outgoing strip's labels with it.
-        ResyncTabLayout();
+        RefreshProperties();
     }
 
     private void ApplyRowClick(ShellSidebarRow row)
@@ -113,11 +109,6 @@ public partial class MainWindow
             return;
         }
 
-        // Touching anything in the scene tree is leaving the library or the
-        // scene workspace: they are alternatives in one workspace. A selecting
-        // click leaves through the selection itself; a bare category
-        // disclosure selects nothing, so the tree still states it here.
-        _workspace.Leave();
         // A group row selects its whole MEMBERSHIP — the anonymous-group
         // machinery does the rest. Ctrl adds the members instead.
         if (row.Tag is GroupRowTag groupTag)
@@ -153,17 +144,7 @@ public partial class MainWindow
             && id.Kind == SceneEntityKind.Bone
             && id.Bone is null)
         {
-            if (io.KeyCtrl)
-            {
-                foreach (var bone in row.SelectionBones)
-                    _selection.Toggle(SelectionId.ForBone(bone));
-            }
-            else
-            {
-                _selection.Select(SelectionId.ForBone(row.SelectionBones[0]));
-                for (int i = 1; i < row.SelectionBones.Count; i++)
-                    _selection.Add(SelectionId.ForBone(row.SelectionBones[i]));
-            }
+            _selection.SelectBones(row.SelectionBones.Select(bone => SelectionId.ForBone(bone)), io.KeyCtrl);
             return;
         }
         // Multi-selection keeps ONE parent — the anchor's: root things
@@ -174,11 +155,9 @@ public partial class MainWindow
             && SelectionParentIs(clickedParent))
         {
             var displayOrder = new List<SelectionId>();
-            foreach (var section in _vm.Sections)
-                foreach (var visibleRow in section.Rows)
-                    if (visibleRow.Tag is SelectionId visibleId
-                        && _groups.GroupOf(visibleId)?.Id == clickedParent)
-                        displayOrder.Add(visibleId);
+            foreach (var visibleRow in _vm.SidebarRows)
+                if (visibleRow.Tag is SelectionId visibleId && _groups.GroupOf(visibleId)?.Id == clickedParent)
+                    displayOrder.Add(visibleId);
             _selection.SelectRange(anchor, id, displayOrder);
         }
         else if (io.KeyCtrl && SelectionParentIs(clickedParent))

@@ -175,16 +175,18 @@ public sealed class OverlayNodeService : IDisposable, IOverlayNodeService
     private readonly IOverlayNodeDrawer _drawer;
     private readonly IEventBus _events;
     private readonly IPluginLog _log;
+    private readonly Application.Presentation.IUserNotices _notices;
     private readonly List<OverlayNodeHandle> _nodes = new();
 
     private int _nextId;
     private bool _disposed;
 
-    public OverlayNodeService(IOverlayNodeDrawer drawer, IEventBus events, IPluginLog log)
+    public OverlayNodeService(IOverlayNodeDrawer drawer, IEventBus events, IPluginLog log, Application.Presentation.IUserNotices notices)
     {
         _drawer = drawer;
         _events = events;
         _log = log;
+        _notices = notices;
         _drawer.Moved = OnNodeMoved;
         _events.Subscribe<GPoseStateChangedEvent>(OnGPoseChanged);
     }
@@ -264,7 +266,7 @@ public sealed class OverlayNodeService : IDisposable, IOverlayNodeService
             var handle = new OverlayNodeHandle(
                 this, ++_nextId, node, document);
             _nodes.Add(handle);
-            _events.Publish(new OverlayNodeListChangedEvent());
+            _events.Publish(new SceneBindingsChangedEvent());
             return handle;
         }
         catch (Exception ex)
@@ -280,7 +282,7 @@ public sealed class OverlayNodeService : IDisposable, IOverlayNodeService
         if (handle == null)
             return;
         if (_nodes.Remove(handle))
-            _events.Publish(new OverlayNodeListChangedEvent());
+            _events.Publish(new SceneBindingsChangedEvent());
         DestroyNative(handle);
     }
 
@@ -294,7 +296,7 @@ public sealed class OverlayNodeService : IDisposable, IOverlayNodeService
             DestroyNative(_nodes[i]);
         _nodes.Clear();
         _log.Information("[GPoseLifetime] overlay-cleanup-complete");
-        _events.Publish(new OverlayNodeListChangedEvent());
+        _events.Publish(new SceneBindingsChangedEvent());
     }
 
     /// <summary>Redraws a node with new values. The values are already stored,
@@ -310,6 +312,7 @@ public sealed class OverlayNodeService : IDisposable, IOverlayNodeService
         }
         catch (Exception ex)
         {
+            _notices.Note("The overlay changed, but the game could not redraw it.");
             _log.Warning(
                 $"OverlayNodeService: redrawing a node failed: {ex.Message}");
         }

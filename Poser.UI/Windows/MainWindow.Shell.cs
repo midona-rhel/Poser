@@ -52,50 +52,16 @@ public partial class MainWindow
         // Pose-file commands need the selected actor's skeleton.
         bool poseTarget = SelectedSkeleton() != null;
         var poseActor = _selection.PrimaryActor;
-        var uiConfig = _configuration.Config.UI;
-        bool sceneOpen = GetSceneWindowOpen?.Invoke() ?? true;
-        bool inspectorOpen = GetInspectorWindowOpen?.Invoke() ?? true;
-        int layoutState = (uiConfig.DetachedShell ? 1 : 0)
-            | (sceneOpen ? 2 : 0)
-            | (_contentHidden ? 4 : 0)
-            | (uiConfig.SplitInspector ? 8 : 0)
-            | (inspectorOpen ? 16 : 0);
-        if (_shellMenuRowsBuilt
-            && poseTarget == _shellMenuPoseTarget
-            && poseActor == _shellMenuActor
-            && layoutState == _shellMenuLayoutState)
+        if (_shellMenuRowsBuilt && poseTarget == _shellMenuPoseTarget && poseActor == _shellMenuActor)
             return;
         _shellMenuRowsBuilt = true;
         _shellMenuPoseTarget = poseTarget;
         _shellMenuActor = poseActor;
-        _shellMenuLayoutState = layoutState;
-
-        FillShellMenuItems(
-            _shellMenuItems,
-            poseTarget,
-            uiConfig.DetachedShell,
-            sceneOpen,
-            _contentHidden,
-            uiConfig.SplitInspector,
-            inspectorOpen);
-        _shellMenuItems[(int)ShellCommand.Pose].SubmenuItems![2].SubmenuItems =
-            _poseFileSection.BuildExportSubmenu(poseActor);
-    }
-
-    /// <summary>Fills the shell menu rows for the current UI state.</summary>
-    internal static void FillShellMenuItems(
-        Span<ContextMenuItem> items,
-        bool poseTarget,
-        bool detachedShell,
-        bool sceneOpen,
-        bool contentHidden,
-        bool splitInspector = false,
-        bool inspectorOpen = true)
-    {
+        var items = _shellMenuItems;
         items[(int)ShellCommand.ShowLibrary] =
-            new ContextMenuItem("Show library", TablerIcon.Book);
+            new ContextMenuItem("Library", TablerIcon.LayoutGrid);
         items[(int)ShellCommand.OpenSpawn] =
-            new ContextMenuItem("Open the spawn menu", TablerIcon.Plus);
+            new ContextMenuItem("Add to scene", TablerIcon.Plus);
         items[(int)ShellCommand.Pose] =
             new ContextMenuItem(
                 "Pose", TablerIcon.Walk, disabled: !poseTarget,
@@ -108,55 +74,25 @@ public partial class MainWindow
                 ]);
         items[(int)ShellCommand.Scene] =
             new ContextMenuItem(
-                "Scene", TablerIcon.Movie,
+                "Scene files", TablerIcon.Movie,
                 submenuItems:
                 [
-                    new ContextMenuItem("Save", TablerIcon.DeviceFloppy),
+                    new ContextMenuItem("Load from file…", TablerIcon.Folder),
+                    new ContextMenuItem("Save to file…", TablerIcon.DeviceFloppy),
+                    new ContextMenuItem("Save to library…", TablerIcon.Upload),
                 ]);
         items[(int)ShellCommand.LayoutSeparator] = ContextMenuItem.Separator;
-        // The properties panel is the main window's own content: it opens
-        // and closes, and only while the sidebar lives apart from it.
-        items[(int)ShellCommand.PropertiesPanel] =
-            new ContextMenuItem(
-                contentHidden
-                    ? "Open the properties panel"
-                    : "Close the properties panel",
-                contentHidden ? TablerIcon.LayoutPanel : TablerIcon.X,
-                disabled: !detachedShell);
-        items[(int)ShellCommand.Sidebar] =
-            new ContextMenuItem(
-                "Sidebar", TablerIcon.LayoutSidebarLeft,
-                submenuItems: PanelVerbs(
-                    TablerIcon.LayoutSidebarLeft,
-                    attached: !detachedShell, open: sceneOpen));
-        items[(int)ShellCommand.Inspector] =
-            new ContextMenuItem(
-                "Inspector", TablerIcon.LayoutSidebarRight,
-                submenuItems: PanelVerbs(
-                    TablerIcon.LayoutSidebarRight,
-                    attached: !splitInspector, open: inspectorOpen));
+        items[(int)ShellCommand.Environment] = new("Environment", TablerIcon.Sun);
+        items[(int)ShellCommand.SceneTree] = new("Scene", TablerIcon.LayoutSidebarLeft);
+        items[(int)ShellCommand.Inspector] = new("Inspector", TablerIcon.LayoutSidebarRight);
+        items[(int)ShellCommand.Pose].SubmenuItems![2].SubmenuItems =
+            _poseFileSection.BuildExportSubmenu(poseActor);
         items[(int)ShellCommand.SettingsSeparator] = ContextMenuItem.Separator;
         items[(int)ShellCommand.ReportIssue] =
             new ContextMenuItem("Report an issue", TablerIcon.Bug);
         items[(int)ShellCommand.OpenSettings] =
-            new ContextMenuItem("Open settings", TablerIcon.Settings);
+            new ContextMenuItem("Settings", TablerIcon.Settings);
     }
-
-    /// <summary>One panel's verbs: Attach or Detach by its state, then
-    /// Open or Close — which only a detached panel can do.</summary>
-    private static ContextMenuItem[] PanelVerbs(
-        TablerIcon glyph, bool attached, bool open) =>
-    [
-        new ContextMenuItem(attached ? "Detach" : "Attach", glyph),
-        open
-            ? new ContextMenuItem("Close", TablerIcon.X, disabled: attached)
-            : new ContextMenuItem("Open", glyph, disabled: attached),
-    ];
-
-
-    /// <summary>Draws the active properties pane's middle footer content.</summary>
-    private void DrawFooterMiddle(Vector2 origin, Vector2 size)
-        => _properties.DrawFooterMiddle(origin, size);
 
     /// <summary>Runs one row of a burger submenu, routed by its parent.</summary>
     private void InvokeShellSubmenu(ShellCommand parent, int index)
@@ -180,31 +116,12 @@ public partial class MainWindow
                 }
                 break;
             case ShellCommand.Scene:
-                if (index == 0)
-                    _scenePane.RequestLibrarySave();
-                break;
-            case ShellCommand.Sidebar:
-                if (index == 0)
-                    RequestDetachToggle();
-                else
-                    OnSceneWindowToggleRequested?.Invoke();
-                break;
-            case ShellCommand.Inspector:
-                if (index == 0)
-                    OnInspectorSplitToggleRequested?.Invoke();
-                else
-                    OnInspectorWindowToggleRequested?.Invoke();
+                if (index == 0) _scenePane.OpenLoad();
+                else if (index == 1) _scenePane.OpenSave();
+                else if (index == 2) _scenePane.RequestLibrarySave();
                 break;
         }
     }
-
-    /// <summary>Requests the shell layout toggle.</summary>
-    public event Action? OnDetachToggleRequested;
-
-    /// <summary>Requests the inspector split toggle.</summary>
-    public event Action? OnInspectorSplitToggleRequested;
-
-    internal void RequestDetachToggle() => OnDetachToggleRequested?.Invoke();
 
     /// <summary>Runs a top-level menu command using the current window state.</summary>
     private void InvokeShellCommand(ShellCommand command)
@@ -219,8 +136,14 @@ public partial class MainWindow
                 OnSpawnBrowserRequested?.Invoke(
                     _shellMenuAnchor, SpawnBrowserTab.All);
                 break;
-            case ShellCommand.PropertiesPanel:
-                ContentHidden = !ContentHidden;
+            case ShellCommand.Environment:
+                _vm.OnEnvironment?.Invoke();
+                break;
+            case ShellCommand.SceneTree:
+                _vm.OnShowScene?.Invoke();
+                break;
+            case ShellCommand.Inspector:
+                _vm.OnShowInspector?.Invoke();
                 break;
             case ShellCommand.ReportIssue:
                 _issueReport.Open();

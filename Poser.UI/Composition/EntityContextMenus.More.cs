@@ -115,7 +115,7 @@ internal sealed partial class EntityContextMenus
                 var captured = region;
                 reset.Add(new(region == Domain.Posing.PoseRegion.All ? "Pose" : region.ToString(), TablerIcon.Refresh,
                     disabled: _scene.Snapshot.FindActor(actor)?.CharacterSkeleton == null, disruptive: true)
-                { OnInvoke = () => _notices.Report(_cleanPose.Reset(actor, captured).Outcome, captured == Domain.Posing.PoseRegion.All ? "Reset pose" : "Reset " + captured.ToString().ToLowerInvariant()) });
+                { OnInvoke = () => _cleanPose.Reset(actor, captured) });
             }
         }
         else if (id.Overlay is { } overlay && !worldEntity)

@@ -58,11 +58,10 @@ public sealed class FrameProfilerWindow : Window
     {
         Size = new Vector2(DesignWidth, DesignHeight);
         SizeCondition = ImGuiCond.Always;
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
+        Widgets.FloatingSurface.PushPanelStyle();
     }
 
-    public override void PostDraw() => ImGui.PopStyleVar(2);
+    public override void PostDraw() => Widgets.FloatingSurface.PopPanelStyle();
 
     public override void Draw()
     {

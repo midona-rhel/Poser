@@ -339,7 +339,7 @@ public unsafe class GazeService : IDisposable
             return Unavailable();
         if (!Resolve(actor, out var id, out var gameObject))
             return Outcome.Fail("This actor is no longer resolvable.");
-        bool modeChanged;
+        bool selectionChanged;
         ulong? pendingTarget;
         // Resolved before the lock: the gate reads Dalamud wrapper properties,
         // and the detour contends on the store lock from the native thread.
@@ -351,8 +351,7 @@ public unsafe class GazeService : IDisposable
             // a stale one is refused here rather than silently doing nothing.
             if (mode == GazeTargetMode.Entity && entry.TargetActor != null && entry.TargetStale)
                 return StaleRefusal(entry);
-            var beforeMode = EffectiveMode(entry);
-            var previousMode = entry.Mode;
+            var before = (entry.Mode, entry.Parts);
             entry.Mode = mode;
             if (mode == GazeTargetMode.None)
             {
@@ -365,11 +364,11 @@ public unsafe class GazeService : IDisposable
             }
             // Start a new Position target between actor and camera. Reselecting
             // Position preserves its current anchor.
-            if (mode == GazeTargetMode.Position && previousMode != GazeTargetMode.Position)
+            if (mode == GazeTargetMode.Position && before.Mode != GazeTargetMode.Position)
                 entry.Position = CameraLerpPoint(actor);
             ReseedUnlockedParts(entry);
             BookRelease(entry);
-            modeChanged = EffectiveMode(entry) != beforeMode;
+            selectionChanged = before != (entry.Mode, entry.Parts);
             pendingTarget = _driver.PendingTargetWrite(entry, writable);
         }
         // Leaving Entity clears the character's imposed target id, so the
@@ -377,7 +376,7 @@ public unsafe class GazeService : IDisposable
         _driver.WriteCharacterTarget(gameObject, pendingTarget);
         // Published outside the lock — the detour contends on the store lock from the
         // native thread, so the bus is never invoked while holding it.
-        if (modeChanged)
+        if (selectionChanged)
             _eventBus.Publish(new GazeStateChangedEvent());
         return Outcome.Ok();
     }
@@ -393,7 +392,7 @@ public unsafe class GazeService : IDisposable
             return Unavailable();
         if (!Resolve(actor, out var id, out var gameObject))
             return Outcome.Fail("This actor is no longer resolvable.");
-        bool modeChanged;
+        bool partsChanged;
         ulong? pendingTarget;
         bool writable = CanWriteCharacter(gameObject);
         lock (_store.Sync)
@@ -406,7 +405,7 @@ public unsafe class GazeService : IDisposable
                 && entry.TargetActor != null
                 && entry.TargetStale)
                 return StaleRefusal(entry);
-            var beforeMode = EffectiveMode(entry);
+            partsChanged = entry.Parts != parts;
             // Removed parts lose their locks and receive a queued disable write.
             ClearPartLock(entry, entry.Parts & ~parts);
             entry.Parts = parts;
@@ -414,15 +413,13 @@ public unsafe class GazeService : IDisposable
             ReseedUnlockedParts(entry);
             // Queue the native disable writes for removed parts.
             BookRelease(entry);
-            modeChanged = EffectiveMode(entry) != beforeMode;
             pendingTarget = _driver.PendingTargetWrite(entry, writable);
         }
         // All-off drops the character's imposed target id; the first part back
         // reapplies it, which is what makes retoggling resume tracking.
         _driver.WriteCharacterTarget(gameObject, pendingTarget);
-        // Crossing between "some part enforced" and "none" is the transition;
-        // part edits that leave that alone stay silent. Published outside lock.
-        if (modeChanged)
+        // A selected point may have been disabled while the other parts remain active.
+        if (partsChanged)
             _eventBus.Publish(new GazeStateChangedEvent());
         return Outcome.Ok();
     }
@@ -450,13 +447,13 @@ public unsafe class GazeService : IDisposable
             _log.Warning("GazeService: an actor cannot gaze at itself.");
             return Outcome.Fail("An actor cannot gaze at itself.");
         }
-        bool modeChanged;
+        bool selectionChanged;
         ulong? pendingTarget;
         bool writable = CanWriteCharacter(gameObject);
         lock (_store.Sync)
         {
             var entry = _store.Bind(id, gameObject.Address);
-            var beforeMode = EffectiveMode(entry);
+            var before = (entry.Mode, entry.Parts);
             entry.TargetActor = targetKey;
             entry.TargetId = targetObject.GameObjectId;
             entry.TargetBody = target;
@@ -467,13 +464,12 @@ public unsafe class GazeService : IDisposable
                 entry.Parts = GazeTargetType.All;
             ReseedUnlockedParts(entry);
             BookRelease(entry);
-            modeChanged = EffectiveMode(entry) != beforeMode;
+            selectionChanged = before != (entry.Mode, entry.Parts);
             pendingTarget = _driver.PendingTargetWrite(entry, writable);
         }
         // Set the native target ID used by the game's object tracking.
         _driver.WriteCharacterTarget(gameObject, pendingTarget);
-        // Notify only when the effective mode changed, outside the lock.
-        if (modeChanged)
+        if (selectionChanged)
             _eventBus.Publish(new GazeStateChangedEvent());
         return Outcome.Ok();
     }
@@ -612,7 +608,7 @@ public unsafe class GazeService : IDisposable
             return;
         if (!Resolve(actor, out var id, out var gameObject))
             return;
-        bool modeChanged;
+        bool selectionChanged;
         ulong? pendingTarget = null;
         lock (_store.Sync)
         {
@@ -620,7 +616,7 @@ public unsafe class GazeService : IDisposable
             // Unlike toggling gaze off, Reset also forgets the actor target.
             if (!_store.TryGet(id, out var entry))
                 return;
-            modeChanged = EffectiveMode(entry) != GazeTargetMode.None;
+            selectionChanged = entry.Mode != GazeTargetMode.None;
             if (entry.AppliedTargetId != 0 && OnOwnerThread)
             {
                 pendingTarget = 0;
@@ -638,8 +634,7 @@ public unsafe class GazeService : IDisposable
             BookRelease(entry);
         }
         _driver.WriteCharacterTarget(gameObject, pendingTarget);
-        // Notify only if the effective mode changed.
-        if (modeChanged)
+        if (selectionChanged)
             _eventBus.Publish(new GazeStateChangedEvent());
     }
 

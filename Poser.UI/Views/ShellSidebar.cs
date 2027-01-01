@@ -19,91 +19,21 @@ namespace Poser.UI.Views;
 /// </summary>
 public sealed class ShellSidebar
 {
-    /// <summary>The band above the tree — the search field's row.</summary>
-    private const float SearchBandHeight = 38f;
-
-    /// <summary>The search field's own top inset inside that band.</summary>
-    private const float SearchTop = 6f;
-
     /// <summary>Gap between row actions.</summary>
     private const float ActionGap = 2f;
 
-    /// <summary>Selectable section pill geometry.</summary>
-    private const float HeaderPillRadius = 5f;
-    private const float HeaderPillInset = 1f;
-
     private const string SearchId = "##shell-sidebar-search";
     private const string TreeId = "##shell-sidebar-tree";
-    private const string HeaderSelectId = "##select";
 
-    private enum EntryKind : byte { Header, Row }
-
-    /// <summary>A flattened section header or row.</summary>
-    private readonly struct Entry
+    private readonly record struct Entry(
+        ShellSidebarRow Row, string Id, uint Trunks, int Actions, float Top, float Height)
     {
-        internal Entry(
-            EntryKind kind,
-            int section,
-            int row,
-            string id,
-            string labelLower,
-            int depth,
-            uint trunks,
-            int actions,
-            float top,
-            float height)
-        {
-            Kind = kind;
-            Section = section;
-            Row = row;
-            Id = id;
-            LabelLower = labelLower;
-            Depth = depth;
-            Trunks = trunks;
-            Actions = actions;
-            Top = top;
-            Height = height;
-        }
-
-        internal readonly EntryKind Kind;
-        internal readonly int Section;
-        /// <summary>Index into the section's row list; -1 for a header.
-        /// </summary>
-        internal readonly int Row;
-        internal readonly string Id;
-        internal readonly string LabelLower;
-        internal readonly int Depth;
-        internal readonly uint Trunks;
-        /// <summary>Square action slots the row reserves.</summary>
-        internal readonly int Actions;
-        /// <summary>Logical offset from the tree's top.</summary>
-        internal readonly float Top;
-        internal readonly float Height;
-
         internal float Bottom => Top + Height;
-
-        internal Entry At(float top) => new(
-            Kind, Section, Row, Id, LabelLower, Depth, Trunks, Actions,
-            top, Height);
     }
 
-    /// <summary>All flattened entries before filtering.</summary>
-    private readonly List<Entry> _source = new();
-
-    /// <summary>The entries the filter kept, at their vertical offsets.
-    /// </summary>
     private readonly List<Entry> _entries = new();
-
-    /// <summary>First entry intersecting each clipper slot.</summary>
     private readonly List<int> _slots = new();
-
-    /// <summary>Per-section row counts from the last rebuild.</summary>
-    private readonly List<int> _rowCounts = new();
-
-    /// <summary>Filter scratch, parallel to <see cref="_source"/>: what the
-    /// pass keeps, and the depth it kept it at.</summary>
-    private bool[] _kept = new bool[64];
-    private int[] _keptDepth = new int[64];
+    private bool[] _kept = [];
 
     private readonly Action<ScrollRegionScope> _drawTree;
     private readonly Action<string> _setSearch;
@@ -111,13 +41,9 @@ public sealed class ShellSidebar
     /// <summary>The current frame's view model.</summary>
     private AppShellViewModel _vm = null!;
 
-    /// <summary>Marks structural cache state and filter state separately.</summary>
     private bool _dirty = true;
-    private bool _refilter = true;
     private ulong _revision;
     private string _filter = string.Empty;
-    private string _filterLower = string.Empty;
-    private float _pitch;
     private float _totalHeight;
     private int _slotCount;
 
@@ -141,220 +67,104 @@ public sealed class ShellSidebar
         float inset = theme.Page.Inset;
         float width = size.X / scale;
 
-        // The search ICON is the visual boundary: the pill's borderless box
-        // reaches left of the inset by its own leading pad, so the glyph —
-        // not invisible padding — lands on the page edge. The spawn plus
-        // closes the band at the right, where the rows' span ends; the
-        // pill takes what remains.
-        float side = SearchBandHeight - SearchTop * 2f;
-        // Not the full leading pad: the glyph should sit with the row
-        // chevrons below it, a shade in from the raw page edge.
-        float pillLeft = inset - theme.Controls.InputPaddingX + 4f;
-        // The plus is CONTENT: it stops a gutter early, exactly where the
-        // rows' own action glyphs stop — only fills reach under the gutter.
-        float plusX = width - theme.Scrollbar.GutterWidth - side;
-        float pillWidth = MathF.Max(
-            1f, plusX - theme.Page.ActionGap - pillLeft);
-        ImGui.SetCursorScreenPos(origin + new Vector2(pillLeft, SearchTop) * scale);
-        FilterPill(
-            SearchId,
-            vm.SidebarSearch,
-            _setSearch,
-            "Search",
-            ControlStyle.Workspace with { Width = UiWidth.Fixed(pillWidth) });
-        ImGui.SetCursorScreenPos(origin + new Vector2(plusX, SearchTop) * scale);
-        if (TemporaryIconToggle(
-                TablerIcon.Plus,
-                selected: false,
-                style: ControlStyle.Square(side),
-                help: "Add",
-                id: "##sidebar-spawn"))
-            vm.OnSpawn?.Invoke(
-                origin + new Vector2(plusX, SearchTop + side) * scale);
+        float fieldWidth = MathF.Max(1f, width - 2f * inset);
+        ImGui.SetCursorScreenPos(origin + new Vector2(inset, SidebarStyle.SearchTop) * scale);
+        FilterPill(SearchId, vm.SidebarSearch, _setSearch, "Search",
+            new ControlStyle
+            {
+                Width = UiWidth.Fixed(fieldWidth),
+                Height = UiHeight.Fixed(SidebarStyle.SearchHeight),
+            });
 
-        Sync(vm, theme);
+        if (_dirty || _revision != vm.SidebarRevision || _filter != vm.SidebarSearch)
+            Rebuild(vm);
 
         _hideGuides = !vm.ShowTreeGuides;
 
         // Search remains fixed above the scrolling tree.
-        float treeHeight = MathF.Max(1f, size.Y / scale - SearchBandHeight);
-        ImGui.SetCursorScreenPos(origin + new Vector2(0f, SearchBandHeight * scale));
+        float treeTop = SidebarStyle.SearchTop + SidebarStyle.SearchHeight + SidebarStyle.TreeTop;
+        // Environment opens a workspace. It has no scene entity, context menu or drag target.
+        bool environment = vm.EnvironmentOpen?.Invoke() == true;
+        ImGui.SetCursorScreenPos(origin + new Vector2(inset, treeTop) * scale);
+        var props = new TreeRowProps
+        {
+            Icon = TablerIcon.Sun,
+            Selected = environment,
+            Marked = environment,
+            ShowSelectionStripe = true,
+            TrailingInset = theme.Scrollbar.GutterWidth,
+        };
+        if (TreeRow("##scene-environment", "Environment", props, new ControlStyle
+            {
+                Width = UiWidth.Fixed(width - inset),
+                Height = UiHeight.Fixed(SidebarStyle.RowHeight),
+            }) == TreeRowAction.Selected)
+            vm.OnEnvironment?.Invoke();
+        treeTop += SidebarStyle.RowHeight;
+        float treeHeight = MathF.Max(1f, size.Y / scale - treeTop);
+        ImGui.SetCursorScreenPos(origin + new Vector2(0f, treeTop * scale));
         ScrollRegion(TreeId, width, treeHeight, _drawTree);
     }
 
-    // ── the cache ────────────────────────────────────────────────────────
-
-    private void Sync(AppShellViewModel vm, Theme theme)
-    {
-        if (_revision != vm.SceneRevision)
-        {
-            _revision = vm.SceneRevision;
-            _dirty = true;
-        }
-
-        if (!string.Equals(_filter, vm.SidebarSearch, StringComparison.Ordinal))
-        {
-            _filter = vm.SidebarSearch;
-            _filterLower = _filter.Trim().ToLowerInvariant();
-            _refilter = true;
-        }
-
-        // A row-pitch change invalidates cached positions.
-        if (_pitch != theme.Controls.ListRowHeight)
-        {
-            _pitch = theme.Controls.ListRowHeight;
-            _dirty = true;
-        }
-
-        if (!_dirty && Restructured(vm))
-            _dirty = true;
-        if (_dirty)
-            Rebuild(vm, theme);
-        if (_refilter)
-            Splice(theme);
-    }
-
-    private bool Restructured(AppShellViewModel vm)
-    {
-        if (_rowCounts.Count != vm.Sections.Count)
-            return true;
-        for (int s = 0; s < _rowCounts.Count; s++)
-            if (_rowCounts[s] != vm.Sections[s].Rows.Count)
-                return true;
-        return false;
-    }
-
-    /// <summary>Flattens the current section and row structure.</summary>
-    private void Rebuild(AppShellViewModel vm, Theme theme)
+    private void Rebuild(AppShellViewModel vm)
     {
         _dirty = false;
-        _refilter = true;
-        _source.Clear();
-        _rowCounts.Clear();
-        float headerHeight = theme.Floating.CloseActionSize;
-        float rowHeight = theme.Controls.ListRowHeight;
+        _revision = vm.SidebarRevision;
+        _filter = vm.SidebarSearch;
+        var rows = vm.SidebarRows;
+        string search = _filter.Trim();
+        if (search.Length > 0) KeepMatches(rows, search);
 
-        for (int s = 0; s < vm.Sections.Count; s++)
-        {
-            var section = vm.Sections[s];
-            _rowCounts.Add(section.Rows.Count);
-            // A title-less section contributes ROWS only: the scene tree
-            // is ONE continuous list, not five kind buckets.
-            if (section.Title.Length > 0)
-                _source.Add(new Entry(
-                    EntryKind.Header, s, -1, HeaderId(s), string.Empty,
-                    0, 0u, 0, 0f, headerHeight));
-            for (int r = 0; r < section.Rows.Count; r++)
-            {
-                var row = section.Rows[r];
-                _source.Add(new Entry(
-                    EntryKind.Row,
-                    s,
-                    r,
-                    RowId(row),
-                    row.Label.ToLowerInvariant(),
-                    row.Depth,
-                    Trunks(row.TreeLines),
-                    row.ActorActions ? 4
-                        : row.CameraActions ? 4
-                        : row.LightActions ? (row.ColliderActions ? 4 : row.PauseAction || row.NightAction ? 3 : 2)
-                        : row.GroupActions ? 4
-                        : row.OverlayBones != null ? (row.DefaultBonePresetAction ? 2 : 1) : 0,
-                    0f,
-                    rowHeight));
-            }
-        }
-    }
-
-    /// <summary>
-    /// Filters entries and rebuilds their offsets. Matches keep their
-    /// ancestors and descendants.
-    /// </summary>
-    private void Splice(Theme theme)
-    {
-        _refilter = false;
-        Keep();
         _entries.Clear();
         float y = 0f;
-        int section = -1;
-        for (int i = 0; i < _source.Count; i++)
+        for (int i = 0; i < rows.Count; i++)
         {
-            if (!_kept[i])
-                continue;
-            var entry = _source[i];
-            if (entry.Kind == EntryKind.Header && section >= 0)
-                y += theme.Spacing.Four;
-            section = entry.Section;
-            _entries.Add(entry.At(y));
-            y += entry.Height;
+            if (search.Length > 0 && !_kept[i]) continue;
+            var row = rows[i];
+            int actions = row.ActorActions || row.CameraActions || row.GroupActions ? 4
+                : row.LightActions ? (row.ColliderActions ? 4 : row.PauseAction || row.NightAction ? 3 : 2)
+                : row.OverlayBones != null ? (row.DefaultBonePresetAction ? 2 : 1) : 0;
+            float height = row.Depth == 0 ? SidebarStyle.RootHeight : SidebarStyle.RowHeight;
+            _entries.Add(new(row, RowId(row), Trunks(row.TreeLines), actions, y, height));
+            y += height;
         }
 
         _totalHeight = y;
         // Fold the tail into the final clipper slot.
-        _slotCount = Math.Max(1, (int)(_totalHeight / _pitch));
+        _slotCount = Math.Max(1, (int)(_totalHeight / SidebarStyle.RowHeight));
         _slots.Clear();
         int at = 0;
         for (int slot = 0; slot < _slotCount; slot++)
         {
-            float top = slot * _pitch;
+            float top = slot * SidebarStyle.RowHeight;
             while (at + 1 < _entries.Count && _entries[at].Bottom <= top)
                 at++;
             _slots.Add(at);
         }
     }
 
-    /// <summary>Marks matching entries while keeping every header.</summary>
-    private void Keep()
+    private void KeepMatches(List<ShellSidebarRow> rows, string search)
     {
-        int count = _source.Count;
-        if (_kept.Length < count)
-        {
-            _kept = new bool[Math.Max(count, _kept.Length * 2)];
-            _keptDepth = new int[_kept.Length];
-        }
-
-        if (_filterLower.Length == 0)
-        {
-            for (int i = 0; i < count; i++)
-                _kept[i] = true;
-            return;
-        }
-
-        // A matched row keeps its descendants within the same section.
+        if (_kept.Length < rows.Count) _kept = new bool[rows.Count];
+        // Keep matching subtrees, then walk back up to include their parents.
         int inside = int.MaxValue;
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < rows.Count; i++)
         {
-            var entry = _source[i];
-            if (entry.Kind == EntryKind.Header)
-            {
-                inside = int.MaxValue;
-                _keptDepth[i] = -1;
-                _kept[i] = true;
-                continue;
-            }
-
-            _keptDepth[i] = entry.Depth;
-            if (entry.Depth <= inside)
-                inside = int.MaxValue;
-            bool match = entry.LabelLower.Contains(
-                _filterLower, StringComparison.Ordinal);
-            if (match && entry.Depth < inside)
-                inside = entry.Depth;
-            _kept[i] = match || entry.Depth > inside;
+            var row = rows[i];
+            if (row.Depth <= inside) inside = int.MaxValue;
+            if (inside == int.MaxValue && (row.Label.Contains(search, StringComparison.OrdinalIgnoreCase)
+                || row.Tag is Domain.Identity.SelectionId { Bone: { } bone }
+                    && bone.CanonicalName.Contains(search, StringComparison.OrdinalIgnoreCase)))
+                inside = row.Depth;
+            _kept[i] = inside != int.MaxValue;
         }
-
-        // A backward pass keeps each match's ancestors.
         int wanted = -1;
-        for (int i = count - 1; i >= 0; i--)
-        {
-            if (_kept[i])
-                wanted = _keptDepth[i] - 1;
-            else if (_keptDepth[i] <= wanted)
+        for (int i = rows.Count - 1; i >= 0; i--)
+            if (_kept[i] || rows[i].Depth <= wanted)
             {
                 _kept[i] = true;
-                wanted = _keptDepth[i] - 1;
+                wanted = rows[i].Depth - 1;
             }
-        }
     }
 
     /// <summary>Converts ancestor sibling flags to the painter's trunk mask.</summary>
@@ -376,20 +186,6 @@ public sealed class ShellSidebar
         string key = row.Key ?? row.Tag as string ?? row.Tag?.ToString() ?? row.Label;
         return key;
     }
-
-    private static string HeaderId(int index) => index switch
-    {
-        0 => "##shell-section-0",
-        1 => "##shell-section-1",
-        2 => "##shell-section-2",
-        3 => "##shell-section-3",
-        _ => "##shell-section-" + index.ToString(
-            System.Globalization.CultureInfo.InvariantCulture),
-    };
-
-    // ── the tree ─────────────────────────────────────────────────────────
-
-    // ── row drag-and-drop ────────────────────────────────────────────────
 
     /// <summary>The row being dragged, and this frame's drop candidate.
     /// The candidate is re-derived every frame from the pointer; the drop
@@ -427,13 +223,13 @@ public sealed class ShellSidebar
         _dropLevel = -1;
 
         var clipper = new ImGuiListClipper();
-        clipper.Begin(_slotCount, _pitch * scale);
+        clipper.Begin(_slotCount, SidebarStyle.RowHeight * scale);
         while (clipper.Step())
         {
             int first = _slots[Math.Clamp(clipper.DisplayStart, 0, _slotCount - 1)];
             float bottom = clipper.DisplayEnd >= _slotCount
                 ? _totalHeight
-                : clipper.DisplayEnd * _pitch;
+                : clipper.DisplayEnd * SidebarStyle.RowHeight;
             for (int i = first; i < _entries.Count; i++)
             {
                 var entry = _entries[i];
@@ -508,7 +304,7 @@ public sealed class ShellSidebar
 
         // The tail band preserves the exact scroll extent.
         ImGui.SetCursorScreenPos(
-            origin + new Vector2(-inset * scale, _totalHeight * scale));
+            origin + new Vector2(-inset * scale, (_totalHeight + SidebarStyle.TreeBottom) * scale));
         ImGui.Dummy(Vector2.Zero);
     }
 
@@ -516,13 +312,7 @@ public sealed class ShellSidebar
         in Entry entry, Vector2 origin, float width, float scale, Theme theme)
     {
         var at = new Vector2(origin.X, origin.Y + entry.Top * scale);
-        if (entry.Kind == EntryKind.Header)
-        {
-            PaintHeader(in entry, at, width, scale, theme);
-            return;
-        }
-
-        var row = _vm.Sections[entry.Section].Rows[entry.Row];
+        var row = entry.Row;
 
         // Containers accept an Into drop in their middle half and insertions
         // in their outer quarters. Other rows split into before/after halves.
@@ -611,6 +401,7 @@ public sealed class ShellSidebar
                 : SidebarExpander.None,
             ExpanderDisabled = row.ExpanderDisabled,
             Selected = row.Active,
+            ShowSelectionStripe = true,
             TrailingInset = theme.Scrollbar.GutterWidth,
             ActionSlots = entry.Actions,
             Draggable = row.Draggable,
@@ -630,8 +421,8 @@ public sealed class ShellSidebar
             row.Label,
             in props,
             out var actions,
-            new ControlStyle { Width = UiWidth.Fixed(width) });
-        if (entry.Actions > 0)
+            new ControlStyle { Width = UiWidth.Fixed(width), Height = UiHeight.Fixed(entry.Height) });
+        if (entry.Actions > 0 && actions != default)
             PaintActions(row, entry.Id, actions, scale, theme);
 
         // The insert indicator: an accent line at the seam with a small
@@ -678,90 +469,6 @@ public sealed class ShellSidebar
                 _vm.OnRowContextMenu?.Invoke(row);
                 break;
         }
-    }
-
-    private void PaintHeader(
-        in Entry entry, Vector2 at, float width, float scale, Theme theme)
-    {
-        var section = _vm.Sections[entry.Section];
-        // Selection is live state and does not invalidate structure.
-        if (section.Selectable)
-            PaintHeaderTarget(in entry, section, at, width, scale, theme);
-
-        var style = new TextStyle
-        {
-            Size = theme.Typography.LabelSize,
-            Weight = FontWeight.Medium,
-            Color = theme.TextMuted,
-        };
-        // Vertically center the start-aligned title in the header.
-        TextInBand(
-            new Vector2(at.X + theme.Spacing.Two * scale, at.Y),
-            new Vector2(width * scale, entry.Height * scale),
-            section.Title,
-            style,
-            TextAlign.Start);
-
-        if (!section.ShowPlus)
-            return;
-        float side = theme.Controls.SwitchHeight;
-        var plus = SidebarTrailingAction(
-            new Vector2(
-                at.X + (width - theme.Scrollbar.GutterWidth) * scale,
-                at.Y),
-            entry.Height,
-            side,
-            theme.Controls.IconContentScale,
-            ActionGap,
-            scale);
-        ImGui.SetCursorScreenPos(plus.HitMin);
-        if (IconButton(
-                TablerIcon.Plus,
-                style: ControlStyle.Square(side),
-                id: entry.Id,
-                iconSize: plus.GlyphSide / scale))
-            _vm.OnSectionPlus?.Invoke(
-                entry.Section,
-                plus.SpawnAnchor);
-    }
-
-    /// <summary>Draws a selectable header target using row pill geometry.</summary>
-    private void PaintHeaderTarget(
-        in Entry entry,
-        ShellSidebarSection section,
-        Vector2 at,
-        float width,
-        float scale,
-        Theme theme)
-    {
-        ImGui.SetCursorScreenPos(at);
-        // Scope the overlapping header target below the plus id.
-        ImGui.PushID(entry.Id);
-        var hit = Interactive.Reserve(
-            HeaderSelectId,
-            new Vector2(width * scale, entry.Height * scale),
-            disabled: false);
-        ImGui.PopID();
-        if (section.ShowPlus)
-            ImGui.SetItemAllowOverlap();
-
-        var fill = section.Active
-            ? theme.Chrome.SidebarSelected
-            : hit.Hovered
-                ? theme.Chrome.SidebarHover
-                : Vector4.Zero;
-        if (fill.W > 0f)
-            ImGui.GetWindowDrawList().AddRectFilled(
-                new Vector2(
-                    hit.ScreenMin.X + HeaderPillInset * scale, hit.ScreenMin.Y),
-                new Vector2(
-                    hit.ScreenMax.X - theme.Scrollbar.GutterWidth * scale,
-                    hit.ScreenMax.Y - scale),
-                ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(fill)),
-                HeaderPillRadius * scale);
-
-        if (hit.Activated)
-            _vm.OnSectionSelected?.Invoke(entry.Section);
     }
 
     /// <summary>Draws and dispatches the row's live action strip.</summary>

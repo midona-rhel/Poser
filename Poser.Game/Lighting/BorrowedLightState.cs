@@ -46,6 +46,10 @@ internal sealed unsafe class BorrowedLightState : IDisposable
         }
     }
 
+    internal Poser.Domain.Scene.LightKind Kind => Light.ToKind(_type);
+    internal Poser.Domain.Transforms.Transform Placement =>
+        new(_transform.Position, _transform.Rotation, _transform.Scale);
+
     internal void CopyTo(GameLight* native)
     {
         if (_released || _copied || native == null || native->LightRenderObject == null)

@@ -15,41 +15,64 @@ public sealed class CharacterFileSession(
     DisruptiveSteps history,
     ISceneCreation creation,
     ISessionGenerationSource sessions,
+    SceneSession scene,
     TimeProvider? clock = null) : ICharacterFiles
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private PendingSpawn? _pending;
-    private sealed record PendingSpawn(SceneEntityHandle Body, string Path, string? Appearance, long Started);
+    private sealed record PendingSpawn(SceneEntityHandle Body, string Path, CharacterAppearance? Appearance, long Started, Action<AppliedCharacterFile>? OnApplied);
 
-    public McdfProgress? Progress => mcdf.Progress;
-    public OperationReceipt? Receipt => mcdf.Receipt;
-    public Guid? Started { get; private set; }
-    public bool Busy => mcdf.Busy;
-    public void Cancel() => mcdf.Cancel();
-
-    public IntegrationResult Import(ActorId actor, string path)
+    private PendingSpawn? Pending
     {
-        if (!IsAppearance(path)) return ImportPackage(actor, path);
-        var read = files.Read(path);
-        return read.Success && read.Value is { } document
-            ? ApplyAppearance(actor, document) : new(false, read.Detail);
+        get
+        {
+            if (_pending is { } spawn && spawn.Body.Session != sessions.ActiveSessionGeneration)
+                _pending = null;
+            return _pending;
+        }
     }
 
-    public IntegrationResult Export(ActorId actor, string path, string description) =>
-        Remember(mcdf.BeginExport(actor, path, description));
+    public McdfProgress? Progress => Pending == null ? mcdf.Progress : null;
+    public OperationReceipt? Receipt => Pending == null ? mcdf.Receipt : null;
+    public Guid? Started { get; private set; }
+    public bool Busy => Pending != null || mcdf.Busy;
+    private string? Refusal => Busy ? "A character file operation is already in progress."
+        : sessions.ActiveSessionGeneration == null ? "Open GPose to use character files." : null;
+
+    public void Cancel()
+    {
+        if (Pending != null)
+            _pending = null;
+        else if (mcdf.Receipt is { State: OperationReceiptState.Pending } job &&
+                 job.SessionGeneration == sessions.ActiveSessionGeneration)
+            mcdf.Cancel();
+    }
+
+    public IntegrationResult Import(ActorId actor, string path, Action<AppliedCharacterFile>? onApplied = null)
+    {
+        if (Refusal is { } reason) return IntegrationResult.Fail(reason);
+        if (!IsAppearance(path)) return ImportPackage(actor, path, onApplied);
+        var read = files.Read(path);
+        return read.Success && read.Value is { } document
+            ? ApplyAppearance(actor, document, path, onApplied) : new(false, read.Detail);
+    }
+
+    public IntegrationResult Export(ActorId actor, string path, string description, bool createOnly) =>
+        Refusal is { } reason ? IntegrationResult.Fail(reason) :
+        scene.Snapshot.FindActor(actor) is not { IsOwned: true }
+            ? IntegrationResult.Fail("Export your own character or an actor you spawned or adopted.") :
+        Remember(mcdf.BeginExport(actor, path, description, createOnly));
 
     public IntegrationResult Reset(ActorId actor) =>
-        history.Run(actor, "Reset MCDF", () => mcdf.Reset(actor));
+        Refusal is { } reason ? IntegrationResult.Fail(reason) :
+        mcdf.CanUndoReset(actor) ? history.Run(actor, "Reset MCDF", () => mcdf.Reset(actor)) : mcdf.Reset(actor);
 
-    public SceneCreationResult Spawn(string path)
+    public SceneCreationResult Spawn(string path, Action<AppliedCharacterFile>? onApplied = null)
     {
-        if (_pending is { } old && old.Body.Session != sessions.ActiveSessionGeneration)
-            _pending = null;
-        if (_pending is not null || mcdf.Busy)
-            return new(null, "A character-file import is already pending.");
+        if (Refusal is { } reason) return new(null, reason);
 
         // Read the appearance file before spawning, then keep it until the actor is ready.
-        string? appearance = null;
+        CharacterAppearance? appearance = null;
         if (IsAppearance(path))
         {
             var read = files.Read(path);
@@ -58,7 +81,7 @@ public sealed class CharacterFileSession(
         }
         var result = creation.CreateActor(new());
         if (result.Handle is { } body)
-            _pending = new(body, path, appearance, _clock.GetTimestamp());
+            _pending = new(body, path, appearance, _clock.GetTimestamp(), onApplied);
         return result;
     }
 
@@ -66,12 +89,7 @@ public sealed class CharacterFileSession(
     /// Called by the framework update.</summary>
     public IntegrationResult? Advance()
     {
-        if (_pending is not { } pending) return null;
-        if (pending.Body.Session != sessions.ActiveSessionGeneration)
-        {
-            _pending = null;
-            return null;
-        }
+        if (Pending is not { } pending) return null;
         // Undo captures the actor's pose before import, so wait for its skeleton.
         if (creation.Resolve(pending.Body, requirePose: true)?.Actor is not { } actor)
         {
@@ -80,15 +98,17 @@ public sealed class CharacterFileSession(
             return IntegrationResult.Fail("The spawned actor never became ready for its character file.");
         }
         _pending = null;
+        if (Refusal is { } reason) return IntegrationResult.Fail(reason);
         return pending.Appearance is { } appearance
-            ? ApplyAppearance(actor, appearance) : ImportPackage(actor, pending.Path);
+            ? ApplyAppearance(actor, appearance, pending.Path, pending.OnApplied)
+            : ImportPackage(actor, pending.Path, pending.OnApplied);
     }
 
     public void CancelPendingSpawn() => _pending = null;
 
-    private IntegrationResult ImportPackage(ActorId actor, string path) =>
+    private IntegrationResult ImportPackage(ActorId actor, string path, Action<AppliedCharacterFile>? onApplied) =>
         Remember(history.Run(actor, "Import character file",
-            () => mcdf.BeginImport(actor, path)));
+            () => mcdf.BeginImport(actor, path, onApplied: onApplied)));
 
     /// <summary>A job that started now holds the pending receipt.</summary>
     private IntegrationResult Remember(IntegrationResult started)
@@ -98,17 +118,17 @@ public sealed class CharacterFileSession(
         return started;
     }
 
-    private IntegrationResult ApplyAppearance(ActorId actor, string document)
+    private IntegrationResult ApplyAppearance(ActorId actor, CharacterAppearance document, string path, Action<AppliedCharacterFile>? onApplied)
     {
         var before = integration.GetStateJson(actor);
         if (!before.Success || before.Value is null)
             return new(false, before.Detail, before.AppearanceRefusal);
-        var request = files.BuildRequest(before.Value, document);
+        var request = files.BuildRequest(before.Value, document.Document);
         if (!request.Success || request.Value is null) return new(false, request.Detail);
-        var owned = integration.OwnLook(actor);
-        if (!owned.Success) return owned;
-        return history.Run(actor, "Import character appearance",
+        var applied = history.Run(actor, "Import character appearance",
             () => integration.ApplyStateJson(actor, request.Value));
+        if (applied.Success) onApplied?.Invoke(new(path, document.Digest));
+        return applied;
     }
 
     private static bool IsAppearance(string path) =>

@@ -16,7 +16,6 @@ public sealed class BoneMapPresetDraft
 {
     private readonly List<BoneMapPoint> _initial;
     private readonly List<BoneMapPoint> _defaults;
-    private readonly Guid? _sourceId;
     private readonly BoneMapPreset? _sourceSnapshot;
     public BoneMapKind Kind { get; }
     public string Name { get; set; }
@@ -24,7 +23,7 @@ public sealed class BoneMapPresetDraft
     public string? Template { get; set; }
     private readonly List<BoneMapPoint> _points;
     public IReadOnlyList<BoneMapPoint> Points => _points;
-    public Guid? SourceId => _sourceId;
+    public Guid? SourceId => _sourceSnapshot?.Id;
     public bool HasChanges => Name != (_sourceSnapshot?.Name ?? string.Empty)
         || Background != _sourceSnapshot?.Background || Template != _sourceSnapshot?.Template || !_points.SequenceEqual(_initial);
 
@@ -37,7 +36,6 @@ public sealed class BoneMapPresetDraft
         Name = preset?.Name ?? string.Empty;
         Background = preset?.Background;
         Template = preset?.Template;
-        _sourceId = preset?.Id;
         _defaults = defaults.ToList();
         _initial = (initial ?? preset?.Points ?? _defaults).ToList();
         _points = _initial.ToList();
@@ -170,11 +168,10 @@ public sealed class BoneMapPresetDraft
 
     /// <summary>Saves the preset into the settings and writes the settings
     /// file. Returns why it was refused, or null when it was saved.</summary>
-    public string? Save(ConfigurationService settings, out Guid savedId)
+    public string? Save(ConfigurationService settings, out BoneMapPreset? saved)
     {
-        var store = settings.Config.Skeleton.BoneMapPresets;
-        savedId = Guid.Empty;
-        if (_sourceId is { } source && BoneMapTemplates.IsBuiltIn(source)) return "Built-in templates are locked. Create a copy first.";
+        saved = null;
+        if (SourceId is { } source && BoneMapTemplates.IsBuiltIn(source)) return "Built-in templates are locked. Create a copy first.";
         string name = Name.Trim();
         if (name.Length == 0) return "Name the preset first.";
         if (string.Equals(name, "Default", StringComparison.OrdinalIgnoreCase))
@@ -184,43 +181,46 @@ public sealed class BoneMapPresetDraft
             || point.X is < 0f or > 1f || point.Y is < 0f or > 1f)
             || _points.Select(point => (point.Bone, point.Section)).Distinct().Count() != _points.Count)
             return "The layout contains invalid or duplicate points.";
-        var existing = _sourceId is { } id ? store.FirstOrDefault(item => item.Id == id) : null;
-        // Two non-modal editors must not silently overwrite each other's edits.
-        if (_sourceSnapshot is { } snapshot && (existing == null || existing.Kind != snapshot.Kind
-            || existing.Name != snapshot.Name || existing.Background != snapshot.Background || existing.Template != snapshot.Template || !existing.Points.SequenceEqual(snapshot.Points)))
-            return "This preset changed in another window. Reopen it before saving.";
-        if (store.Any(item => item.Kind == Kind && item.Id != _sourceId
+        var draft = settings.Draft();
+        var store = draft.Skeleton.BoneMapPresets;
+        int index = CurrentIndex(store);
+        if (_sourceSnapshot != null && index < 0) return Changed;
+        if (store.Any(item => item.Kind == Kind && item.Id != SourceId
             && string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase)))
             return "A preset with this name already exists for this map.";
-        var saved = new BoneMapPreset
+        var preset = new BoneMapPreset
         {
-            Id = _sourceId ?? Guid.NewGuid(), Name = name, Kind = Kind, Background = Background, Template = Template, Points = _points.ToList(),
+            Id = SourceId ?? Guid.NewGuid(), Name = name, Kind = Kind, Background = Background, Template = Template, Points = _points.ToList(),
         };
-        if (existing == null) store.Add(saved);
-        else store[store.IndexOf(existing)] = saved;
-        savedId = saved.Id;
-        settings.Save();
+        if (index < 0) store.Add(preset);
+        else store[index] = preset;
+        if (!settings.TrySave(draft)) return "Could not save this preset. Try again.";
+        saved = preset;
         return null;
     }
 
-    public static BoneMapPreset Copy(BoneMapPreset preset) => new()
+    private const string Changed = "This preset changed in another window. Reopen it before editing.";
+
+    private int CurrentIndex(List<BoneMapPreset> store) => _sourceSnapshot is not { } original ? -1 :
+        store.FindIndex(item => item.Id == original.Id && item.Kind == original.Kind
+            && item.Name == original.Name && item.Background == original.Background
+            && item.Template == original.Template && item.Points.SequenceEqual(original.Points));
+
+    private static BoneMapPreset Copy(BoneMapPreset preset) => new()
         { Id = preset.Id, Name = preset.Name, Kind = preset.Kind, Background = preset.Background, Template = preset.Template, Points = preset.Points.ToList() };
 
     /// <summary>Deletes the saved preset this draft was opened from and
     /// writes the settings file. Returns why it was refused, or null.</summary>
     public string? Delete(ConfigurationService settings)
     {
-        var store = settings.Config.Skeleton.BoneMapPresets;
-        if (_sourceId is { } source && BoneMapTemplates.IsBuiltIn(source)) return "Built-in templates cannot be deleted.";
-        if (_sourceSnapshot is not { } snapshot)
+        if (SourceId is not { } id || BoneMapTemplates.IsBuiltIn(id))
             return "Only saved custom presets can be deleted.";
-        var existing = store.FirstOrDefault(item => item.Id == snapshot.Id);
-        if (existing == null || existing.Kind != snapshot.Kind || existing.Name != snapshot.Name || existing.Background != snapshot.Background || existing.Template != snapshot.Template
-            || !existing.Points.SequenceEqual(snapshot.Points))
-            return "This preset changed in another window. Reopen it before deleting.";
-        store.Remove(existing);
-        settings.Save();
-        return null;
+        var draft = settings.Draft();
+        var store = draft.Skeleton.BoneMapPresets;
+        int index = CurrentIndex(store);
+        if (index < 0) return Changed;
+        store.RemoveAt(index);
+        return settings.TrySave(draft) ? null : "Could not delete this preset. Try again.";
     }
 
     public static IReadOnlyDictionary<PortableBoneId, BoneDescriptor> Available(ActorDescriptor actor)

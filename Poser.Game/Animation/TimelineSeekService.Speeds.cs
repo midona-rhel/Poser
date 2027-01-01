@@ -42,28 +42,29 @@ public sealed unsafe partial class TimelineSeekService
     // identity: a replay can reuse the address).
     private readonly Dictionary<nint, ((nint Node, uint Id) Identity, float Speed)> _heldSpeeds = new();
 
-    /// <summary>
-    /// Holds layer speeds natively, every tick: the slot timeline at layer ×
-    /// overall (its C009s carry it to their controls; unchanged speed values skip the native update), the controls of the props the layer summons, and its
-    /// effects at 0 when it is paused (the C012 speed handler drops 0). A replayed
-    /// timeline is a new one and takes the speed on its first tick.
-    /// </summary>
-    internal void HoldSlotSpeeds(Character* character, IReadOnlyDictionary<AnimationSlot, float> speeds, float overall,
-        IReadOnlyDictionary<AnimationSlot, float> ended)
+    /// <summary>Apply a single change immediately, or all held speeds during the game update.</summary>
+    internal void HoldSlotSpeeds(Character* character, AnimationOverrides held,
+        (AnimationSlot Slot, float Speed)? change = null)
     {
-        if (!Available || speeds.Count == 0)
+        if (!Available)
             return;
         try
         {
             var sequencer = &character->Timeline.TimelineSequencer;
             Dictionary<nint, (float Speed, int Tick)>? propSpeeds = null;
-            foreach (var (layer, speed) in speeds)
+            if (change is { } one)
+                Apply(one.Slot, one.Speed);
+            else
+                foreach (var (layer, speed) in held.SlotSpeeds)
+                    Apply(layer, speed.Current);
+
+            void Apply(AnimationSlot layer, float speed)
             {
                 int slot = (int)layer;
                 nint root = AnimationNativeState.SlotTimeline(sequencer, slot);
-                if (root == 0 || ended.ContainsKey(layer))
-                    continue;
-                float effective = speed * overall;
+                if (root == 0 || held.EndedSlots.ContainsKey(layer))
+                    return;
+                float effective = speed * (held.OverallSpeed ?? 1f);
                 _engine.SetSlotTimelineSpeed(sequencer, slot, effective);
                 foreach (var (clip, _) in _engine.Collect(root).Summons)
                 {
@@ -122,7 +123,7 @@ public sealed unsafe partial class TimelineSeekService
     /// spawned at 1), and a mounted rider's slot 0 (its push takes the mount's
     /// speed, +0x5E8). A slot with its own layer speed is HoldSlotSpeeds'.
     /// </summary>
-    internal void HoldActorSpeed(Character* character, float overall, IReadOnlyDictionary<AnimationSlot, float> slotSpeeds)
+    internal void HoldActorSpeed(Character* character, float overall, bool baseSpeedHeld)
     {
         if (!Available)
             return;
@@ -131,7 +132,7 @@ public sealed unsafe partial class TimelineSeekService
             nint address = (nint)character;
             if (overall != 1f)
                 _engine.SetStatusVfxSpeed(address, overall);
-            bool mounted = *(ushort*)(address + NativeFields.Character_MountId) != 0 && !slotSpeeds.ContainsKey(AnimationSlot.Base);
+            bool mounted = *(ushort*)(address + NativeFields.Character_MountId) != 0 && !baseSpeedHeld;
             if (mounted)
                 _engine.SetSlotTimelineSpeed(&character->Timeline.TimelineSequencer, 0, overall);
             _actorHeld[address] = (_tick, mounted);
@@ -164,18 +165,13 @@ public sealed unsafe partial class TimelineSeekService
         }
     }
 
-    /// <summary>Holds layer weights (see TimelineSeekEngine.SetSlotWeight).</summary>
-    internal void ApplySlotWeights(Character* character, IReadOnlyDictionary<AnimationSlot, float> weights,
+    internal void ApplySlotWeight(Character* character, AnimationSlot layer, float weight,
         IReadOnlyDictionary<AnimationSlot, float> ended)
     {
-        if (weights.Count == 0)
-            return;
+        if (ended.ContainsKey(layer)) return;
         try
         {
-            var suppressed = _suppressedProps;
-            foreach (var (layer, weight) in weights)
-                if (!ended.ContainsKey(layer))
-                    _engine.SetSlotWeight(&character->Timeline.TimelineSequencer, (nint)character, (int)layer, weight, suppressed);
+            _engine.SetSlotWeight(&character->Timeline.TimelineSequencer, (nint)character, (int)layer, weight, _suppressedProps);
         }
         catch (Exception ex) { LogOnce("weight", $"[TimelineSeek] layer weight faulted: {ex.Message}"); }
     }

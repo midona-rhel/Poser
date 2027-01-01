@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using Poser.Application.Transforms;
@@ -33,44 +32,9 @@ internal readonly record struct WorldObjectState(
     public float VfxSpeed { get; init; } = 1f;
     public float VfxIntensity { get; init; } = 1f;
     public bool VfxPaused { get; init; }
-}
 
-/// <summary>The operations required to release and restore world objects.</summary>
-internal interface IWorldObjectReleaseRestore
-{
-    IReadOnlyList<object> WorldObjects { get; }
-    object? Adopt(nint address);
-    bool CanReclaim(WorldObjectState state, out string detail);
-    object? Reclaim(WorldObjectState state, out string detail);
-    object? Spawn(string path, Transform placement, bool visible);
-    bool IsLive(object worldObject);
-    bool Release(object worldObject);
-    WorldObjectState Read(object worldObject);
-    void Apply(object worldObject, WorldObjectState state);
-}
-
-internal sealed class WorldObjectReleaseRestore(WorldObjectService worldObjects) : IWorldObjectReleaseRestore
-{
-    public IReadOnlyList<object> WorldObjects => worldObjects.Adopted;
-
-    public object? Adopt(nint address) => worldObjects.Adopt(address);
-
-    public bool CanReclaim(WorldObjectState state, out string detail) =>
-        worldObjects.CanReclaimBorrow(state.Address, state.Identity, out detail);
-
-    public object? Reclaim(WorldObjectState state, out string detail) =>
-        worldObjects.ReclaimBorrow(state.Address, state.Identity, out detail);
-
-    public object? Spawn(string path, Transform placement, bool visible) =>
-        worldObjects.Spawn(path, placement, visible, out _);
-
-    public bool IsLive(object worldObject) => ((AdoptedWorldObject)worldObject).IsValid;
-
-    public bool Release(object worldObject) => worldObjects.Release((AdoptedWorldObject)worldObject);
-
-    public WorldObjectState Read(object worldObject)
+    public static WorldObjectState Read(AdoptedWorldObject handle)
     {
-        var handle = (AdoptedWorldObject)worldObject;
         return new WorldObjectState(
             handle.Address, handle.Path, handle.Spawned, handle.Transform, handle.Visible)
         {
@@ -89,29 +53,28 @@ internal sealed class WorldObjectReleaseRestore(WorldObjectService worldObjects)
         };
     }
 
-    public void Apply(object worldObject, WorldObjectState state)
+    public void Apply(AdoptedWorldObject handle)
     {
-        var handle = (AdoptedWorldObject)worldObject;
-        if (state.Name is { } name)
+        if (Name is { } name)
             handle.Name = name;
-        handle.Transform = state.Placement;
-        handle.Opacity = state.Opacity;
-        handle.Tint = state.Tint;
-        handle.Stain = state.Stain;
-        handle.FurnitureLights = state.FurnitureLights;
+        handle.Transform = Placement;
+        handle.Opacity = Opacity;
+        handle.Tint = Tint;
+        handle.Stain = Stain;
+        handle.FurnitureLights = FurnitureLights;
         if (handle.IsVfx)
         {
-            handle.LoopVfx = state.LoopVfx;
-            handle.VfxSpeed = state.VfxSpeed;
-            handle.VfxIntensity = state.VfxIntensity;
-            handle.VfxPaused = state.VfxPaused;
+            handle.LoopVfx = LoopVfx;
+            handle.VfxSpeed = VfxSpeed;
+            handle.VfxIntensity = VfxIntensity;
+            handle.VfxPaused = VfxPaused;
         }
         else
         {
-            handle.NightState = state.NightState;
-            handle.AnimationPaused = state.AnimationPaused;
+            handle.NightState = NightState;
+            handle.AnimationPaused = AnimationPaused;
         }
-        handle.Visible = state.Visible;
+        handle.Visible = Visible;
     }
 }
 
@@ -122,7 +85,7 @@ internal sealed class WorldObjectUndoSteps
 {
     private sealed class Slot
     {
-        public object? Live;
+        public AdoptedWorldObject? Live;
         public WorldObjectState Document;
         public bool HasDocument;
         public TransformTargetId? Target;
@@ -130,38 +93,15 @@ internal sealed class WorldObjectUndoSteps
         public string? RestoreFailure;
     }
 
-    /// <summary>Tracks the successful members of a group action. Members
-    /// already released on a partial redo stay complete when that redo retries.</summary>
-    private sealed class Batch(WorldObjectUndoSteps owner, IReadOnlyList<Slot> slots)
-    {
-        public bool Release()
-        {
-            bool landed = true;
-            foreach (var slot in slots)
-            {
-                if (owner._slots.CurrentInstance(slot) == null)
-                    continue;
-                if (!owner._slots.CaptureAndRemove(slot))
-                    landed = false;
-            }
-            return landed;
-        }
-
-        public bool Restore() => owner.Restore(slots);
-        public string? FailureDetail => RestoreFailure(slots);
-        public RefusalAction OnRefusal() =>
-            owner.DiscardUnrestorable(slots) ? RefusalAction.DropNow : RefusalAction.Keep;
-    }
-
     private readonly EditHistory _history;
-    private readonly IWorldObjectReleaseRestore _worldObjects;
-    private readonly Func<object, TransformTargetId?>? _target;
-    private readonly LifecycleSlotOwner<object, Slot> _slots;
+    private readonly WorldObjectService _worldObjects;
+    private readonly Func<AdoptedWorldObject, TransformTargetId?>? _target;
+    private readonly LifecycleSlotOwner<AdoptedWorldObject, Slot> _slots;
 
     public WorldObjectUndoSteps(
         EditHistory history,
-        IWorldObjectReleaseRestore worldObjects,
-        Func<object, TransformTargetId?>? target = null)
+        WorldObjectService worldObjects,
+        Func<AdoptedWorldObject, TransformTargetId?>? target = null)
     {
         _history = history;
         _worldObjects = worldObjects;
@@ -169,21 +109,18 @@ internal sealed class WorldObjectUndoSteps
         _slots = new(
             worldObject => new Slot { Live = worldObject },
             slot => slot.Live, (slot, live) => slot.Live = live,
-            CaptureAndRemove, Restore, retainAliases: true,
-            history: history, transformTarget: target);
+            CaptureAndRemove, Restore, history, target);
     }
 
-    public int Count => _slots.Count;
-    public IReadOnlyList<object> WorldObjects => _worldObjects.WorldObjects;
     public void Clear() => _slots.Clear();
 
     public void BindReplacement(IWorldObject original, IWorldObject replacement) =>
-        _slots.BindReplacement(original, replacement);
+        _slots.BindReplacement((AdoptedWorldObject)original, (AdoptedWorldObject)replacement);
 
     public IWorldObject? CurrentWorldObject(IWorldObject worldObject) =>
-        _slots.Resolve(worldObject) as IWorldObject;
+        _slots.Resolve((AdoptedWorldObject)worldObject);
 
-    public object? Adopt(nint address)
+    public AdoptedWorldObject? Adopt(nint address)
     {
         var worldObject = _worldObjects.Adopt(address);
         if (worldObject == null)
@@ -192,9 +129,9 @@ internal sealed class WorldObjectUndoSteps
         return worldObject;
     }
 
-    public object? Spawn(string path, Transform placement, bool visible)
+    public AdoptedWorldObject? Spawn(string path, Transform placement, bool visible)
     {
-        var worldObject = _worldObjects.Spawn(path, placement, visible);
+        var worldObject = _worldObjects.Spawn(path, placement, visible, out _);
         if (worldObject == null)
             return null;
         AppendAcquisition(worldObject);
@@ -204,7 +141,7 @@ internal sealed class WorldObjectUndoSteps
     public IWorldObject? Clone(IWorldObject source)
     {
         var name = EntityNames.Next(source.Name,
-            WorldObjects.OfType<IWorldObject>().Select(x => x.Name));
+            _worldObjects.Adopted.Select(x => x.Name));
         if (Spawn(source.Path, source.Transform, source.Visible) is not IWorldObject copy)
             return null;
         copy.Name = name;
@@ -224,55 +161,48 @@ internal sealed class WorldObjectUndoSteps
         return copy;
     }
 
-    public bool Release(object worldObject)
+    public bool Release(AdoptedWorldObject worldObject)
     {
         var slot = _slots.SlotFor(worldObject);
         if (!_slots.CaptureAndRemove(slot))
             return false;
-        AppendRelease("Remove world object", [slot]);
+        Record(slot, acquired: false);
         return true;
     }
 
-    internal void AppendAcquisition(object worldObject)
+    internal void AppendAcquisition(AdoptedWorldObject worldObject)
     {
         var slot = _slots.SlotFor(worldObject);
-        var entry = new SceneLifecyclePatch(
-            "Add world object",
-            () => _slots.CaptureAndRemove(slot),
-            () => _slots.Restore(slot))
+        Record(slot, acquired: true);
+    }
+
+    private void Record(Slot slot, bool acquired)
+    {
+        bool Release() => _slots.CaptureAndRemove(slot);
+        bool Restore() => _slots.Restore(slot);
+        var entry = new SceneLifecyclePatch(acquired ? "Add world object" : "Remove world object",
+            acquired ? Release : Restore, acquired ? Restore : Release)
         {
             FailureDetail = () => slot.RestoreFailure,
             OnRefusal = () => DiscardUnrestorable(slot) ? RefusalAction.DropNow : RefusalAction.Keep,
         };
-        slot.AcquisitionEntry = entry;
+        if (acquired) slot.AcquisitionEntry = entry;
         _history.Append(entry);
-    }
-
-    private void AppendRelease(string description, IReadOnlyList<Slot> slots)
-    {
-        var batch = new Batch(this, slots.ToArray());
-        _history.Append(new SceneLifecyclePatch(
-            description, batch.Restore, batch.Release)
-        {
-            FailureDetail = () => batch.FailureDetail,
-            OnRefusal = batch.OnRefusal,
-        });
     }
 
     private bool CaptureAndRemove(Slot slot)
     {
         if (_slots.CurrentInstance(slot) is not { } worldObject)
             return false;
-        bool wasLive = _worldObjects.IsLive(worldObject);
+        bool wasLive = worldObject.IsValid;
         WorldObjectState document = default;
         TransformTargetId? target = null;
         if (wasLive)
         {
-            document = _worldObjects.Read(worldObject);
+            document = WorldObjectState.Read(worldObject);
             target = _target?.Invoke(worldObject);
         }
-        bool released = _worldObjects.Release(worldObject);
-        if (!released && wasLive)
+        if (!_worldObjects.Release(worldObject) && (wasLive || _worldObjects.Adopted.Contains(worldObject)))
             return false;
         if (wasLive)
         {
@@ -283,23 +213,6 @@ internal sealed class WorldObjectUndoSteps
         return true;
     }
 
-    private bool Restore(IReadOnlyList<Slot> slots)
-    {
-        foreach (var slot in slots)
-            slot.RestoreFailure = null;
-        // Validate every borrowed member before restoring any owned member,
-        // so a mixed group cannot partially land when one identity is stale.
-        foreach (var slot in slots)
-            if (_slots.CurrentInstance(slot) == null
-                && slot.HasDocument && !slot.Document.Spawned
-                && !_worldObjects.CanReclaim(slot.Document, out slot.RestoreFailure))
-                return false;
-        bool landed = true;
-        foreach (var slot in slots)
-            landed &= _slots.Restore(slot);
-        return landed;
-    }
-
     private bool Restore(Slot slot)
     {
         slot.RestoreFailure = null;
@@ -307,26 +220,16 @@ internal sealed class WorldObjectUndoSteps
             return true;
         if (!slot.HasDocument)
             return false;
-        object? worldObject;
-        if (slot.Document.Spawned)
-        {
-            worldObject = _worldObjects.Spawn(
-                slot.Document.Path, slot.Document.Placement, slot.Document.Visible);
-        }
-        else
-        {
-            worldObject = _worldObjects.Reclaim(slot.Document, out slot.RestoreFailure);
-        }
+        var state = slot.Document;
+        var worldObject = state.Spawned
+            ? _worldObjects.Spawn(state.Path, state.Placement, state.Visible, out _)
+            : _worldObjects.Adopt(state.Address, state.Identity, out slot.RestoreFailure);
         if (worldObject == null)
             return false;
-        _worldObjects.Apply(worldObject, slot.Document);
+        state.Apply(worldObject);
         slot.Live = worldObject;
         return true;
     }
-
-    private static string? RestoreFailure(IReadOnlyList<Slot> slots) =>
-        slots.Select(slot => slot.RestoreFailure)
-            .FirstOrDefault(detail => !string.IsNullOrWhiteSpace(detail));
 
     private bool DiscardUnrestorable(Slot slot)
     {
@@ -337,20 +240,6 @@ internal sealed class WorldObjectUndoSteps
             _history.Drop(acquisition);
         if (slot.Target is { } target)
             _history.DropTransformsFor(target);
-        return true;
-    }
-
-    private bool DiscardUnrestorable(IReadOnlyList<Slot> slots)
-    {
-        if (RestoreFailure(slots) == null)
-            return false;
-        foreach (var slot in slots)
-        {
-            if (slot.AcquisitionEntry is { } acquisition)
-                _history.Drop(acquisition);
-            if (slot.Target is { } target)
-                _history.DropTransformsFor(target);
-        }
         return true;
     }
 }

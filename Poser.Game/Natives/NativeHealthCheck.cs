@@ -23,7 +23,7 @@ public sealed partial class NativeHealthCheck : INativeHealth
     private IReadOnlyList<NativeHealthRow> _static = Array.Empty<NativeHealthRow>();
     private Dictionary<nint, string> _functionsByAddress = new();
     private DateTime _checkedAt;
-    private bool _complete;
+    private Task? _check;
 
     public NativeHealthCheck(ISigScanner scanner, HookLedger hooks, IPluginLog log)
     {
@@ -37,18 +37,18 @@ public sealed partial class NativeHealthCheck : INativeHealth
     public void Recheck()
     {
         lock (_lock)
-            _complete = false;
-        Task.Run(() =>
         {
-            try
+            if (_check is { IsCompleted: false }) return;
+            _check = Task.Run(() =>
             {
-                Check();
-            }
-            catch (Exception ex)
-            {
-                _log.Error(ex, "[Natives] the native check failed");
-            }
-        });
+                try { Check(); }
+                catch (Exception ex)
+                {
+                    _log.Error(ex, "[Natives] the native check failed");
+                    throw;
+                }
+            });
+        }
     }
 
     public NativeHealthReport Report
@@ -59,14 +59,16 @@ public sealed partial class NativeHealthCheck : INativeHealth
             Dictionary<nint, string> functions;
             DateTime at;
             bool complete;
+            string? error;
             lock (_lock)
             {
                 rows = _static;
                 functions = _functionsByAddress;
                 at = _checkedAt;
-                complete = _complete;
+                complete = _check?.IsCompletedSuccessfully == true;
+                error = _check?.Exception?.GetBaseException().Message;
             }
-            return new NativeHealthReport(at, complete, HookRows(functions).Concat(rows).ToArray());
+            return new NativeHealthReport(at, complete, HookRows(functions).Concat(rows).ToArray(), error);
         }
     }
 
@@ -117,7 +119,6 @@ public sealed partial class NativeHealthCheck : INativeHealth
             _static = rows;
             _functionsByAddress = functions;
             _checkedAt = DateTime.Now;
-            _complete = true;
         }
         LogSummary(Report);
     }
