@@ -109,7 +109,11 @@ public static class PageForm
             scale,
             labelColumnWidth,
             halfRows: halfRows)
-        { Height = size.Y, Responsive = responsive };
+        {
+            Height = size.Y,
+            Responsive = responsive,
+            PairedLabelWidth = labelColumnWidth ?? InspectorStyle.PairedLabelWidth,
+        };
         content(page);
         page.Complete(origin, size.X);
     }
@@ -192,6 +196,7 @@ public static class PageForm
         private readonly float _width;
         private readonly float _scale;
         private readonly float _labelWidth;
+        internal float PairedLabelWidth { get; init; } = InspectorStyle.PairedLabelWidth;
         private readonly bool _dense;
         private float _y;
 
@@ -1831,9 +1836,9 @@ public static class PageForm
         }
 
         // A label can change without moving any of the controls in its column.
-        private static float CellLabelWidth(in FormRowScope row, float track, int columns) =>
+        private float CellLabelWidth(in FormRowScope row, float track, int columns) =>
             MathF.Min(track * FormCellLabelShare, columns > 1
-                ? InspectorStyle.PairedLabelWidth * row.Scale : row.LabelWidth);
+                ? _page.PairedLabelWidth * row.Scale : row.LabelWidth);
 
         private static void DrawHalf(
             in FormRowScope row, float x, float span, float column, string label,

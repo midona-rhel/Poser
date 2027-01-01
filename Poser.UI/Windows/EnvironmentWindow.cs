@@ -1,7 +1,6 @@
 using System;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
-using Dalamud.Interface.Utility;
 using Dalamud.Interface.Windowing;
 using Poser.UI.Views;
 using Poser.UI.Widgets;
@@ -69,16 +68,8 @@ internal sealed class EnvironmentWindow : Window
             ImGui.SetCursorScreenPos(frame.Band.Min);
             SegmentedControlWidgets.InspectorTabs("##environment-tabs", Tabs, _tab,
                 next => _tab = next, frame.Band.Size);
-            float scale = ImGuiHelpers.GlobalScale;
-            ImGui.SetCursorScreenPos(frame.Body.Min);
-            ScrollRegionWidgets.ScrollRegion(Tabs[_tab],
-                frame.Body.Size.X / scale, frame.Body.Size.Y / scale, region =>
-                {
-                    float inset = ActiveTheme.Page.Inset;
-                    var origin = ImGui.GetCursorScreenPos() + new Vector2(inset * scale, 0f);
-                    var available = new Vector2((region.ContentWidth - inset - ActiveTheme.Spacing.Three) * scale, frame.Body.Size.Y);
-                    _main.EnvironmentPanel.Draw(origin, available, (EnvironmentTab)_tab);
-                });
+            InspectorLayout.ScrollPage(Tabs[_tab], frame.Body.Min, frame.Body.Max,
+                (origin, size) => _main.EnvironmentPanel.Draw(origin, size, (EnvironmentTab)_tab));
         }
         finally { Interactive.EndOwner(owner); }
     }

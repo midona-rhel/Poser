@@ -12,28 +12,9 @@ using static Poser.UI.Widgets.PageForm;
 
 namespace Poser.UI;
 
-/// <summary>The four environment pages, in the shell tab strip's order.</summary>
-public enum EnvironmentTab
-{
-    /// <summary>TIME, WEATHER, and LIGHTING: how the scene is lit — the
-    /// controls a pose touches most, one mental act, first tab.</summary>
-    Lighting,
+public enum EnvironmentTab { Lighting, Sky, Atmosphere, World }
 
-    /// <summary>SKY (skybox and clouds) and STARS: what the sky IS.</summary>
-    Sky,
-
-    /// <summary>FOG, RAIN, PARTICLES and WIND: what fills the air between
-    /// the camera and the sky.</summary>
-    Atmosphere,
-
-    /// <summary>RENDERING and FESTIVALS: the ground the scene stands on
-    /// rather than the air above it.</summary>
-    World,
-}
-
-/// <summary>Edits the frame's environment snapshot across four pages.
-/// Natural section switches invert the service's held state; time and weather
-/// switches show it directly. Pickers are drawn on every environment page.</summary>
+/// <summary>Natural returns a section to game control. Time and weather have separate hold switches.</summary>
 public sealed class EnvironmentPane
 {
     private EnvironmentReading _reading = new();
@@ -220,29 +201,17 @@ public sealed class EnvironmentPane
         DrainPickers();
         _reading = _values.Read();
 
-        switch (tab)
+        (string id, Action<PageScope> content) = tab switch
         {
-            case EnvironmentTab.Sky:
-                Page("environment-sky", origin, size, SkyPage);
-                break;
-            case EnvironmentTab.Atmosphere:
-                Page(
-                    "environment-atmosphere", origin, size, AtmospherePage);
-                break;
-            case EnvironmentTab.World:
-                Page("environment-world", origin, size, WorldPage);
-                break;
-            default:
-                Page(
-                    "environment-lighting", origin, size, LightingPage);
-                break;
-        }
+            EnvironmentTab.Sky => ("environment-sky", SkyPage),
+            EnvironmentTab.Atmosphere => ("environment-atmosphere", AtmospherePage),
+            EnvironmentTab.World => ("environment-world", WorldPage),
+            _ => ("environment-lighting", LightingPage),
+        };
+        var theme = Themes.ActiveTheme;
+        Page(id, origin, size, content,
+            labelColumnWidth: theme.Form.LabelColumnWidth + theme.Spacing.Six, responsive: true);
     }
-
-    // ── the four pages ───────────────────────────────────────────────────
-    //
-    // The rule is a divider BETWEEN sections, so EVERY page's first section
-    // states divider: false and draws neither the rule nor the margin above it.
 
     private void LightingPage(PageScope page)
     {
@@ -367,14 +336,9 @@ public sealed class EnvironmentPane
                     "##env-time-of-day", minute, 0f, 1439f,
                     value => _values.SetMinuteOfDay((int)MathF.Round(value)),
                     disabled: !available,
-                    // The slider IS the clock. A raw minute-of-day readout
-                    // said 468 where the game says 07:48, and the read-only
-                    // Clock row that translated it is gone with it.
                     readout: value => ClockText((int)MathF.Round(value)),
                     marks: DayQuarters),
-                help: "Set the Eorzean minute of day. Moving it freezes the "
-                    + "clock — an unfrozen clock discards the write within a "
-                    + "frame.");
+                help: "Changing the time of day freezes the Eorzean clock.");
             cells.Cell(
                 "Day of month",
                 cell => cell.Slider(
@@ -382,8 +346,7 @@ public sealed class EnvironmentPane
                     value => _values.SetDayOfMonth((int)MathF.Round(value)),
                     format: "0",
                     disabled: !available),
-                help: "Set the Eorzean day of the month. Moving it freezes "
-                    + "the clock, exactly as the time does.");
+                help: "Changing the day of the month freezes the Eorzean clock.");
         });
         form.Cells(cells =>
         {

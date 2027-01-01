@@ -20,11 +20,16 @@ internal sealed class InspectorLayout(Vector2 origin, Vector2 size, InspectorGla
     {
         using var style = UseInspectorLayout();
         glass.Reset();
+        ScrollPage("##shell-rail", min, max, draw);
+    }
+
+    internal static void ScrollPage(string id, Vector2 min, Vector2 max, Action<Vector2, Vector2> draw)
+    {
         float s = ImGuiHelpers.GlobalScale;
         float inset = InspectorStyle.SideInset;
         float height = (max.Y - min.Y) / s - ActiveTheme.Page.Inset;
         ImGui.SetCursorScreenPos(min);
-        ScrollRegion("##shell-rail", (max.X - min.X) / s, height, _ =>
+        ScrollRegion(id, (max.X - min.X) / s, height, _ =>
         {
             var start = ImGui.GetCursorScreenPos() + new Vector2(inset * s, 0);
             ImGui.SetCursorScreenPos(start);
