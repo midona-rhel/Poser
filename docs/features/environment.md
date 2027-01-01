@@ -20,7 +20,7 @@ Most sections start with a **Natural** switch. While it's on, the game runs that
 
 **Clouds** picks the textures for the clouds overhead and on the horizon, and their colours. **Shadow stop** and **Cloud height** change how the clouds are shaded and how tall the band on the horizon is.
 
-**Stars** sets how many stars and constellations the night sky has and how bright they are, how bright the band of the galaxy shows, and the colour and brightness of the moon.
+**Stars** controls the number and brightness of stars and constellations. **Galaxy intensity** and **Moon brightness** adjust how bright each looks. **Moon colour** sets the tint and **Moon alpha** controls how strongly the tint applies.
 
 ## Atmosphere
 
