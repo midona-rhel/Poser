@@ -33,9 +33,9 @@ public sealed class SkeletonOverlayPresentation
         _mapHoverFrame = Dalamud.Bindings.ImGui.ImGui.GetFrameCount();
     }
 
-    /// <summary>Whether the armature overlay's master toggle drew bones this
-    /// frame — the one boolean the skeleton window computes and the gizmo's
-    /// visibility gate reads.</summary>
+    public bool ShowLimbMarkers { get; set; }
+
+    /// <summary>The gizmo uses the skeleton window's master visibility switch.</summary>
     public bool ArmatureShown { get; set; } = true;
 
     /// <summary>The bone whose IK width the inspector's slider is previewing,
