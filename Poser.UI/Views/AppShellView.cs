@@ -518,14 +518,6 @@ public static class AppShellView
     private static readonly Dictionary<string, string> ToolHelp = System.Linq.Enumerable.ToDictionary(
         KeybindRegistry.Commands, item => item.Id, item => item.Id + "\n" + item.Help);
 
-    private static readonly (string Label, string[] Actions)[] ToolGroups =
-    [
-        ("Camera", [KeybindRegistry.Dolly, KeybindRegistry.Portrait, KeybindRegistry.Center]),
-        ("Actor", [KeybindRegistry.Playback, KeybindRegistry.GeneratePhysics]),
-        ("IK", [KeybindRegistry.EnableIk, KeybindRegistry.BakeIk]),
-        ("Light", [KeybindRegistry.Light, KeybindRegistry.Shadows, KeybindRegistry.Reflections]),
-    ];
-
     /// <summary>Measure and draw the same groups, wrapping whole groups to the next line.</summary>
     internal static Vector2 Toolbar(AppShellViewModel vm, bool compact, Vector2? origin = null)
     {
@@ -749,27 +741,19 @@ public static class AppShellView
                 if (clicked >= 0) vm.OnWorldClassToggle?.Invoke(clicked);
             }
         }
-        var labelStyle = new TextStyle { Size = theme.Typography.LabelSize, Color = theme.TextMuted };
-        foreach (var (label, group) in ToolGroups)
+        // Reserve the largest group so changing selection never resizes the window.
+        var pos = Place(step * ActionContext.ActorTools.Count - theme.Spacing.Two * s)
+            + new Vector2(0, (row - side * s) / 2);
+        if (tools != null)
         {
-            float width = MeasureText(label, labelStyle).X + gap;
-            var pos = Place(width + step * group.Length - theme.Spacing.Two * s);
-            if (!draw) continue;
-            TextInBand(pos, new Vector2(width, row), label, labelStyle);
-            pos += new Vector2(width, (row - side * s) / 2);
-            foreach (var id in group)
+            foreach (var id in tools.SelectionTools)
             {
+                if (!tools.Allows(id)) continue;
                 var (_, glyph) = QuickActions.Presentation(id);
-                bool enabled = tools?.Allows(id) == true;
-                bool selected = tools?.Active(id) == true;
-                var icon = id == KeybindRegistry.Playback && selected ? TablerIcon.PlayerPause : glyph!.Value;
-                var size = new Vector2(side * s);
-                var dl = ImGui.GetWindowDrawList();
-                dl.AddRectFilled(pos, pos + size, U32(theme.Chrome.WeakOverlay), theme.Radii.Control * s);
-                dl.AddRect(pos, pos + size, U32(selected ? theme.Accent : theme.Glass.BorderSide), theme.Radii.Control * s);
+                var icon = id == KeybindRegistry.Playback && tools.Active(id) ? TablerIcon.PlayerPause : glyph!.Value;
                 ImGui.SetCursorScreenPos(pos);
-                if (IconButton(icon, style: ControlStyle.Square(side) with { Selected = selected },
-                    disabled: !enabled, help: ToolHelp[id], id: "##tool-" + id, iconSize: theme.Controls.SmallIconSize))
+                if (IconButton(icon, style: ControlStyle.Square(side), help: ToolHelp[id],
+                        id: "##tool-" + id, iconSize: theme.Controls.IconSize))
                     vm.OnTool?.Invoke(id);
                 pos.X += step;
             }

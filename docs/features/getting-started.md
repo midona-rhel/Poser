@@ -49,6 +49,8 @@ The rotation ball and transform fields stay at the top of every Inspector tab wh
 
 The toolbar menu can reopen **Scene** or **Inspector**. **Windows** brings an open window to the front.
 
+The second row shows available tools for the selected actor, bone, light or live camera. With several items selected, **Deselect** clears the selection. With nothing selected, the row shows live camera tools.
+
 Drag the grip beside **Poser** to move the toolbar. Double-click the name to collapse or expand it. On a narrow screen, groups of buttons wrap onto another row.
 
 - **Undo** and **Redo** use the same history as Ctrl+Z and Ctrl+Y.
