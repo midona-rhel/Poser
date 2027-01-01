@@ -20,21 +20,27 @@ public sealed class IkCommands(SceneSession scene, IIkConfigurationPort port, II
     }
 
     // A redraw can replace the bone list. The overlay keeps these indices only for that list.
-    public static int[] LimbMarkers(IReadOnlyList<BoneDescriptor> bones)
+    public static Limb[] LimbMarkers(IReadOnlyList<BoneDescriptor> bones)
     {
-        var endpoints = new Dictionary<string, int>();
+        var endpoints = new Dictionary<string, Limb>();
         for (int i = 0; i < bones.Count; i++)
         {
             var bone = bones[i];
             if (bone.IsHidden || IkChains.ForEndpoint(bone.Id.CanonicalName) is not { } chain)
                 continue;
-            bool HasJoint(string name) => bones.Any(joint =>
-                joint.Id.PartialId == bone.Id.PartialId && joint.Id.CanonicalName == name);
-            if (!HasJoint(chain.FirstJoint) || !HasJoint(chain.SecondJoint)) continue;
+            int Joint(string name)
+            {
+                for (int j = 0; j < bones.Count; j++)
+                    if (bones[j].Id.PartialId == bone.Id.PartialId && bones[j].Id.CanonicalName == name)
+                        return j;
+                return -1;
+            }
+            int root = Joint(chain.FirstJoint), bend = Joint(chain.SecondJoint);
+            if (root < 0 || bend < 0) continue;
 
             // Prefer the standard endpoint when the skeleton also contains its alias.
             if (bone.Id.CanonicalName == chain.Endpoint || !endpoints.ContainsKey(chain.Endpoint))
-                endpoints[chain.Endpoint] = i;
+                endpoints[chain.Endpoint] = new(root, bend, i);
         }
         return endpoints.Values.ToArray();
     }
