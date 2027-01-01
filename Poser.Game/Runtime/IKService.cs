@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Dalamud.Game;
@@ -228,7 +229,8 @@ public unsafe class IKService : IDisposable
                 Swivel(restWorld, control.HandleIndex, restWorld.Length - 1);
                 request.CollisionState?.Solve(world, control.HandleIndex, colliders,
                     request.Config.CollisionRadius,
-                    request.Config.Solver == IkSolver.Rope ? -Vector3.UnitY : null, restWorld);
+                    request.Config.Solver == IkSolver.Rope ? -Vector3.UnitY : null, restWorld,
+                    Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency);
                 collisionSolved = request.CollisionState != null && colliders.Length > 0;
                 for (int i = 0; i < positions.Length; i++) positions[i] = Vector3.Transform(world[i], inverse);
             }

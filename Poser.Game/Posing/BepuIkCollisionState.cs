@@ -24,22 +24,44 @@ internal sealed class BepuIkCollisionState : IIkCollisionState
     private Vector3[] _targets = [];
     private readonly Dictionary<int, RotationFrame> _rotationFrames = [];
     private readonly record struct RotationFrame(Vector3 Source, Vector3 Direction, Quaternion Authored, Quaternion Swing);
-    private const float Dt = 1f / 240;
-    private const int Steps = 4;
+    private const int StepsPerSecond = 240;
+    private const float Dt = 1f / StepsPerSecond;
+    private double _simulatedThrough;
 
     public void Solve(Vector3[] positions, int handle, IReadOnlyList<(int Id, IkCollider Collider)> colliders,
-        float radius, Vector3? down, IReadOnlyList<Vector3> restPose)
+        float radius, Vector3? down, IReadOnlyList<Vector3> restPose, double nowSeconds)
     {
         if (positions.Length < 2 || colliders.Count == 0) { Reset(); return; }
         radius = MathF.Max(.0001f, radius);
-        var lengths = Enumerable.Range(0, positions.Length - 1)
-            .Select(i => Vector3.Distance(restPose[i], restPose[i + 1])).ToArray();
-        if (_simulation == null || _handle != handle || _down != down ||
-            _lengths.Length != lengths.Length || lengths.Where((v, i) => MathF.Abs(v - _lengths[i]) > .0001f).Any())
-            // Start on this frame's route with the rest lengths. Starting from
-            // the captured rest shape put the handle back where the chain was
-            // captured, then dragged it through the colliders to its target.
-            Initialize(positions, lengths, handle, radius, down);
+        Span<float> lengths = stackalloc float[positions.Length - 1];
+        bool rebuild = _simulation == null || _handle != handle || _down != down ||
+            _lengths.Length != lengths.Length;
+        for (int i = 0; i < lengths.Length; i++)
+        {
+            lengths[i] = Vector3.Distance(restPose[i], restPose[i + 1]);
+            rebuild = rebuild || MathF.Abs(lengths[i] - _lengths[i]) > .0001f;
+        }
+
+        // A new chain and FABRIK use four contact steps. Only Rope advances under gravity.
+        int steps = 4;
+        if (rebuild)
+        {
+            Initialize(positions, lengths.ToArray(), handle, radius, down);
+            _simulatedThrough = nowSeconds;
+        }
+        else if (down.HasValue)
+        {
+            // Carry fractional steps across frames. Discard time beyond a 200 ms hitch
+            // so returning to the game cannot queue seconds of simulation.
+            _simulatedThrough = Math.Max(_simulatedThrough, nowSeconds - .2);
+            steps = (int)Math.Round((nowSeconds - _simulatedThrough) * StepsPerSecond);
+            if (steps == 0)
+            {
+                ReadPositions(positions);
+                return;
+            }
+            _simulatedThrough += (double)steps / StepsPerSecond;
+        }
         var simulation = _simulation!;
         if (_radius != radius)
         {
@@ -58,13 +80,13 @@ internal sealed class BepuIkCollisionState : IIkCollisionState
 
         // Fixed substeps preserve contacts while dragging. Never rebuild the
         // chain from the obstacle-free FABRIK/catenary result on the next frame.
-        for (int step = 0; step < Steps; step++)
+        for (int step = 0; step < steps; step++)
         {
             for (int i = 0; i < _pins.Length; i++)
             {
                 var pin = _pins[i];
                 if (_targets[i] == positions[pin.Bone]) continue;
-                var target = Vector3.Lerp(_targets[i], positions[pin.Bone], (step + 1f) / Steps);
+                var target = Vector3.Lerp(_targets[i], positions[pin.Bone], (step + 1f) / steps);
                 simulation.Solver.ApplyDescription(pin.Constraint, Pin(pin.Offset, target, pin.Bone == handle));
             }
             for (int i = 0; i < _obstacles.Length; i++)
@@ -76,7 +98,7 @@ internal sealed class BepuIkCollisionState : IIkCollisionState
                 var delta = target - body.Pose.Position;
                 // Move through the requested transform with CCD, rather than
                 // teleporting or letting the physics shape trail its overlay.
-                float remainingTime = (Steps - step) * Dt;
+                float remainingTime = (steps - step) * Dt;
                 body.Velocity.Linear = delta / remainingTime;
                 var rotation = Quaternion.Normalize(transform.Rotation * Quaternion.Conjugate(body.Pose.Orientation));
                 if (rotation.W < 0) rotation = new(-rotation.X, -rotation.Y, -rotation.Z, -rotation.W);
