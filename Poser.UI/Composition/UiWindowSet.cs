@@ -123,7 +123,6 @@ public sealed class UiWindowSet : IDisposable
         _environment = new EnvironmentWindow(main);
         System.AddWindow(_environment);
         Main.ShellVm.OnEnvironment = _environment.ShowPanel;
-        Main.ShellVm.EnvironmentOpen = () => _environment.IsOpen;
         Main.ShellVm.OnShowScene = () => { SidebarPart.IsOpen = true; SidebarPart.FocusPanel(); };
         Main.ShellVm.OnShowInspector = () => { InspectorPart.IsOpen = true; InspectorPart.FocusPanel(); };
 

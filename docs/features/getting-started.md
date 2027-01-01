@@ -26,7 +26,7 @@ The **+** beside **Scene** adds actors, props, lights and cameras. Hover over **
 
 Use the **Physics** switch on the toolbar to pause or resume physics for the whole scene. This affects movement such as swaying hair and clothes.
 
-Select **Environment** above the scene tree to open Lighting, Sky, Atmosphere and World. Choose **File** → **Scene files** on the toolbar for **Load from file…**, **Save to file…** and **Save to library…**.
+Choose **Windows** → **Environment** on the toolbar to open Lighting, Sky, Atmosphere and World. Choose **File** → **Scene files** on the toolbar for **Load from file…**, **Save to file…** and **Save to library…**.
 
 At the bottom of the bone map is a bar with the **Parenting** checkboxes. They decide whether the bones attached below a bone follow it when you change it. With **Pos** and **Rot** on, rotating a shoulder carries the arm and the hand along with it. Turn them off when you want to move one bone without touching the bones below it. **Clear selection**, on the same bar, deselects everything.
 

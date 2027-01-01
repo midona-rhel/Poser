@@ -1,6 +1,6 @@
 # Environment
 
-The environment is everything about the area around your scene that isn't a thing you can select: the time of day, the weather, the sky, the lighting, fog, rain and wind. Choose **Environment** on the floating toolbar or at the top of the main window. It has four tabs in the middle of the window: **Lighting**, **Sky**, **Atmosphere** and **World**.
+Choose **Windows** → **Environment** or **File** → **Environment** on the toolbar. The four tabs at the top are **Lighting**, **Sky**, **Atmosphere** and **World**. You can keep the window open while you select items in Scene.
 
 Most sections start with a **Natural** switch. While it's on, the game runs that part of the environment as usual. As soon as you change a value in the section, Poser takes it over and holds your value, and turning **Natural** back on hands it back to the game.
 

@@ -24,7 +24,7 @@ Release Q over a direction marked with an arrow to open its submenu. Click an ac
 
 - **Sidebar**: everything in your scene. Click something to select it, Ctrl-click to add or remove it, and Shift-click to select a range.
 - The [Inspector](getting-started.md#the-inspector) shows the controls for your selection. For actors and bones, it has **Bones**, **Face**, **Gear**, **Animation** and **Actor** tabs.
-- Choose **Environment** at the top of the sidebar to edit weather and lighting. This row stays in place and cannot be deleted. The Environment window stays open as you select other items.
+- Choose **Windows** → **Environment** on the toolbar to edit weather and lighting. The Environment window stays open as you select other items.
 - In the toolbar menu, choose **Scene files** for **Load from file…**, **Save to file…** and **Save to library…**.
 - **Library** at the bottom of the sidebar opens your saved poses, scenes, MCDFs and objects.
 
