@@ -18,7 +18,6 @@ public sealed partial class ActorColliderCapture
         private Vector3 _normal;
         private Quaternion? _lastTurn;
         private Vector3 _lastHit;
-        private Vector3 _lastNormal;
         private Vector3? _lastForearm;
 
         public static Palm? Measure(Snapshot body, BoneId endpoint)
@@ -113,10 +112,17 @@ public sealed partial class ActorColliderCapture
             bool world = _patch.Count == 0;
             if (world) _normal = normalAtHit;
             float travel = Vector3.Distance(hit, _lastHit) / width;
-            // Blend over a fraction of a palm width, independent of the frame rate.
-            // Test clearance against the actual triangles with this new orientation.
-            if (_lastTurn != null && Vector3.Dot(_lastNormal, _normal) > 0)
-                _normal = Vector3.Normalize(Vector3.Lerp(_lastNormal, _normal, 1 - MathF.Exp(-6 * travel)));
+            // Limit the change in slope, not the distance the contact may travel.
+            // At a seam the palm can bridge both faces while the fingers turn.
+            if (_lastTurn is { } last)
+            {
+                var oldNormal = -Vector3.Transform(facing, last);
+                var slope = IKService.FromTo(oldNormal, _normal);
+                float angle = 2 * MathF.Acos(Math.Clamp(MathF.Abs(slope.W), 0, 1));
+                float limit = MathF.Min(MathF.PI / 18, 2 * travel + MathF.PI / 180);
+                if (angle > limit)
+                    _normal = Vector3.Transform(oldNormal, Quaternion.Slerp(Quaternion.Identity, slope, limit / angle));
+            }
             // Centre the palm over the hit. Keep the existing curl and turn the fingers with the hand.
             var turn = IKService.FromTo(facing, -_normal);
             var centre = middle * .5f;
@@ -152,21 +158,20 @@ public sealed partial class ActorColliderCapture
                 _bounds.Add((Vector2.Min(a, Vector2.Min(b, c)), Vector2.Max(a, Vector2.Max(b, c))));
             }
 
-            // A small pointer movement should not spin the wrist across a seam.
-            // Allow a degree of tilt plus the angle swept around half a palm width.
-            float turnLimit = MathF.Min(MathF.PI / 15, MathF.PI / 180 + 2 * travel);
-            float minDot = MathF.Cos(turnLimit / 2);
+            // Prefer a small turn, but allow a larger correction when the slope
+            // changes faster than the hand can follow in one sample.
             if (_lastTurn is { } previous)
             {
-                // Transport the last heading onto the new surface. If the wrist would
-                // have to flip, keep the last contact until the pointer comes back.
+                // Transport the last heading onto the new surface.
                 turn = IKService.FromTo(Vector3.Transform(facing, previous), -_normal) * previous;
                 along = Vector3.Normalize(Vector3.Transform(middle, turn));
                 Fit(turn, along);
-                for (int step = 1; result == null && step <= 2; step++)
+                ReadOnlySpan<float> corrections = [5, 10, 20, 30];
+                foreach (float degrees in corrections)
                 {
-                    TryHeading(step * MathF.PI / 36);
-                    TryHeading(-step * MathF.PI / 36);
+                    if (result != null) break;
+                    TryHeading(degrees * MathF.PI / 180);
+                    TryHeading(-degrees * MathF.PI / 180);
                 }
             }
             else
@@ -176,7 +181,6 @@ public sealed partial class ActorColliderCapture
             if (result != null)
             {
                 _lastHit = hit;
-                _lastNormal = _normal;
                 _lastForearm = bestForearm;
                 _lastTurn = Quaternion.Normalize(_anchor * result.Value.Rotation * Quaternion.Inverse(original));
             }
@@ -218,8 +222,6 @@ public sealed partial class ActorColliderCapture
                 {
                     float angle = step * MathF.PI / 180;
                     var candidate = Quaternion.CreateFromAxisAngle(across, -angle) * heading;
-                    if (_lastTurn is { } last && MathF.Abs(Quaternion.Dot(last, candidate)) < minDot)
-                        continue;
                     float rise = MathF.Sin(angle);
                     float lift = 0;
                     foreach (var sample in _clearances)
