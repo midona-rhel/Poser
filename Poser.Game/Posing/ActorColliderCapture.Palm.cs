@@ -18,6 +18,7 @@ public sealed partial class ActorColliderCapture
         private Vector3 _normal;
         private Quaternion? _lastTurn;
         private Vector3 _lastHit;
+        private Vector3 _lastNormal;
         private Vector3? _lastForearm;
 
         public static Palm? Measure(Snapshot body, BoneId endpoint)
@@ -111,6 +112,11 @@ public sealed partial class ActorColliderCapture
         {
             bool world = _patch.Count == 0;
             if (world) _normal = normalAtHit;
+            float travel = Vector3.Distance(hit, _lastHit) / width;
+            // Blend over a fraction of a palm width, independent of the frame rate.
+            // Test clearance against the actual triangles with this new orientation.
+            if (_lastTurn != null && Vector3.Dot(_lastNormal, _normal) > 0)
+                _normal = Vector3.Normalize(Vector3.Lerp(_lastNormal, _normal, 1 - MathF.Exp(-6 * travel)));
             // Centre the palm over the hit. Keep the existing curl and turn the fingers with the hand.
             var turn = IKService.FromTo(facing, -_normal);
             var centre = middle * .5f;
@@ -148,7 +154,7 @@ public sealed partial class ActorColliderCapture
 
             // A small pointer movement should not spin the wrist across a seam.
             // Allow a degree of tilt plus the angle swept around half a palm width.
-            float turnLimit = MathF.Min(MathF.PI / 4, MathF.PI / 180 + 2 * Vector3.Distance(hit, _lastHit) / width);
+            float turnLimit = MathF.Min(MathF.PI / 15, MathF.PI / 180 + 2 * travel);
             float minDot = MathF.Cos(turnLimit / 2);
             if (_lastTurn is { } previous)
             {
@@ -159,8 +165,8 @@ public sealed partial class ActorColliderCapture
                 Fit(turn, along);
                 for (int step = 1; result == null && step <= 2; step++)
                 {
-                    TryHeading(step * MathF.PI / 12);
-                    TryHeading(-step * MathF.PI / 12);
+                    TryHeading(step * MathF.PI / 36);
+                    TryHeading(-step * MathF.PI / 36);
                 }
             }
             else
@@ -170,6 +176,7 @@ public sealed partial class ActorColliderCapture
             if (result != null)
             {
                 _lastHit = hit;
+                _lastNormal = _normal;
                 _lastForearm = bestForearm;
                 _lastTurn = Quaternion.Normalize(_anchor * result.Value.Rotation * Quaternion.Inverse(original));
             }
