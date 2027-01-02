@@ -515,6 +515,9 @@ public static class AppShellView
         float left = 0, top = 0, widest = 0;
         var start = origin.GetValueOrDefault() + new Vector2(inset, 0);
         bool draw = origin.HasValue;
+        void Divider(Vector2 line) => ImGui.GetWindowDrawList().AddRectFilled(line,
+            line + new Vector2(s, row - 2f * theme.Spacing.Four * s), U32(theme.FormSeparator));
+
         Vector2 Place(float width)
         {
             if (left > 0 && left + gap + width > limit)
@@ -526,8 +529,7 @@ public static class AppShellView
             {
                 left += gap;
                 var line = start + new Vector2(left - gap / 2f, top + theme.Spacing.Four * s);
-                if (draw) ImGui.GetWindowDrawList().AddRectFilled(line,
-                    line + new Vector2(s, row - 2f * theme.Spacing.Four * s), U32(theme.FormSeparator));
+                if (draw) Divider(line);
             }
             var at = start + new Vector2(left, top);
             left += width;
@@ -716,19 +718,27 @@ public static class AppShellView
                 if (clicked >= 0) vm.OnWorldClassToggle?.Invoke(clicked);
             }
         }
-        int slots = ActionContext.CameraTools.Count + ActionContext.ActorTools.Count;
-        var pos = Place(step * slots - theme.Spacing.Two * s) + offset;
+        // Reserve both groups when measuring so selecting a bone cannot change the toolbar width.
+        int slots = ActionContext.CameraTools.Count + Math.Max(ActionContext.ActorTools.Count, ActionContext.IkTools.Count);
+        var first = Place(step * slots - 2 * theme.Spacing.Two * s + gap);
+        var pos = first + offset;
         if (tools != null)
         {
             DrawTools(ActionContext.CameraTools);
-            DrawTools(tools.SelectionTools);
+            DrawTools(tools.SelectionTools, separate: pos.X > first.X);
         }
 
-        void DrawTools(IReadOnlyList<string> actions)
+        void DrawTools(IReadOnlyList<string> actions, bool separate = false)
         {
             foreach (var id in actions)
             {
                 if (!tools!.Allows(id)) continue;
+                if (separate)
+                {
+                    pos.X += gap - theme.Spacing.Two * s;
+                    Divider(new Vector2(pos.X - gap / 2f, first.Y + theme.Spacing.Four * s));
+                    separate = false;
+                }
                 var icon = id == KeybindRegistry.Playback && tools.Active(id)
                     ? TablerIcon.PlayerPause : QuickActions.Presentation(id).Icon!.Value;
                 if (ToolButton(pos, icon, "##tool-" + id, ToolHelp[id]))
