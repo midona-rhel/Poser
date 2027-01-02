@@ -229,7 +229,9 @@ public static class FloatingMenu
             + ActiveTheme.Floating.MenuIconGap;
 
         float widest = 0f;
-        for (int i = 0; i < items.Length; i++)
+        int actions = ActionCount(items);
+        float actionWidth = actions == 0 ? 0 : ActionWidth * ActionColumns + 2 * ActiveTheme.Floating.MenuPadding;
+        for (int i = actions; i < items.Length; i++)
         {
             var item = items[i];
             if (item.IsSeparator)
@@ -249,7 +251,7 @@ public static class FloatingMenu
 
         return MathF.Max(
             ActiveTheme.Floating.MenuMinWidth,
-            chrome + widest);
+            MathF.Max(chrome + widest, actionWidth));
     }
 
     /// <summary>CSS <c>.shortcut</c> padding-left: the minimum
@@ -278,10 +280,25 @@ public static class FloatingMenu
         return new Vector2(Math.Clamp(rightX, 0f, MathF.Max(0f, displaySize.X - childSize.X)), top);
     }
 
+    private static int ActionCount(ContextMenuItem[] items)
+    {
+        int count = 0;
+        while (count < items.Length && items[count].InActionRow) count++;
+        return count;
+    }
+
+    internal const int ActionColumns = 4;
+    private static float ActionWidth => 2 * ActiveTheme.Controls.ListRowHeight + ActiveTheme.Spacing.Six;
+    private static float ActionHeight => 2 * ActiveTheme.Controls.ListRowHeight - ActiveTheme.Spacing.Two;
+
+    private static float ActionX(float left, float width, int count, int index, float side) =>
+        left + (width - count * side) / 2 + index * side;
+
     private static float HeightFor(ContextMenuItem[] items, float s)
     {
-        float height = ActiveTheme.Floating.MenuPadding * 2f * s;
-        for (int i = 0; i < items.Length; i++)
+        int actions = ActionCount(items);
+        float height = ActiveTheme.Floating.MenuPadding * 2f * s + (actions > 0 ? ActionHeight * s : 0);
+        for (int i = actions; i < items.Length; i++)
         {
             height += (items[i].IsSeparator
                 ? ActiveTheme.Floating.MenuSeparatorBlock
@@ -515,7 +532,9 @@ public static class FloatingMenu
             Vector2 rowMin = default;
             float y = min.Y + ActiveTheme.Floating.MenuPadding * scale;
             bool overDescendant = PointerWithinSubmenus(pointer, depth);
-            for (int i = 0; i < items.Length; i++)
+            int actions = ActionCount(items);
+            if (actions > 0) y += ActionHeight * scale;
+            for (int i = actions; i < items.Length; i++)
             {
                 if (i > 0) y += ActiveTheme.Floating.MenuRowGap * scale;
                 var item = items[i];
@@ -692,9 +711,12 @@ public static class FloatingMenu
         float y = min.Y + ActiveTheme.Floating.MenuPadding * s;
         float left = min.X + ActiveTheme.Floating.MenuPadding * s;
         float right = max.X - ActiveTheme.Floating.MenuPadding * s;
+        int actions = ActionCount(items);
+        float cell = ActionWidth * s;
+        float strip = ActionHeight * s;
         for (int i = 0; i < items.Length; i++)
         {
-            if (i > 0)
+            if (i > 0 && i >= actions)
                 y += ActiveTheme.Floating.MenuRowGap * s;
             var item = items[i];
             if (item.IsSeparator)
@@ -714,10 +736,10 @@ public static class FloatingMenu
                 continue;
             }
 
-            var rowMin = new Vector2(left, y);
-            var rowMax = new Vector2(
-                right,
-                y + ActiveTheme.Controls.ListRowHeight * s);
+            var rowMin = new Vector2(i < actions ? ActionX(left, right - left, actions, i, cell) : left, y);
+            var rowMax = i < actions
+                ? rowMin + new Vector2(cell, strip)
+                : new Vector2(right, y + ActiveTheme.Controls.ListRowHeight * s);
             bool hovered = false;
             if (interactive)
             {
@@ -738,8 +760,16 @@ public static class FloatingMenu
                 var fill = item.Danger ? ActiveTheme.Chrome.DangerHover
                     : item.Disruptive ? ActiveTheme.Chrome.DisruptiveHover
                     : ActiveTheme.Chrome.SegmentSelected;
-                TreeRowWidgets.DrawNavigationHighlight(rowMin, rowMax, fill,
-                    selected: !item.Danger && !item.Disruptive);
+                if (i < actions)
+                {
+                    var inset = new Vector2(ActiveTheme.Spacing.One * s);
+                    dl.AddRectFilled(rowMin + inset, rowMax - inset,
+                        ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(fill)),
+                        ActiveTheme.Radii.Medium * s);
+                }
+                else
+                    TreeRowWidgets.DrawNavigationHighlight(rowMin, rowMax, fill,
+                        selected: !item.Danger && !item.Disruptive);
             }
 
             float rowAlpha = item.Disabled ? ActiveTheme.Chrome.DisabledOpacity : 1f;
@@ -752,6 +782,21 @@ public static class FloatingMenu
             // ImGui alpha exactly once inside the SVG renderer.
             var iconTint = hovered && !item.Danger && !item.Disruptive
                 ? ActiveTheme.Accent : text.Fade(hovered ? 1f : 0.8f);
+
+            if (i < actions)
+            {
+                float pad = ActiveTheme.Spacing.Three * s;
+                if (i > 0)
+                    dl.AddLine(rowMin + new Vector2(0, pad), rowMin + new Vector2(0, strip - pad),
+                        ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(ActiveTheme.FormSeparator)), s);
+                float side = ActiveTheme.Controls.IconSize * s;
+                var origin = rowMin + new Vector2((cell - side) / 2, pad);
+                TablerIconWidgets.IconIn(origin, origin + new Vector2(side), item.Icon, iconTint);
+                TextInBand(rowMin + new Vector2(0, strip / 2), new Vector2(cell, strip / 2),
+                    item.Label, new TextStyle { Size = ActiveTheme.Typography.CaptionSize, Color = text }, TextAlign.Center);
+                if (i + 1 == actions) y += strip;
+                continue;
+            }
 
             ImGui.SetCursorScreenPos(new Vector2(
                 rowMin.X + ActiveTheme.Floating.MenuRowPadding * s,

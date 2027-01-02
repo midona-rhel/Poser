@@ -16,6 +16,7 @@ public record struct ContextMenuItem
     public bool Disabled;
     public bool IsSeparator;
     public bool? Checked;
+    public bool InActionRow;
     public ContextMenuItem[]? SubmenuItems;
     // Optional UI command binding. Legacy callers may still consume indices;
     // composed menus keep a child callback attached to its visible row.

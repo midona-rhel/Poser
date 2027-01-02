@@ -83,8 +83,9 @@ internal sealed partial class EntityContextMenus
         // owner, so it has no Duplicate, Save or Destroy of its own.
         if (!attached)
         {
-            items.Add(DuplicateItem(() => _duplication.DuplicateAndSelect(id), () => _duplication.DuplicateAndSelect(id, withPose: true),
-                posable: posable, disabled: actor.IsCompanion));
+            items.Add(DuplicateItem(() => _duplication.DuplicateAndSelect(id), disabled: actor.IsCompanion));
+            items.Add(DuplicatePoseItem(() => _duplication.DuplicateAndSelect(id, withPose: true),
+                disabled: actor.IsCompanion || !posable));
             items.Add(SaveToLibraryItem(id, "actor", shown, disabled: !posable));
             if (_actorControl.Read(actorId)?.CanRemove == true)
                 items.Add(DestroyItem(() => DestroyActor(actorId)));
@@ -623,7 +624,8 @@ internal sealed partial class EntityContextMenus
         {
             HandleItem(groupId),
             RenameItem("Rename group", group.Name, next => _groupSteps.Rename(groupId, next)),
-            DuplicateItem(() => _duplication.DuplicateGroup(group, withPose: false), () => _duplication.DuplicateGroup(group, withPose: true)),
+            DuplicateItem(() => _duplication.DuplicateGroup(group, withPose: false)),
+            DuplicatePoseItem(() => _duplication.DuplicateGroup(group, withPose: true)),
             SaveGroupToLibraryItem(members, group.Name),
             LockItem(group.Locked, () => _entityActions.ToggleGroupLock(groupId)),
             VisibilityItem(!group.Hidden, () => _groupSteps.SetHidden(group, !group.Hidden)),
@@ -681,13 +683,13 @@ internal sealed partial class EntityContextMenus
         var matched = _groups.ActiveSelection(_selection.Selected);
         var items = new List<ContextMenuItem>
         {
-            // Only a set with an actor in it can be copied in its pose.
-            DuplicateItem(() => _duplication.DuplicateSelection(withPose: false),
-                anyActor ? () => _duplication.DuplicateSelection(withPose: true) : null),
+            DuplicateItem(() => _duplication.DuplicateSelection(withPose: false)),
             VisibilityItem(anyVisible, () => SetSelectionVisible(!anyVisible)),
             MoveToCameraItem(_selection.Selected),
             DestroyItem(DestroySelection),
         };
+        if (anyActor)
+            items.Add(DuplicatePoseItem(() => _duplication.DuplicateSelection(withPose: true)));
         if (anyAnimated)
             items.Add(PlaybackItem(anyRunning, () => SetSelectionPaused(anyRunning)));
         if (matched is { } selectedGroup)

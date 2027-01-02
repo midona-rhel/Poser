@@ -35,16 +35,11 @@ internal sealed partial class EntityContextMenus
         new("Rename", TablerIcon.Edit, disabled: disabled)
         { OnInvoke = () => _names.Open(title, current, apply, clear: clear, clearHelp: clearHelp), Place = MenuPlace.Rename };
 
-    /// <summary>Duplicate. With a posed copy on offer it opens a choice of a plain
-    /// copy or a copy in the current pose.</summary>
-    private static ContextMenuItem DuplicateItem(Action plain, Action? withPose = null, bool posable = true, bool disabled = false) =>
-        withPose is { } posed
-            ? new("Duplicate", TablerIcon.Copy, disabled: disabled, submenuItems:
-              [
-                  new("Duplicate", TablerIcon.Copy) { OnInvoke = plain },
-                  new("Duplicate with pose", TablerIcon.Stack2, disabled: !posable) { OnInvoke = posed },
-              ]) { Place = MenuPlace.Duplicate }
-            : new("Duplicate", TablerIcon.Copy, disabled: disabled) { OnInvoke = plain, Place = MenuPlace.Duplicate };
+    private static ContextMenuItem DuplicateItem(Action copy, bool disabled = false) =>
+        new("Duplicate", TablerIcon.Copy, disabled: disabled) { OnInvoke = copy, Place = MenuPlace.Duplicate };
+
+    private static ContextMenuItem DuplicatePoseItem(Action copy, bool disabled = false) =>
+        new("Duplicate with pose", TablerIcon.Stack2, disabled: disabled) { OnInvoke = copy };
 
     private ContextMenuItem DuplicateItem(SelectionId id) => DuplicateItem(() => _duplication.DuplicateAndSelect(id));
 
