@@ -764,7 +764,7 @@ public static class FloatingMenu
                 {
                     var inset = new Vector2(ActiveTheme.Spacing.One * s);
                     dl.AddRectFilled(rowMin + inset, rowMax - inset,
-                        ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(ActiveTheme.Chrome.SidebarHover)),
+                        ImGui.ColorConvertFloat4ToU32(ColorEx.ApplyAlpha(fill)),
                         ActiveTheme.Radii.Medium * s);
                 }
                 else
