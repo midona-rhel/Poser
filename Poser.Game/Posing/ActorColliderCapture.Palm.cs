@@ -7,7 +7,8 @@ namespace Poser.Game.Posing;
 public sealed partial class ActorColliderCapture
 {
     // One placement uses the current glove or hand mesh. No mesh survives the click.
-    private sealed class Palm(Vector3 wrist, Vector3 middle, Vector3 facing, float width, Vector3 elbow, Vector3 shoulder)
+    private sealed class Palm(Vector3 wrist, Vector3 middle, Vector3 facing, float width,
+        Vector3 elbow, Vector3 shoulder, Vector3 pivot, Quaternion upperRotation)
     {
         private readonly List<Vector3> _skin = [];
         private List<(Vector3 A, Vector3 B, Vector3 C)> _patch = [];
@@ -28,7 +29,10 @@ public sealed partial class ActorColliderCapture
             var across = index.Frame.Position - little.Frame.Position;
             var normal = Vector3.Cross(forward, across);
             if (normal.LengthSquared() < 1e-10f) return null;
-            return new(wrist, forward, Vector3.Normalize(side == 'l' ? normal : -normal), across.Length(), elbow.Frame.Position, shoulder.Frame.Position);
+            var pivot = body.Frames.TryGetValue(arm.Clavicle!, out var collar)
+                ? collar.Frame.Position : shoulder.Frame.Position;
+            return new(wrist, forward, Vector3.Normalize(side == 'l' ? normal : -normal), across.Length(),
+                elbow.Frame.Position, shoulder.Frame.Position, pivot, shoulder.Frame.Rotation);
         }
 
         public void AddHandMesh(Snapshot body, List<Vector3> vertices, List<int> indices,
@@ -97,82 +101,81 @@ public sealed partial class ActorColliderCapture
                 turn = Quaternion.CreateFromAxisAngle(_normal, angle) * turn;
                 along = Vector3.Normalize(tangent);
             }
-            var across = Vector3.Cross(_normal, along);
-            // Group nearby mesh samples in the plane of the hand. The lowest point of each
-            // group must clear the surface directly beneath it, including under bent fingers.
-            var pads = new Dictionary<(int, int), Vector3>();
-            foreach (var offset in _skin)
-            {
-                var p = Vector3.Transform(offset - centre, turn);
-                var cell = ((int)MathF.Round(Vector3.Dot(p, along) * 6 / width),
-                    (int)MathF.Round(Vector3.Dot(p, across) * 6 / width));
-                if (!pads.TryGetValue(cell, out var low) || Vector3.Dot(p - low, _normal) < 0)
-                    pads[cell] = p;
-            }
-            var clearances = new List<(float Along, float Lift)>();
-            foreach (var p in pads.Values)
-            {
-                float outer = world ? -Vector3.Dot(p, _normal) : float.NegativeInfinity;
-                foreach (var (a, b, c) in _patch)
-                {
-                    if (!RayDepth(p, _normal, a, b - a, c - a, out var depth, out _, out _)) continue;
-                    // A garment over skin has two hits. Clear the outer layer even when
-                    // the finger starts nearer to the skin underneath.
-                    if (MathF.Abs(depth) < width) outer = MathF.Max(outer, depth);
-                }
-                if (float.IsFinite(outer)) clearances.Add((Vector3.Dot(p, along), outer));
-            }
-
-            // Fit a supporting plane under the hand. A curled finger can raise the finger
-            // end while the heel stays near the surface. Limit the tilt to 25 degrees.
-            float lift = float.PositiveInfinity, pitch = 0;
-            var approach = Vector3.Normalize(middle) + facing * .3f;
-            for (int step = 0; step <= 10; step++)
-            {
-                int degrees = (step + 1) / 2 * (step % 2 == 0 ? -5 : 5);
-                float angle = degrees * MathF.PI / 180;
-                float rise = MathF.Sin(angle);
-                float needed = 0;
-                foreach (var sample in clearances)
-                    needed = MathF.Max(needed, sample.Lift - sample.Along * rise);
-                if (needed >= lift) continue;
-                var candidate = Quaternion.CreateFromAxisAngle(across, -angle) * turn;
-                var target = _normal * needed - Vector3.Transform(centre, candidate);
-                if (!FitsArm(target, candidate)) continue;
-                lift = needed;
-                pitch = angle;
-            }
-            if (!float.IsFinite(lift)) return null;
-            turn = Quaternion.CreateFromAxisAngle(across, -pitch) * turn;
             var inverse = Quaternion.Inverse(_anchor);
-            var offsetWorld = _normal * lift - Vector3.Transform(centre, turn);
-            return capture with
+            var original = _anchor * capture.Rotation;
+            var best = float.PositiveInfinity;
+            HeldTarget? result = null;
+            var pads = new Dictionary<(int, int), Vector3>();
+            var clearances = new List<(float Along, float Lift)>();
+            for (int i = 0; i < 12; i++)
             {
-                // Allow a slight extension at the wrist so the elbow stays on the outside.
-                Approach = Vector3.Transform(approach,
-                    Quaternion.Inverse(_anchor * capture.Rotation)),
-                Target = capture.Target + Vector3.Transform(offsetWorld, inverse),
-                Rotation = Quaternion.Normalize(inverse * turn * _anchor * capture.Rotation),
-            };
+                var yaw = Quaternion.CreateFromAxisAngle(_normal, i * MathF.Tau / 12);
+                Fit(yaw * turn, Vector3.Transform(along, yaw));
+            }
+            return result;
 
-            // The possible elbows form a circle about the shoulder-to-wrist line. Predict
-            // the same point on it that ApplySwivel chooses, then check the forearm segment.
-            bool FitsArm(Vector3 target, Quaternion rotation)
+            void Fit(Quaternion heading, Vector3 forward)
             {
-                var axis = hit + target - shoulder;
-                float distance = axis.Length();
-                if (distance > upper + lower || distance <= MathF.Abs(upper - lower)) return false;
-                axis /= distance;
-                float alongArm = (distance * distance + lower * lower - upper * upper) / (2 * distance);
-                var direction = Vector3.Transform(approach, rotation);
-                var radial = direction - axis * Vector3.Dot(direction, axis);
-                var arm = axis * alongArm;
-                if (radial.LengthSquared() > 1e-8f)
-                    arm += Vector3.Normalize(radial) * MathF.Sqrt(MathF.Max(0, lower * lower - alongArm * alongArm));
-                if (Vector3.Dot(arm, Vector3.Transform(middle, rotation)) <= 0) return false;
-                if (world) return Vector3.Dot(target - arm, _normal) >= 0;
+                var across = Vector3.Cross(_normal, forward);
+                // Group nearby mesh samples in the plane of the hand. The lowest point of each
+                // group must clear the surface directly beneath it, including under bent fingers.
+                pads.Clear();
+                foreach (var offset in _skin)
+                {
+                    var p = Vector3.Transform(offset - centre, heading);
+                    var cell = ((int)MathF.Round(Vector3.Dot(p, forward) * 6 / width),
+                        (int)MathF.Round(Vector3.Dot(p, across) * 6 / width));
+                    if (!pads.TryGetValue(cell, out var low) || Vector3.Dot(p - low, _normal) < 0)
+                        pads[cell] = p;
+                }
+                clearances.Clear();
+                foreach (var p in pads.Values)
+                {
+                    float outer = world ? -Vector3.Dot(p, _normal) : float.NegativeInfinity;
+                    foreach (var (a, b, c) in _patch)
+                    {
+                        if (!RayDepth(p, _normal, a, b - a, c - a, out var depth, out _, out _)) continue;
+                        // A garment over skin has two hits. Clear the outer layer even when
+                        // the finger starts nearer to the skin underneath.
+                        if (MathF.Abs(depth) < width) outer = MathF.Max(outer, depth);
+                    }
+                    if (float.IsFinite(outer)) clearances.Add((Vector3.Dot(p, forward), outer));
+                }
+
+                // Fit a supporting plane under the hand. A curled finger can raise the finger
+                // end while the heel stays near the surface. Limit the tilt to 25 degrees.
+                for (int step = -5; step <= 5; step++)
+                {
+                    float angle = step * MathF.PI / 36;
+                    float rise = MathF.Sin(angle);
+                    float lift = 0;
+                    foreach (var sample in clearances)
+                        lift = MathF.Max(lift, sample.Lift - sample.Along * rise);
+                    var candidate = Quaternion.CreateFromAxisAngle(across, -angle) * heading;
+                    var offset = _normal * lift - Vector3.Transform(centre, candidate);
+                    var target = hit + offset;
+                    var collar = ArmReach.CollarTurn(pivot, shoulder, wrist, target);
+                    var root = pivot + Vector3.Transform(shoulder - pivot, collar);
+                    var hand = Quaternion.Normalize(candidate * original);
+                    if (!ArmReach.TryElbow(root, target, upper, lower, collar * upperRotation, hand,
+                            out var arm, out var cost)) continue;
+                    cost += 5 * lift / width + 2 * angle * angle;
+                    if (cost >= best || !Clear(offset, arm)) continue;
+                    best = cost;
+                    result = capture with
+                    {
+                        Approach = Vector3.Transform(arm / lower, Quaternion.Inverse(hand)),
+                        Target = capture.Target + Vector3.Transform(offset, inverse),
+                        Rotation = Quaternion.Normalize(inverse * hand),
+                    };
+                }
+            }
+
+            bool Clear(Vector3 offset, Vector3 arm)
+            {
+                if (world) return Vector3.Dot(offset - arm, _normal) >= 0;
                 foreach (var (a, b, c) in _patch)
-                    if (RayDepth(target, -arm, a, b - a, c - a, out float fraction, out _, out _) &&
+                    if (RayDepth(offset, -arm, a, b - a, c - a, out float fraction, out _, out _) &&
                         fraction is > 0 and < 1) return false;
                 return true;
             }
