@@ -398,10 +398,12 @@ public sealed class IkBakeCapture : IDisposable, IIkBake
         IBone? ByName(string? name) => name == null
             ? null
             : skeleton?.GetBoneByName(name, endpoint.PartialId);
+        Add(ByName(definition.Clavicle));
         Add(ByName(definition.FirstJoint));
         Add(ByName(definition.FirstTwist));
         Add(ByName(definition.SecondJoint));
         Add(ByName(definition.SecondTwist));
+        Add(ByName(definition.Wrist));
         Add(endpoint);
         return result;
     }

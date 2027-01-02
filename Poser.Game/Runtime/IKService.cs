@@ -89,7 +89,7 @@ public unsafe class IKService : IDisposable
     /// initialization or pose resolution is unavailable. The pose comes from the
     /// endpoint's own slot skeleton, keeping raw pointers out of the public API.
     /// </summary>
-    public void Solve(IBone endpoint, in IkSolveRequest request)
+    public void Solve(IBone endpoint, in IkSolveRequest request, Quaternion? handBeforeEdit = null)
     {
         if (!_initialized || !request.Config.Enabled)
             return;
@@ -101,12 +101,32 @@ public unsafe class IKService : IDisposable
             return;
         }
 
+        Quaternion? wristOffset = null;
         if (request.Config.Solver == IkSolver.Ccd)
             SolveCcd(pose, endpoint, request);
         else if (request.Config.Solver is IkSolver.Fabrik or IkSolver.Rope)
             SolveFabrik(pose, endpoint, request);
         else if (request.Chain.TwoJointAvailable)
+        {
+            var chain = request.Chain;
+            // Preserve the wrist's existing offset from the halfway rotation so
+            // enabling IK without moving the hand leaves the original pose intact.
+            if (request.Config.EnforceEndRotation && chain.Wrist >= 0 &&
+                ReadModelSpace(pose, chain.SecondJoint, out _, out var lower) &&
+                ReadModelSpace(pose, chain.EndBone, out _, out var end) &&
+                ReadModelSpace(pose, chain.Wrist, out _, out var original))
+                wristOffset = Quaternion.Inverse(Quaternion.Slerp(lower, handBeforeEdit ?? end, .5f)) * original;
+            if (chain.Clavicle >= 0 &&
+                ReadModelSpace(pose, chain.Clavicle, out var pivot, out var collar) &&
+                ReadModelSpace(pose, chain.FirstJoint, out var shoulder, out _) &&
+                ReadModelSpace(pose, chain.EndBone, out var hand, out _))
+            {
+                var swing = ArmReach.CollarTurn(pivot, shoulder, hand, request.Target);
+                if (swing != Quaternion.Identity)
+                    WriteModelSpace(pose, chain.Clavicle, pivot, Quaternion.Normalize(swing * collar));
+            }
             SolveTwoJoint(pose, request);
+        }
         else
             return;
         var approach = request.Config is { Solver: IkSolver.TwoJoint, EnforceEndRotation: true }
@@ -116,6 +136,15 @@ public unsafe class IKService : IDisposable
         if (request.Config is not { Solver: IkSolver.Fabrik or IkSolver.Rope, Fabrik: not null }
             && (approach != null || MathF.Abs(request.Config.SwivelDegrees) > 0.01f))
             ApplySwivel(pose, endpoint, request, approach);
+
+        // Wrist and Hand are siblings. The game's wrist weights need the intermediate
+        // rotation even when IK holds the hand still as the forearm turns.
+        if (wristOffset is { } offset &&
+            ReadModelSpace(pose, request.Chain.SecondJoint, out _, out var forearm) &&
+            ReadModelSpace(pose, request.Chain.EndBone, out _, out var palm) &&
+            ReadModelSpace(pose, request.Chain.Wrist, out var wrist, out _))
+            WriteModelSpace(pose, request.Chain.Wrist, wrist,
+                Quaternion.Normalize(Quaternion.Slerp(forearm, palm, .5f) * offset));
     }
 
     // ── model-space access shared by the managed passes ─────────────────
@@ -314,7 +343,7 @@ public unsafe class IKService : IDisposable
         if (approach is { } local && ReadModelSpace(pose, request.Chain.SecondJoint, out var elbow, out _))
         {
             // Rotating the elbow about shoulder-to-wrist keeps the palm in place. Match the
-            // solved forearm to the palm direction first, then add the user's Swivel.
+            // forearm direction chosen at placement first, then add the user's Swivel.
             var forearm = Vector3.Cross(axis, end - elbow);
             var desired = Vector3.Cross(axis, Vector3.Transform(local, request.TargetRotation));
             if (forearm.LengthSquared() > 1e-8f && desired.LengthSquared() > 1e-8f)

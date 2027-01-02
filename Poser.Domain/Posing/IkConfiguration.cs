@@ -230,6 +230,11 @@ public sealed record IkChainDefinition
         this.SecondJoint = SecondJoint;
         this.SecondTwist = SecondTwist;
         this.IsArm = IsArm;
+        if (IsArm)
+        {
+            Clavicle = $"j_sako_{Endpoint[^1]}";
+            Wrist = $"n_hte_{Endpoint[^1]}";
+        }
     }
 
     public string Endpoint { get; }
@@ -239,6 +244,8 @@ public sealed record IkChainDefinition
     public string SecondJoint { get; }
     public string? SecondTwist { get; }
     public bool IsArm { get; }
+    public string? Clavicle { get; }
+    public string? Wrist { get; }
 }
 
 public static class IkChains
@@ -310,7 +317,9 @@ public readonly record struct IkResolvedChain(
     short FirstTwist,
     short SecondJoint,
     short SecondTwist,
-    short EndBone)
+    short EndBone,
+    short Clavicle = -1,
+    short Wrist = -1)
 {
     public bool TwoJointAvailable =>
         FirstJoint >= 0 && SecondJoint >= 0 && EndBone >= 0;

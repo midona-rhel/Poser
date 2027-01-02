@@ -628,7 +628,9 @@ internal sealed unsafe partial class IkChainRegistry
             Index(definition.FirstTwist),
             Index(definition.SecondJoint),
             Index(definition.SecondTwist),
-            (short)endpoint.BoneIndex);
+            (short)endpoint.BoneIndex,
+            Index(definition.Clavicle),
+            Index(definition.Wrist));
     }
 
     /// <summary>Records how Customize+ moves each enabled chain's target bones. Runs once the

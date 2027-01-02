@@ -55,7 +55,8 @@ internal static class IkChainShapes
         if (Poser.Domain.Posing.IkChains.ForEndpoint(endpoint.BoneName)
             is not { } definition)
             return names;
-        names.Add(definition.Endpoint);
+        if (definition.Clavicle != null) names.Add(definition.Clavicle);
+        if (definition.Wrist != null) names.Add(definition.Wrist);
         names.Add(definition.FirstJoint);
         names.Add(definition.SecondJoint);
         if (definition.FirstTwist != null)
