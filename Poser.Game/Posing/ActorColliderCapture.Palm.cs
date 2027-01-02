@@ -115,21 +115,32 @@ public sealed partial class ActorColliderCapture
             var original = _anchor * capture.Rotation;
             var best = float.PositiveInfinity;
             HeldTarget? result = null;
-            // Slide with the previous finger direction until it would force an invalid pose.
             if (_lastTurn is { } previous)
             {
-                var heading = IKService.FromTo(Vector3.Transform(facing, previous), -_normal) * previous;
-                Fit(heading, Vector3.Normalize(Vector3.Transform(middle, heading)));
+                // Transport the last heading onto the new surface. If the wrist would
+                // have to flip, keep the last contact until the pointer comes back.
+                turn = IKService.FromTo(Vector3.Transform(facing, previous), -_normal) * previous;
+                along = Vector3.Normalize(Vector3.Transform(middle, turn));
+                Fit(turn, along);
+                for (int step = 1; result == null && step <= 2; step++)
+                {
+                    TryHeading(step * MathF.PI / 12);
+                    TryHeading(-step * MathF.PI / 12);
+                }
             }
-            int headings = result == null ? 12 : 0;
-            for (int i = 0; i < headings; i++)
+            else
             {
-                var yaw = Quaternion.CreateFromAxisAngle(_normal, i * MathF.Tau / 12);
-                Fit(yaw * turn, Vector3.Transform(along, yaw));
+                for (int i = 0; i < 12; i++) TryHeading(i * MathF.Tau / 12);
             }
             if (result != null)
                 _lastTurn = Quaternion.Normalize(_anchor * result.Value.Rotation * Quaternion.Inverse(original));
             return result;
+
+            void TryHeading(float angle)
+            {
+                var yaw = Quaternion.CreateFromAxisAngle(_normal, angle);
+                Fit(yaw * turn, Vector3.Transform(along, yaw));
+            }
 
             void Fit(Quaternion heading, Vector3 forward)
             {
@@ -159,6 +170,9 @@ public sealed partial class ActorColliderCapture
                     foreach (var sample in _clearances)
                         lift = MathF.Max(lift, sample.Lift - sample.Along * rise);
                     var candidate = Quaternion.CreateFromAxisAngle(across, -angle) * heading;
+                    // A slide can turn the fingers gradually, up to 45 degrees per fit.
+                    if (_lastTurn is { } last && MathF.Abs(Quaternion.Dot(last, candidate)) < MathF.Cos(MathF.PI / 8))
+                        continue;
                     var offset = _normal * lift - Vector3.Transform(centre, candidate);
                     var target = hit + offset;
                     var collar = ArmReach.CollarTurn(pivot, shoulder, wrist, target);
@@ -167,8 +181,6 @@ public sealed partial class ActorColliderCapture
                     if (!ArmReach.TryElbow(root, target, upper, lower, collar * upperRotation, hand, chest,
                             out var arm, out var cost)) continue;
                     cost += 5 * lift / width + 2 * angle * angle;
-                    // Prefer the previous finger direction when adjacent poses fit equally well.
-                    if (_lastTurn is { } last) cost += 6 * (1 - MathF.Abs(Quaternion.Dot(last, candidate)));
                     if (cost >= best || !Clear(offset, arm)) continue;
                     best = cost;
                     result = capture with
