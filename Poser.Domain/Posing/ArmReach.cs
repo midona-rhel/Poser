@@ -15,10 +15,11 @@ public static class ArmReach
         var axis = Vector3.Cross(collar, motion);
         if (axis.LengthSquared() < 1e-12f) return Quaternion.Identity;
 
-        // Follow a fraction of the hand motion perpendicular to the collarbone.
-        // Leave small edits to the arm and limit the extra rotation to 16 degrees.
+        // The hand can move across the back as well as up. Only motion across
+        // the collarbone turns it. Ease into the limit without a dead zone.
         float travel = axis.Length() / collar.LengthSquared();
-        float angle = Math.Clamp((travel - .25f) * .043f, 0, 16 * Degree);
+        const float limit = 26 * Degree;
+        float angle = limit * MathF.Tanh(.11f * travel / limit);
         return Quaternion.CreateFromAxisAngle(Vector3.Normalize(axis), angle);
     }
 

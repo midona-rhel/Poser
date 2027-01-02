@@ -101,6 +101,8 @@ public unsafe class IKService : IDisposable
             return;
         }
 
+        Quaternion? shoulderOffset = null;
+        Quaternion carriedArm = default;
         Quaternion? wristOffset = null;
         if (request.Config.Solver == IkSolver.Ccd)
             SolveCcd(pose, endpoint, request);
@@ -118,10 +120,17 @@ public unsafe class IKService : IDisposable
                 wristOffset = Quaternion.Inverse(Quaternion.Slerp(lower, handBeforeEdit ?? end, .5f)) * original;
             if (chain.Clavicle >= 0 &&
                 ReadModelSpace(pose, chain.Clavicle, out var pivot, out var collar) &&
-                ReadModelSpace(pose, chain.FirstJoint, out var shoulder, out _) &&
+                ReadModelSpace(pose, chain.FirstJoint, out var shoulder, out var upper) &&
                 ReadModelSpace(pose, chain.EndBone, out var hand, out _))
             {
                 var swing = ArmReach.CollarTurn(pivot, shoulder, hand, request.Target);
+                // Shoulder is a child of Arm on the character skeleton. Keep its
+                // authored rotation relative to Arm before Havok turns the chain.
+                if (chain.FirstTwist >= 0 && ReadModelSpace(pose, chain.FirstTwist, out _, out var helper))
+                {
+                    shoulderOffset = Quaternion.Inverse(upper) * helper;
+                    carriedArm = swing * upper;
+                }
                 if (swing != Quaternion.Identity)
                     WriteModelSpace(pose, chain.Clavicle, pivot, Quaternion.Normalize(swing * collar));
             }
@@ -136,6 +145,14 @@ public unsafe class IKService : IDisposable
         if (request.Config is not { Solver: IkSolver.Fabrik or IkSolver.Rope, Fabrik: not null }
             && (approach != null || MathF.Abs(request.Config.SwivelDegrees) > 0.01f))
             ApplySwivel(pose, endpoint, request, approach);
+
+        // Include the final swivel. Let Shoulder follow the clavicle and share
+        // the remaining arm turn, including rotation about the arm itself.
+        if (shoulderOffset is { } relative &&
+            ReadModelSpace(pose, request.Chain.FirstJoint, out _, out var solvedArm) &&
+            ReadModelSpace(pose, request.Chain.FirstTwist, out var joint, out _))
+            WriteModelSpace(pose, request.Chain.FirstTwist, joint,
+                Quaternion.Normalize(Quaternion.Slerp(carriedArm, solvedArm, .5f) * relative));
 
         // Wrist and Hand are siblings. The game's wrist weights need the intermediate
         // rotation even when IK holds the hand still as the forearm turns.
