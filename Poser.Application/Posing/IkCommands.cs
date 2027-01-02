@@ -42,6 +42,8 @@ public sealed class IkCommands(SceneSession scene, IIkConfigurationPort port, II
             {
                 if (cancel.IsCancellationRequested || scene.Selection.Primary?.Bone != endpoint)
                     return Outcome.Ok();
+                if (placed == null)
+                    return Outcome.Fail("The arm cannot reach this side of the surface. Choose a nearer point.");
                 if (port.Get(target) != config || !CanPlant(target))
                     return Outcome.Fail("IK changed while placing the limb.");
                 if (surface != null && scene.Snapshot.FindActor(surface.Bones[0].Bone.Skeleton.Actor)?.CharacterSkeleton?.Id

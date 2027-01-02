@@ -72,7 +72,7 @@ public sealed partial class ActorColliderCapture
             }
         }
 
-        public HeldTarget Place(HeldTarget capture, Vector3 hit, Vector3 normalAtHit)
+        public HeldTarget? Place(HeldTarget capture, Vector3 hit, Vector3 normalAtHit)
         {
             bool world = _patch.Count == 0;
             if (world) _normal = normalAtHit;
@@ -80,12 +80,11 @@ public sealed partial class ActorColliderCapture
             var turn = IKService.FromTo(facing, -_normal);
             var centre = middle * .5f;
             var along = Vector3.Normalize(Vector3.Transform(middle, turn));
-            // Point the fingers away from the elbow along the surface. When approaching
-            // straight on there is no preferred direction, so preserve the hand's roll.
-            // As the elbow straightens the shoulder is the reliable direction of approach.
-            float length = Vector3.Distance(shoulder, elbow) + Vector3.Distance(elbow, wrist);
-            float extension = Math.Clamp((Vector3.Distance(hit, shoulder) - length + middle.Length()) / middle.Length(), 0, 1);
-            var reach = hit - Vector3.Lerp(elbow, shoulder, extension);
+            // A nearly straight arm has little freedom to turn the elbow.
+            float upper = Vector3.Distance(shoulder, elbow), lower = Vector3.Distance(elbow, wrist);
+            var reach = hit - elbow;
+            if (Vector3.Dot(reach, hit - shoulder) < 0 || (hit - shoulder).Length() > upper)
+                reach = hit - shoulder;
             var tangent = reach - _normal * Vector3.Dot(reach, _normal);
             if (tangent.Length() > width)
             {
@@ -120,6 +119,7 @@ public sealed partial class ActorColliderCapture
             // Fit a supporting plane under the hand. A curled finger can raise the finger
             // end while the heel stays near the surface. Limit the tilt to 25 degrees.
             float lift = float.PositiveInfinity, pitch = 0;
+            var approach = Vector3.Normalize(middle) + facing * .3f;
             for (int step = 0; step <= 10; step++)
             {
                 int degrees = (step + 1) / 2 * (step % 2 == 0 ? -5 : 5);
@@ -129,20 +129,46 @@ public sealed partial class ActorColliderCapture
                 foreach (var sample in clearances)
                     needed = MathF.Max(needed, sample.Lift - sample.Along * rise);
                 if (needed >= lift) continue;
+                var candidate = Quaternion.CreateFromAxisAngle(across, -angle) * turn;
+                var target = _normal * needed - Vector3.Transform(centre, candidate);
+                if (!FitsArm(target, candidate)) continue;
                 lift = needed;
                 pitch = angle;
             }
+            if (!float.IsFinite(lift)) return null;
             turn = Quaternion.CreateFromAxisAngle(across, -pitch) * turn;
             var inverse = Quaternion.Inverse(_anchor);
             var offsetWorld = _normal * lift - Vector3.Transform(centre, turn);
             return capture with
             {
                 // Allow a slight extension at the wrist so the elbow stays on the outside.
-                Approach = Vector3.Transform(Vector3.Normalize(middle) + facing * .3f,
+                Approach = Vector3.Transform(approach,
                     Quaternion.Inverse(_anchor * capture.Rotation)),
                 Target = capture.Target + Vector3.Transform(offsetWorld, inverse),
                 Rotation = Quaternion.Normalize(inverse * turn * _anchor * capture.Rotation),
             };
+
+            // The possible elbows form a circle about the shoulder-to-wrist line. Predict
+            // the same point on it that ApplySwivel chooses, then check the forearm segment.
+            bool FitsArm(Vector3 target, Quaternion rotation)
+            {
+                var axis = hit + target - shoulder;
+                float distance = axis.Length();
+                if (distance > upper + lower || distance <= MathF.Abs(upper - lower)) return false;
+                axis /= distance;
+                float alongArm = (distance * distance + lower * lower - upper * upper) / (2 * distance);
+                var direction = Vector3.Transform(approach, rotation);
+                var radial = direction - axis * Vector3.Dot(direction, axis);
+                var arm = axis * alongArm;
+                if (radial.LengthSquared() > 1e-8f)
+                    arm += Vector3.Normalize(radial) * MathF.Sqrt(MathF.Max(0, lower * lower - alongArm * alongArm));
+                if (Vector3.Dot(arm, Vector3.Transform(middle, rotation)) <= 0) return false;
+                if (world) return Vector3.Dot(target - arm, _normal) >= 0;
+                foreach (var (a, b, c) in _patch)
+                    if (RayDepth(target, -arm, a, b - a, c - a, out float fraction, out _, out _) &&
+                        fraction is > 0 and < 1) return false;
+                return true;
+            }
         }
     }
 
