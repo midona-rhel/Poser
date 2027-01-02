@@ -7,7 +7,7 @@ namespace Poser.Game.Posing;
 public sealed partial class ActorColliderCapture
 {
     // One placement uses the current glove or hand mesh. No mesh survives the click.
-    private sealed class Palm(Vector3 wrist, Vector3 middle, Vector3 facing, float width, Vector3 elbow)
+    private sealed class Palm(Vector3 wrist, Vector3 middle, Vector3 facing, float width, Vector3 elbow, Vector3 shoulder)
     {
         private readonly List<Vector3> _skin = [];
         private readonly List<(Vector3 A, Vector3 B, Vector3 C)> _patch = [];
@@ -17,6 +17,7 @@ public sealed partial class ActorColliderCapture
         public static Palm? Measure(Snapshot body, BoneId endpoint)
         {
             if (IkChains.ForEndpoint(endpoint.CanonicalName) is not { IsArm: true } arm ||
+                !body.Frames.TryGetValue(arm.FirstJoint, out var shoulder) ||
                 !body.Frames.TryGetValue(arm.SecondJoint, out var elbow)) return null;
             var side = endpoint.CanonicalName[^1];
             if (!body.Frames.TryGetValue($"j_naka_a_{side}", out var middle) ||
@@ -27,7 +28,7 @@ public sealed partial class ActorColliderCapture
             var across = index.Frame.Position - little.Frame.Position;
             var normal = Vector3.Cross(forward, across);
             if (normal.LengthSquared() < 1e-10f) return null;
-            return new(wrist, forward, Vector3.Normalize(side == 'l' ? normal : -normal), across.Length(), elbow.Frame.Position);
+            return new(wrist, forward, Vector3.Normalize(side == 'l' ? normal : -normal), across.Length(), elbow.Frame.Position, shoulder.Frame.Position);
         }
 
         public void AddHandMesh(Snapshot body, List<Vector3> vertices, List<int> indices,
@@ -81,7 +82,10 @@ public sealed partial class ActorColliderCapture
             var along = Vector3.Normalize(Vector3.Transform(middle, turn));
             // Point the fingers away from the elbow along the surface. When approaching
             // straight on there is no preferred direction, so preserve the hand's roll.
-            var reach = hit - elbow;
+            // As the elbow straightens the shoulder is the reliable direction of approach.
+            float length = Vector3.Distance(shoulder, elbow) + Vector3.Distance(elbow, wrist);
+            float extension = Math.Clamp((Vector3.Distance(hit, shoulder) - length + middle.Length()) / middle.Length(), 0, 1);
+            var reach = hit - Vector3.Lerp(elbow, shoulder, extension);
             var tangent = reach - _normal * Vector3.Dot(reach, _normal);
             if (tangent.Length() > width)
             {
@@ -133,6 +137,9 @@ public sealed partial class ActorColliderCapture
             var offsetWorld = _normal * lift - Vector3.Transform(centre, turn);
             return capture with
             {
+                // Allow a slight extension at the wrist so the elbow stays on the outside.
+                Approach = Vector3.Transform(Vector3.Normalize(middle) + facing * .3f,
+                    Quaternion.Inverse(_anchor * capture.Rotation)),
                 Target = capture.Target + Vector3.Transform(offsetWorld, inverse),
                 Rotation = Quaternion.Normalize(inverse * turn * _anchor * capture.Rotation),
             };

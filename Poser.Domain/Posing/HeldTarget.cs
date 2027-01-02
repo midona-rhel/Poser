@@ -9,6 +9,8 @@ public readonly record struct HeldTarget(
     Vector3 Translation,
     Quaternion RotationDelta)
 {
+    /// <summary>For a planted palm, the preferred forearm direction in wrist space.</summary>
+    public Vector3? Approach { get; init; }
     public bool Unseated { get; init; }
 }
 
