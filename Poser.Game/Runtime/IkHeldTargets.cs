@@ -49,9 +49,7 @@ internal sealed unsafe class IkHeldTargets
         CustomizePlus = customizePlus;
     }
 
-    /// <summary>Whether a switched-on IK chain moves a bone. Set by the chain registry,
-    /// which keeps the chains.</summary>
-    internal Func<IBone, bool> MovedByChain = _ => false;
+    internal Func<IBone, IkChainState?> MovingChain = _ => null;
 
     /// <summary>Where Customize+ shows a bone, and the way back.</summary>
     public CustomizePlusPose CustomizePlus { get; }
@@ -206,21 +204,28 @@ internal sealed unsafe class IkHeldTargets
         return (position, rotation);
     }
 
-    /// <summary>Where a followed bone is in the world. The apply pass solves a chain when it
-    /// reaches the chain's end bone. During the pass, a bone that has no edits from this frame
-    /// yet is read where the last pass left it, which is a frame late while that bone moves.
-    /// That is a bone on a skeleton the pass has not posed yet, or a bone on the chain's own
-    /// skeleton that the pass reaches later, as long as the last pass posed that skeleton.
-    /// A bone that an IK chain moves is read from the pose as it is now instead, which is
-    /// without this frame's edits: where the last pass left it holds that chain's last
-    /// solve, and when two chains follow each other, each frame would start from the last
-    /// one and the limbs would run away. Of two chains that follow each other, the one
-    /// solved first therefore misses the other's edits.</summary>
-    private Transform? ReadFollowed(IBone endpoint, IBone followed, bool inPass) =>
-        inPass && (_unposed.Contains(followed.Skeleton) || ReachedLater(endpoint, followed))
-            && _unposed.PosedLastPass(followed.Skeleton) && !MovedByChain(followed)
-            ? BoneWorld.LastPass(followed)
-            : BoneWorld.ReadCurrent(followed);
+    /// <summary>A later bone still has its animation pose. Read its last solved position
+    /// if the other limb has an independent target. Two limbs following one another
+    /// must never feed their previous results back into the next solve.</summary>
+    private Transform? ReadFollowed(IBone endpoint, IBone followed, bool inPass)
+    {
+        if (!inPass) return BoneWorld.ReadCurrent(followed);
+        bool later = ReachedLater(endpoint, followed);
+        if ((later || _unposed.Contains(followed.Skeleton)) && _unposed.PosedLastPass(followed.Skeleton))
+        {
+            var owner = MovingChain(followed);
+            if (owner == null || later && Independent(owner))
+                return BoneWorld.LastPass(followed);
+        }
+        return BoneWorld.ReadCurrent(followed);
+
+        bool Independent(IkChainState chain) =>
+            chain.Config.Solver == IkSolver.TwoJoint &&
+            (chain.Config.TargetMode is IkTargetMode.World or IkTargetMode.Actor ||
+             chain.Config.TargetMode == IkTargetMode.Bone && chain.TargetBone is { } target &&
+             FindBone(target) is { } anchor && !ReferenceEquals(anchor.Skeleton, endpoint.Skeleton)
+             && !_unposed.Contains(anchor.Skeleton));
+    }
 
     /// <summary>Whether the pass reaches <paramref name="followed"/> after the chain's end bone
     /// on the same skeleton: in a later partial, or with a higher number in the same partial.</summary>
