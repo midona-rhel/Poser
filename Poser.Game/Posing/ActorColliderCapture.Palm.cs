@@ -20,6 +20,9 @@ public sealed partial class ActorColliderCapture
         private Vector3 _lastHit;
         private Vector3? _lastForearm;
 
+        // When the hand hides the contact, search only within a hand's length.
+        public float Length => 2 * middle.Length();
+
         public static Palm? Measure(Snapshot body, BoneId endpoint)
         {
             if (IkChains.ForEndpoint(endpoint.CanonicalName) is not { IsArm: true } arm ||
