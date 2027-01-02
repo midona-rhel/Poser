@@ -205,6 +205,7 @@ public sealed class AppShellViewModel
     /// pointer because they have no button seat.
     /// </summary>
     public Action<Vector2>? OnBurger;
+    public bool ShowLimbHandles;
     public Func<ActionContext?>? Tools;
     public Action<string>? OnTool;
     public Action? OnSearch;
@@ -575,7 +576,7 @@ public static class AppShellView
     [
         ("Camera", [KeybindRegistry.Dolly, KeybindRegistry.Portrait, KeybindRegistry.Center]),
         ("Actor", [KeybindRegistry.Playback, KeybindRegistry.GeneratePhysics]),
-        ("IK", [KeybindRegistry.Plant, KeybindRegistry.EnableIk, KeybindRegistry.BakeIk]),
+        ("IK", [KeybindRegistry.IkHandles, KeybindRegistry.Plant, KeybindRegistry.EnableIk, KeybindRegistry.BakeIk]),
         ("Light", [KeybindRegistry.Light, KeybindRegistry.Shadows, KeybindRegistry.Reflections]),
         ("Scene", [KeybindRegistry.Physics]),
     ];
@@ -771,7 +772,8 @@ public static class AppShellView
                 var (_, glyph) = QuickActions.Presentation(id);
                 bool enabled = tools?.Allows(id) == true;
                 bool selected = tools?.Active(id) == true;
-                var icon = id == KeybindRegistry.Playback && selected ? TablerIcon.PlayerPause : glyph!.Value;
+                var icon = id == KeybindRegistry.IkHandles && vm.ShowLimbHandles ? TablerIcon.IkHandlesOn
+                    : id == KeybindRegistry.Playback && selected ? TablerIcon.PlayerPause : glyph!.Value;
                 var size = new Vector2(side * s);
                 var dl = ImGui.GetWindowDrawList();
                 dl.AddRectFilled(pos, pos + size, U32(theme.Chrome.WeakOverlay), theme.Radii.Control * s);
