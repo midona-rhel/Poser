@@ -18,6 +18,7 @@ public sealed partial class ActorColliderCapture
         private Vector3 _normal;
         private Quaternion? _lastTurn;
         private Vector3 _lastHit;
+        private Vector3? _lastForearm;
 
         public static Palm? Measure(Snapshot body, BoneId endpoint)
         {
@@ -72,7 +73,20 @@ public sealed partial class ActorColliderCapture
 
         public void SelectPatch(List<(Vector3 A, Vector3 B, Vector3 C)> patch, Vector3 normal, Quaternion anchor)
         {
-            _normal = normal;
+            // Estimate the slope across the whole palm.
+            // Weight by area and taper toward the edge of the palm. Ignore the far
+            // side of the limb and orient both sides of clothing toward the contact.
+            var sum = Vector3.Zero;
+            foreach (var (a, b, c) in patch)
+            {
+                var centre = (a + b + c) / 3;
+                float weight = 1 - centre.LengthSquared() / (width * width);
+                if (weight <= 0 || MathF.Abs(Vector3.Dot(centre, normal)) > width * .4f) continue;
+                var area = Vector3.Cross(b - a, c - a);
+                if (Vector3.Dot(area, normal) < 0) area = -area;
+                sum += area * (weight * weight);
+            }
+            _normal = sum.LengthSquared() > 1e-12f ? Vector3.Normalize(sum) : normal;
             _anchor = anchor;
             _patch = patch;
         }
@@ -117,6 +131,7 @@ public sealed partial class ActorColliderCapture
             var original = _anchor * capture.Rotation;
             var best = float.PositiveInfinity;
             HeldTarget? result = null;
+            Vector3 bestForearm = default;
             // All clearance rays are parallel. Project each triangle once so a
             // finger sample only tests triangles below it, even as the hand turns.
             var horizontal = along;
@@ -155,6 +170,7 @@ public sealed partial class ActorColliderCapture
             if (result != null)
             {
                 _lastHit = hit;
+                _lastForearm = bestForearm;
                 _lastTurn = Quaternion.Normalize(_anchor * result.Value.Rotation * Quaternion.Inverse(original));
             }
             return result;
@@ -189,29 +205,34 @@ public sealed partial class ActorColliderCapture
 
                 // Fit a supporting plane under the hand. A curled finger can raise the finger
                 // end while the heel stays near the surface. Limit the tilt to 25 degrees.
-                for (int step = -5; step <= 5; step++)
+                // During a slide, refine the tilt in one-degree steps near the last fit.
+                int increment = _lastTurn == null ? 5 : 1;
+                for (int step = -25; step <= 25; step += increment)
                 {
-                    float angle = step * MathF.PI / 36;
+                    float angle = step * MathF.PI / 180;
+                    var candidate = Quaternion.CreateFromAxisAngle(across, -angle) * heading;
+                    if (_lastTurn is { } last && MathF.Abs(Quaternion.Dot(last, candidate)) < minDot)
+                        continue;
                     float rise = MathF.Sin(angle);
                     float lift = 0;
                     foreach (var sample in _clearances)
                         lift = MathF.Max(lift, sample.Lift - sample.Along * rise);
-                    var candidate = Quaternion.CreateFromAxisAngle(across, -angle) * heading;
-                    if (_lastTurn is { } last && MathF.Abs(Quaternion.Dot(last, candidate)) < minDot)
-                        continue;
                     var offset = _normal * lift - Vector3.Transform(centre, candidate);
                     var target = hit + offset;
                     var collar = ArmReach.CollarTurn(pivot, shoulder, wrist, target);
                     var root = pivot + Vector3.Transform(shoulder - pivot, collar);
                     var hand = Quaternion.Normalize(candidate * original);
                     if (!ArmReach.TryElbow(root, target, upper, lower, collar * upperRotation, hand, chest,
-                            out var arm, out var cost)) continue;
+                            out var arm, out var cost, _lastForearm)) continue;
                     cost += 5 * lift / width + 2 * angle * angle;
+                    if (_lastTurn is { } prior)
+                        cost += 32 * (1 - MathF.Abs(Quaternion.Dot(prior, candidate)));
                     if (cost >= best || !Clear(offset, arm)) continue;
                     best = cost;
+                    bestForearm = arm / lower;
                     result = capture with
                     {
-                        Approach = Vector3.Transform(arm / lower, Quaternion.Inverse(hand)),
+                        Approach = Vector3.Transform(bestForearm, Quaternion.Inverse(hand)),
                         Target = capture.Target + Vector3.Transform(offset, inverse),
                         Rotation = Quaternion.Normalize(inverse * hand),
                     };

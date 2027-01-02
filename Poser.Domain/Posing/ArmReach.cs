@@ -26,7 +26,7 @@ public static class ArmReach
     /// <summary>Find the elbow on the circle around the shoulder-to-hand axis that
     /// leaves the least strain at the shoulder and wrist. Positions share one frame.</summary>
     public static bool TryElbow(Vector3 shoulder, Vector3 target, float upper, float lower,
-        Quaternion upperRotation, Quaternion handRotation, Quaternion chest, out Vector3 forearm, out float cost)
+        Quaternion upperRotation, Quaternion handRotation, Quaternion chest, out Vector3 forearm, out float cost, Vector3? previousForearm = null)
     {
         forearm = default;
         cost = float.PositiveInfinity;
@@ -40,6 +40,13 @@ public static class ArmReach
         if (distance * distance < upper * upper + lower * lower - 2 * MathF.Cos(25 * Degree) * upper * lower) return false;
 
         var side = Vector3.Normalize(Vector3.Cross(axis, MathF.Abs(axis.Y) < .9f ? Vector3.UnitY : Vector3.UnitX));
+        // Start at the last elbow direction so crossing a sampling boundary
+        // does not move the elbow by a whole step during a slide.
+        if (previousForearm is { } previous)
+        {
+            var radial = previous - axis * Vector3.Dot(previous, axis);
+            if (radial.LengthSquared() > 1e-8f) side = Vector3.Normalize(radial);
+        }
         var up = Vector3.Cross(axis, side);
         // On the character skeleton the chest points up along X and forward along Y.
         // Use the chest frame so leaning or turning the actor also turns these limits.
@@ -68,6 +75,8 @@ public static class ArmReach
             float back = MathF.Max(0, -direction.Y);
             float score = 3 * high * high + 4 * back * back + 3 * bend * bend + .38f * roll * roll + .45f * shoulderRoll * shoulderRoll
                 + 2 * (1 - upperTurn.W * upperTurn.W);
+            if (previousForearm is { } last)
+                score += 12 * Vector3.DistanceSquared(last, arm / lower);
             if (score >= cost) continue;
             cost = score;
             forearm = arm;
