@@ -153,7 +153,8 @@ internal sealed unsafe class IkHeldTargets
                 worldRotation = capture.Rotation;
                 break;
             case Poser.Domain.Posing.IkTargetMode.Bone:
-                if (ik.TargetBone is not { } targetId || FindBone(targetId) is not { } targetBone
+                if (ik.TargetBone is not { } targetId) return DetachRemovedTarget();
+                if (FindBone(targetId) is not { } targetBone
                     || ReadFollowed(endpoint, targetBone, inPass: pose != null) is not { } anchor)
                     return null;
                 (worldPosition, worldRotation) = FromRelative(anchor, capture.Target, capture.Rotation);
@@ -179,7 +180,7 @@ internal sealed unsafe class IkHeldTargets
             case IkTargetMode.Entity:
                 if (ik.TargetEntity is not { } entity
                     || ResolveIkEntityTransform(_bindings, entity) is not { } entityTransform)
-                    return null;
+                    return DetachRemovedTarget();
                 (worldPosition, worldRotation) = FromRelative(entityTransform, capture.Target, capture.Rotation);
                 break;
             default:
@@ -202,6 +203,27 @@ internal sealed unsafe class IkHeldTargets
             return null;
         if (pose != null) ik.Build.SolveTarget = (position, rotation);
         return (position, rotation);
+
+        (Vector3 Position, Quaternion Rotation)? DetachRemovedTarget()
+        {
+            // Only a solve may release a link. A missing frame, hidden actor or
+            // redraw is not a removal while the object is still in the scene.
+            if (pose == null || ik.FollowedObject is not { } id || _bindings.Contains(id)) return null;
+            var target = ik.Build.SolveTarget ?? ik.PendingRetarget;
+            if (target == null)
+            {
+                var native = NativePoseRead.Model(pose, endpoint.BoneIndex);
+                if (native == null) return null;
+                var end = BoneApplyPass.ReadTransform(native);
+                var shift = CustomizePlus.For(endpoint);
+                target = (shift.Shown(end.Position), shift.Shown(end.Rotation));
+            }
+            var detached = AnchorAt(endpoint, ik.Config with { TargetMode = IkTargetMode.World },
+                target.Value, null);
+            if (detached.WorldAnchor is not { } world) return null;
+            ik.Detach(world with { Approach = capture.Approach });
+            return target;
+        }
     }
 
     /// <summary>A later bone still has its animation pose. Read its last solved position

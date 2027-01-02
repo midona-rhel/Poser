@@ -54,6 +54,21 @@ internal sealed class IkChainState
         _targetBone = target;
     }
     public SelectionId? TargetEntity;
+
+    public SelectionId? FollowedObject => _targetBone is { } bone
+        ? SelectionId.ForActor(bone.Skeleton.Actor) : TargetEntity;
+
+    public void Detach(HeldTarget world)
+    {
+        _targetBone = null;
+        _followedActor = null;
+        TargetEntity = null;
+        SeatPending = false;
+        PendingRetarget = null;
+        HeldCapture = world;
+        Config = Config with { TargetMode = IkTargetMode.World, WorldAnchor = world, Surface = null };
+    }
+
     public bool PreviewModelSpace;
     /// <summary>The values worked out for the skeleton the chain was last used on.
     /// <see cref="IkChainRegistry"/> replaces it when that skeleton is built again.</summary>
