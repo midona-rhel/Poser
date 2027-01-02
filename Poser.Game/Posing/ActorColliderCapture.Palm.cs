@@ -13,6 +13,7 @@ public sealed partial class ActorColliderCapture
         private readonly Dictionary<(int, int), Vector3> _pads = [];
         private readonly List<(float Along, float Lift)> _clearances = [];
         private List<(Vector3 A, Vector3 B, Vector3 C)> _patch = [];
+        private readonly List<(Vector2 Min, Vector2 Max)> _bounds = [];
         private Quaternion _anchor = Quaternion.Identity;
         private Vector3 _normal;
         private Quaternion? _lastTurn;
@@ -115,6 +116,20 @@ public sealed partial class ActorColliderCapture
             var original = _anchor * capture.Rotation;
             var best = float.PositiveInfinity;
             HeldTarget? result = null;
+            // All clearance rays are parallel. Project each triangle once so a
+            // finger sample only tests triangles below it, even as the hand turns.
+            var horizontal = along;
+            var vertical = Vector3.Cross(_normal, horizontal);
+            Vector2 Project(Vector3 p) => new(Vector3.Dot(p, horizontal), Vector3.Dot(p, vertical));
+            _bounds.Clear();
+            foreach (var triangle in _patch)
+            {
+                var a = Project(triangle.A);
+                var b = Project(triangle.B);
+                var c = Project(triangle.C);
+                _bounds.Add((Vector2.Min(a, Vector2.Min(b, c)), Vector2.Max(a, Vector2.Max(b, c))));
+            }
+
             if (_lastTurn is { } previous)
             {
                 // Transport the last heading onto the new surface. If the wrist would
@@ -150,8 +165,12 @@ public sealed partial class ActorColliderCapture
                 {
                     var p = Vector3.Transform(point, heading);
                     float outer = world ? -Vector3.Dot(p, _normal) : float.NegativeInfinity;
-                    foreach (var (a, b, c) in _patch)
+                    var sample = Project(p);
+                    for (int i = 0; i < _bounds.Count; i++)
                     {
+                        var (min, max) = _bounds[i];
+                        if (sample.X < min.X || sample.X > max.X || sample.Y < min.Y || sample.Y > max.Y) continue;
+                        var (a, b, c) = _patch[i];
                         if (!RayDepth(p, _normal, a, b - a, c - a, out var depth, out _, out _)) continue;
                         // A garment over skin has two hits. Clear the outer layer even when
                         // the finger starts nearer to the skin underneath.
