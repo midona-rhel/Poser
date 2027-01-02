@@ -18,7 +18,7 @@ public static class ArmReach
         // Follow a fraction of the hand motion perpendicular to the collarbone.
         // Leave small edits to the arm and limit the extra rotation to 16 degrees.
         float travel = axis.Length() / collar.LengthSquared();
-        float angle = Math.Clamp((travel - .25f) * .075f, 0, 16 * Degree);
+        float angle = Math.Clamp((travel - .25f) * .043f, 0, 16 * Degree);
         return Quaternion.CreateFromAxisAngle(Vector3.Normalize(axis), angle);
     }
 
@@ -36,7 +36,7 @@ public static class ArmReach
         float along = (distance * distance + lower * lower - upper * upper) / (2 * distance);
         float radius = MathF.Sqrt(MathF.Max(0, lower * lower - along * along));
         // Avoid folding the forearm back against the upper arm.
-        if (distance * distance < upper * upper + lower * lower - 1.82f * upper * lower) return false;
+        if (distance * distance < upper * upper + lower * lower - 2 * MathF.Cos(25 * Degree) * upper * lower) return false;
 
         var side = Vector3.Normalize(Vector3.Cross(axis, MathF.Abs(axis.Y) < .9f ? Vector3.UnitY : Vector3.UnitX));
         var up = Vector3.Cross(axis, side);
@@ -55,8 +55,8 @@ public static class ArmReach
             float roll = Twist(wrist);
             float bend = 2 * MathF.Asin(MathF.Min(1, MathF.Sqrt(wrist.Y * wrist.Y + wrist.Z * wrist.Z)));
             float shoulderRoll = Twist(upperTurn);
-            if (roll > 100 * Degree || bend > 65 * Degree || shoulderRoll > 100 * Degree) continue;
-            float score = bend * bend + .38f * roll * roll + .45f * shoulderRoll * shoulderRoll
+            if (roll > 100 * Degree || bend > 43 * Degree || shoulderRoll > 100 * Degree) continue;
+            float score = 3 * bend * bend + .38f * roll * roll + .45f * shoulderRoll * shoulderRoll
                 + 2 * (1 - upperTurn.W * upperTurn.W);
             if (score >= cost) continue;
             cost = score;

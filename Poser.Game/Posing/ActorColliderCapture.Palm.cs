@@ -105,7 +105,19 @@ public sealed partial class ActorColliderCapture
             var original = _anchor * capture.Rotation;
             var best = float.PositiveInfinity;
             HeldTarget? result = null;
+            // These cells turn with the palm. Keep the outermost skin sample in
+            // each cell once, then rotate just those samples for each heading.
             var pads = new Dictionary<(int, int), Vector3>();
+            var forward = Vector3.Normalize(middle);
+            var lateral = Vector3.Cross(facing, forward);
+            foreach (var offset in _skin)
+            {
+                var point = offset - centre;
+                var cell = ((int)MathF.Round(Vector3.Dot(point, forward) * 6 / width),
+                    (int)MathF.Round(Vector3.Dot(point, lateral) * 6 / width));
+                if (!pads.TryGetValue(cell, out var low) || Vector3.Dot(point - low, facing) > 0)
+                    pads[cell] = point;
+            }
             var clearances = new List<(float Along, float Lift)>();
             for (int i = 0; i < 12; i++)
             {
@@ -117,20 +129,10 @@ public sealed partial class ActorColliderCapture
             void Fit(Quaternion heading, Vector3 forward)
             {
                 var across = Vector3.Cross(_normal, forward);
-                // Group nearby mesh samples in the plane of the hand. The lowest point of each
-                // group must clear the surface directly beneath it, including under bent fingers.
-                pads.Clear();
-                foreach (var offset in _skin)
-                {
-                    var p = Vector3.Transform(offset - centre, heading);
-                    var cell = ((int)MathF.Round(Vector3.Dot(p, forward) * 6 / width),
-                        (int)MathF.Round(Vector3.Dot(p, across) * 6 / width));
-                    if (!pads.TryGetValue(cell, out var low) || Vector3.Dot(p - low, _normal) < 0)
-                        pads[cell] = p;
-                }
                 clearances.Clear();
-                foreach (var p in pads.Values)
+                foreach (var point in pads.Values)
                 {
+                    var p = Vector3.Transform(point, heading);
                     float outer = world ? -Vector3.Dot(p, _normal) : float.NegativeInfinity;
                     foreach (var (a, b, c) in _patch)
                     {
