@@ -7,16 +7,17 @@ namespace Poser.Game.Posing;
 public sealed partial class ActorColliderCapture
 {
     // One placement uses the current glove or hand mesh. No mesh survives the click.
-    private sealed class Palm(Vector3 wrist, Vector3 middle, Vector3 facing, float width)
+    private sealed class Palm(Vector3 wrist, Vector3 middle, Vector3 facing, float width, Vector3 elbow)
     {
         private readonly List<Vector3> _skin = [];
         private readonly List<(Vector3 A, Vector3 B, Vector3 C)> _patch = [];
-        private Quaternion _anchor;
+        private Quaternion _anchor = Quaternion.Identity;
         private Vector3 _normal;
 
         public static Palm? Measure(Snapshot body, BoneId endpoint)
         {
-            if (IkChains.ForEndpoint(endpoint.CanonicalName) is not { IsArm: true }) return null;
+            if (IkChains.ForEndpoint(endpoint.CanonicalName) is not { IsArm: true } arm ||
+                !body.Frames.TryGetValue(arm.SecondJoint, out var elbow)) return null;
             var side = endpoint.CanonicalName[^1];
             if (!body.Frames.TryGetValue($"j_naka_a_{side}", out var middle) ||
                 !body.Frames.TryGetValue($"j_hito_a_{side}", out var index) ||
@@ -26,7 +27,7 @@ public sealed partial class ActorColliderCapture
             var across = index.Frame.Position - little.Frame.Position;
             var normal = Vector3.Cross(forward, across);
             if (normal.LengthSquared() < 1e-10f) return null;
-            return new(wrist, forward, Vector3.Normalize(side == 'l' ? normal : -normal), across.Length());
+            return new(wrist, forward, Vector3.Normalize(side == 'l' ? normal : -normal), across.Length(), elbow.Frame.Position);
         }
 
         public void AddHandMesh(Snapshot body, List<Vector3> vertices, List<int> indices,
@@ -70,14 +71,25 @@ public sealed partial class ActorColliderCapture
             }
         }
 
-        public SurfaceAnchor Place(SurfaceAnchor contact)
+        public HeldTarget Place(HeldTarget capture, Vector3 hit, Vector3 normalAtHit)
         {
+            bool world = _patch.Count == 0;
+            if (world) _normal = normalAtHit;
             // Centre the palm over the hit. Keep the existing curl and turn the fingers with the hand.
             var turn = IKService.FromTo(facing, -_normal);
             var centre = middle * .5f;
             var along = Vector3.Normalize(Vector3.Transform(middle, turn));
+            // Point the fingers away from the elbow along the surface. When approaching
+            // straight on there is no preferred direction, so preserve the hand's roll.
+            var reach = hit - elbow;
+            var tangent = reach - _normal * Vector3.Dot(reach, _normal);
+            if (tangent.Length() > width)
+            {
+                float angle = MathF.Atan2(Vector3.Dot(_normal, Vector3.Cross(along, tangent)), Vector3.Dot(along, tangent));
+                turn = Quaternion.CreateFromAxisAngle(_normal, angle) * turn;
+                along = Vector3.Normalize(tangent);
+            }
             var across = Vector3.Cross(_normal, along);
-            float lift = 0;
             // Group nearby mesh samples in the plane of the hand. The lowest point of each
             // group must clear the surface directly beneath it, including under bent fingers.
             var pads = new Dictionary<(int, int), Vector3>();
@@ -89,23 +101,41 @@ public sealed partial class ActorColliderCapture
                 if (!pads.TryGetValue(cell, out var low) || Vector3.Dot(p - low, _normal) < 0)
                     pads[cell] = p;
             }
+            var clearances = new List<(float Along, float Lift)>();
             foreach (var p in pads.Values)
             {
-                float closest = float.PositiveInfinity;
+                float closest = world ? -Vector3.Dot(p, _normal) : float.PositiveInfinity;
                 foreach (var (a, b, c) in _patch)
                 {
                     if (!RayDepth(p, _normal, a, b - a, c - a, out var depth, out _, out _)) continue;
                     if (MathF.Abs(depth) < MathF.Abs(closest)) closest = depth;
                 }
-                if (closest < width) lift = MathF.Max(lift, closest);
+                if (closest < width) clearances.Add((Vector3.Dot(p, along), closest));
             }
+
+            // Fit a supporting plane under the hand. A curled finger can raise the finger
+            // end while the heel stays near the surface. Limit the tilt to 25 degrees.
+            float lift = float.PositiveInfinity, pitch = 0;
+            for (int step = 0; step <= 10; step++)
+            {
+                int degrees = (step + 1) / 2 * (step % 2 == 0 ? -5 : 5);
+                float angle = degrees * MathF.PI / 180;
+                float rise = MathF.Sin(angle);
+                float needed = 0;
+                foreach (var sample in clearances)
+                    needed = MathF.Max(needed, sample.Lift - sample.Along * rise);
+                if (needed >= lift) continue;
+                lift = needed;
+                pitch = angle;
+            }
+            turn = Quaternion.CreateFromAxisAngle(across, -pitch) * turn;
             var inverse = Quaternion.Inverse(_anchor);
             var offsetWorld = _normal * lift - Vector3.Transform(centre, turn);
-            return contact with { Capture = contact.Capture with
+            return capture with
             {
-                Target = Vector3.Transform(offsetWorld, inverse),
-                Rotation = Quaternion.Normalize(inverse * turn * _anchor * contact.Capture.Rotation),
-            }};
+                Target = capture.Target + Vector3.Transform(offsetWorld, inverse),
+                Rotation = Quaternion.Normalize(inverse * turn * _anchor * capture.Rotation),
+            };
         }
     }
 

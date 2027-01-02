@@ -18,7 +18,9 @@ Select a hand or foot and click **Plant** in the top toolbar. It is available fo
 
 If no triangle matches, **Target** shows **World**. The joint stays at the same spot in the scene while it remains within reach. Switch **Target** to **Actor** to release it.
 
-An amber ring means the point is out of reach. The ring disappears over the sky and at unclear edges. Right-click or press Escape to cancel. The ring shows the surface slope. Plant keeps the current rotation setting. The wrist goes to the centre dot. The ankle stays above the surface by its height in the reference pose. Shoes and hand thickness can require a manual adjustment.
+An amber ring means the point is out of reach. The ring disappears over the sky and at unclear edges. Right-click or press Escape to cancel. When planting a hand, Poser turns the palm toward the surface and uses the hand or glove mesh to check clearance. The fingers keep their current curl. Poser fits the hand when you click and follows the surface as the actor moves. If the surface changes shape enough to clip the fingers, use **Plant** again.
+
+On scenery, the palm rests against the plane shown by the ring. The ankle stays above the surface by its height in the reference pose. Shoes can require a manual adjustment.
 
 ## Solvers
 

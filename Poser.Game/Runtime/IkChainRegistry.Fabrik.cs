@@ -35,7 +35,7 @@ internal sealed unsafe partial class IkChainRegistry
         var previous = GetIkConfiguration(endpoint);
         // Plant supplies the wrist rotation explicitly. A rotation captured before placement
         // would turn the hand back to its old angle on the first solve.
-        if (config.Surface == null || config.Surface == previous?.Surface)
+        if (config.Surface == previous?.Surface && config.WorldAnchor == previous?.WorldAnchor)
             config = PrepareEndAnchor(endpoint, config, previous);
         // While IK is on for this chain, Poser poses the skeleton every frame, so the bone
         // positions Poser keeps hold the pose IK last produced.

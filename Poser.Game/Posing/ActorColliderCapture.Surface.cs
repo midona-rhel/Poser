@@ -11,8 +11,8 @@ public sealed partial class ActorColliderCapture
     // The rendered surface and the pose read on the framework thread can be a frame apart.
     private const float DepthTolerance = .02f;
 
-    public async Task<SurfaceAnchor?> PickAsync(ActorId[] actors, BoneId endpoint,
-        Vector3 camera, Vector3 hit, HeldTarget desired)
+    public async Task<(HeldTarget Target, SurfaceAnchor? Surface)> PickAsync(ActorId[] actors, BoneId endpoint,
+        Vector3 camera, Vector3 hit, Vector3 normalAtHit, HeldTarget desired)
     {
         var snapshots = await integration.OnFrameworkThread(() =>
         {
@@ -70,7 +70,9 @@ public sealed partial class ActorColliderCapture
                     }
                 });
             }
-            return best != null && palm != null ? palm.Place(best) : best;
+            if (palm == null) return (desired, best);
+            if (best == null) return (palm.Place(desired, hit, normalAtHit), null);
+            return (desired, best with { Capture = palm.Place(best.Capture, hit, normalAtHit) });
         });
     }
 

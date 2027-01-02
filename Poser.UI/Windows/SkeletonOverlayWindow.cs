@@ -2027,7 +2027,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
                 if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !Interactive.Blocked)
                 {
                     _plantCancel = new();
-                    _placing = _ikCommands.Plant(endpoint, _cameraService.GetCameraPosition(), hit.Point, target, _plantCancel.Token);
+                    _placing = _ikCommands.Plant(endpoint, _cameraService.GetCameraPosition(), hit, target, _plantCancel.Token);
                     _cameraService.SampleSurface(null);
                     _sampling = false;
                     return;
