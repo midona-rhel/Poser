@@ -17,6 +17,7 @@ public sealed partial class ActorColliderCapture
         private Quaternion _anchor = Quaternion.Identity;
         private Vector3 _normal;
         private Quaternion? _lastTurn;
+        private Vector3 _lastHit;
 
         public static Palm? Measure(Snapshot body, BoneId endpoint)
         {
@@ -130,6 +131,10 @@ public sealed partial class ActorColliderCapture
                 _bounds.Add((Vector2.Min(a, Vector2.Min(b, c)), Vector2.Max(a, Vector2.Max(b, c))));
             }
 
+            // A small pointer movement should not spin the wrist across a seam.
+            // Allow one tilt step plus the angle swept around half a palm width.
+            float turnLimit = MathF.Min(MathF.PI / 4, MathF.PI / 36 + 2 * Vector3.Distance(hit, _lastHit) / width);
+            float minDot = MathF.Cos(turnLimit / 2);
             if (_lastTurn is { } previous)
             {
                 // Transport the last heading onto the new surface. If the wrist would
@@ -148,7 +153,10 @@ public sealed partial class ActorColliderCapture
                 for (int i = 0; i < 12; i++) TryHeading(i * MathF.Tau / 12);
             }
             if (result != null)
+            {
+                _lastHit = hit;
                 _lastTurn = Quaternion.Normalize(_anchor * result.Value.Rotation * Quaternion.Inverse(original));
+            }
             return result;
 
             void TryHeading(float angle)
@@ -189,8 +197,7 @@ public sealed partial class ActorColliderCapture
                     foreach (var sample in _clearances)
                         lift = MathF.Max(lift, sample.Lift - sample.Along * rise);
                     var candidate = Quaternion.CreateFromAxisAngle(across, -angle) * heading;
-                    // A slide can turn the fingers gradually, up to 45 degrees per fit.
-                    if (_lastTurn is { } last && MathF.Abs(Quaternion.Dot(last, candidate)) < MathF.Cos(MathF.PI / 8))
+                    if (_lastTurn is { } last && MathF.Abs(Quaternion.Dot(last, candidate)) < minDot)
                         continue;
                     var offset = _normal * lift - Vector3.Transform(centre, candidate);
                     var target = hit + offset;
