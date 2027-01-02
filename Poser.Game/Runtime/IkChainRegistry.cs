@@ -131,7 +131,7 @@ internal sealed unsafe partial class IkChainRegistry
         _skeletonService = skeletonService;
         _held = held;
         _replacements = replacements;
-        _held.MovedByChain = MovedByChain;
+        _held.MovingChain = MovingChain;
     }
 
     /// <summary>Where each held chain's target is: capture and resolution.</summary>
@@ -555,10 +555,9 @@ internal sealed unsafe partial class IkChainRegistry
         _colliderParents.Clear();
     }
 
-    /// <summary>Whether a switched-on chain moves <paramref name="bone"/>: the bone is the
-    /// chain's top bone or below it. Before a Two Joint or CCD chain has been solved, its top
-    /// bone is not known yet, and its end bone stands in for it.</summary>
-    public bool MovedByChain(IBone bone)
+    /// <summary>Find the enabled chain whose root contains this bone.
+    /// Until the first solve only the endpoint is known.</summary>
+    private IkChainState? MovingChain(IBone bone)
     {
         var skeleton = SkeletonKey.Of(bone.Skeleton);
         foreach (var (chainKey, state) in _ikChains)
@@ -571,9 +570,9 @@ internal sealed unsafe partial class IkChainRegistry
                     ? AtOrBelow(bone, top.BoneName, top.PartialId)
                     : AtOrBelow(bone, chainKey.Name, chainKey.Partial);
             if (moved)
-                return true;
+                return state;
         }
-        return false;
+        return null;
     }
 
     private static bool AtOrBelow(IBone? bone, string name, int partial)
