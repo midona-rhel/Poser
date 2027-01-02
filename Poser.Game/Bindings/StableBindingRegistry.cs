@@ -893,6 +893,16 @@ public sealed class StableBindingRegistry : IEntityBindings
     // Each kind keeps its own liveness rule and stale-vs-missing detail; the
     // thread and identity checks live once, in the generic helper.
 
+    // A redraw can leave a body unreadable while its scene entry is still present.
+    internal bool Contains(SelectionId id) => id switch
+    {
+        { Actor: { } actor } => _actorBindings.ContainsKey(actor),
+        { Light: { } light } => _lightBindings.ContainsKey(light),
+        { Prop: { } prop } => _propBindings.ContainsKey(prop),
+        { WorldObject: { } world } => _worldObjectBindings.ContainsKey(world),
+        _ => false,
+    };
+
     public BindingResult<IActor> Resolve(ActorId id) => Resolve("Actor", id, _actorBindings,
         static (r, _, actor) => r._actors.IsAvailable(actor) ? null
             : Missing<IActor>("The actor's native body is no longer available."),

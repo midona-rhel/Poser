@@ -37,7 +37,7 @@ Switching solver keeps the end of the chain where it is. **Swivel** turns the be
 
 **Target** sets what the end of the chain follows. **Actor** makes it move with the actor, and **World** keeps it at one spot in the world. **Bone** makes it follow a bone of this actor or another one, and **Scene entity** makes it follow an object, a light or an effect. The end then moves and turns with that bone or thing, as if it were attached to it. **Detach** leaves it where it is.
 
-Changing the target doesn't move the bone. If the bone or thing it follows leaves the scene, IK stops until you pick another target.
+Changing the target doesn't move the bone. If the actor or scene entity followed by **Two Joint** or **CCD** leaves the scene, **Target** switches to **World**. You can keep dragging the end of the chain from its last position. A temporary redraw keeps the link.
 
 **Keep rotation** makes the end of the chain turn with the target as well. Two Joint doesn't have it.
 
