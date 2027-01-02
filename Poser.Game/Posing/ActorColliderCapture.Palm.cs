@@ -114,44 +114,50 @@ public sealed partial class ActorColliderCapture
         {
             bool world = _patch.Count == 0;
             if (world) _normal = normalAtHit;
-            float travel = Vector3.Distance(hit, _lastHit) / width;
-            // Limit the change in slope, not the distance the contact may travel.
-            // At a seam the palm can bridge both faces while the fingers turn.
-            if (_lastTurn is { } last)
-            {
-                var oldNormal = -Vector3.Transform(facing, last);
-                var slope = IKService.FromTo(oldNormal, _normal);
-                float angle = 2 * MathF.Acos(Math.Clamp(MathF.Abs(slope.W), 0, 1));
-                float limit = MathF.Min(MathF.PI / 18, 2 * travel + MathF.PI / 180);
-                if (angle > limit)
-                    _normal = Vector3.Transform(oldNormal, Quaternion.Slerp(Quaternion.Identity, slope, limit / angle));
-            }
-            // Centre the palm over the hit. Keep the existing curl and turn the fingers with the hand.
-            var turn = IKService.FromTo(facing, -_normal);
             var centre = middle * .5f;
-            var along = Vector3.Normalize(Vector3.Transform(middle, turn));
-            // A nearly straight arm has little freedom to turn the elbow.
             float upper = Vector3.Distance(shoulder, elbow), lower = Vector3.Distance(elbow, wrist);
-            var reach = hit - elbow;
-            if (Vector3.Dot(reach, hit - shoulder) < 0 || (hit - shoulder).Length() > upper)
-                reach = hit - shoulder;
-            var tangent = reach - _normal * Vector3.Dot(reach, _normal);
-            if (tangent.Length() > width)
+            var prior = _lastTurn ?? Quaternion.Identity;
+            var oldNormal = -Vector3.Transform(facing, prior);
+            var slope = IKService.FromTo(oldNormal, _normal);
+            if (_lastTurn != null)
             {
-                float angle = MathF.Atan2(Vector3.Dot(_normal, Vector3.Cross(along, tangent)), Vector3.Dot(along, tangent));
-                turn = Quaternion.CreateFromAxisAngle(_normal, angle) * turn;
-                along = Vector3.Normalize(tangent);
+                // A palm can bridge adjacent faces. Limit changes in slope without
+                // rejecting a reachable point on the other side of a seam.
+                float angle = 2 * MathF.Acos(Math.Clamp(MathF.Abs(slope.W), 0, 1));
+                float travel = Vector3.Distance(hit, _lastHit) / width;
+                float limit = MathF.Min(MathF.PI / 30, travel + MathF.PI / 180);
+                if (angle > limit)
+                {
+                    slope = Quaternion.Slerp(Quaternion.Identity, slope, limit / angle);
+                    _normal = Vector3.Transform(oldNormal, slope);
+                }
+            }
+            var turn = Quaternion.Normalize(slope * prior);
+            var along = Vector3.Normalize(Vector3.Transform(middle, turn));
+            if (_lastTurn == null)
+            {
+                // Start with the fingers pointing along the reach.
+                var reach = hit - elbow;
+                if (Vector3.Dot(reach, hit - shoulder) < 0 || (hit - shoulder).Length() > upper)
+                    reach = hit - shoulder;
+                var tangent = reach - _normal * Vector3.Dot(reach, _normal);
+                if (tangent.Length() > width)
+                {
+                    float angle = MathF.Atan2(Vector3.Dot(_normal, Vector3.Cross(along, tangent)), Vector3.Dot(along, tangent));
+                    turn = Quaternion.CreateFromAxisAngle(_normal, angle) * turn;
+                    along = Vector3.Normalize(tangent);
+                }
             }
             var inverse = Quaternion.Inverse(_anchor);
             var original = _anchor * capture.Rotation;
             var best = float.PositiveInfinity;
             HeldTarget? result = null;
             Vector3 bestForearm = default;
+            Quaternion bestTurn = default;
             // All clearance rays are parallel. Project each triangle once so a
             // finger sample only tests triangles below it, even as the hand turns.
-            var horizontal = along;
-            var vertical = Vector3.Cross(_normal, horizontal);
-            Vector2 Project(Vector3 p) => new(Vector3.Dot(p, horizontal), Vector3.Dot(p, vertical));
+            var vertical = Vector3.Cross(_normal, along);
+            Vector2 Project(Vector3 p) => new(Vector3.Dot(p, along), Vector3.Dot(p, vertical));
             _bounds.Clear();
             foreach (var triangle in _patch)
             {
@@ -161,31 +167,32 @@ public sealed partial class ActorColliderCapture
                 _bounds.Add((Vector2.Min(a, Vector2.Min(b, c)), Vector2.Max(a, Vector2.Max(b, c))));
             }
 
-            // Prefer a small turn, but allow a larger correction when the slope
-            // changes faster than the hand can follow in one sample.
-            if (_lastTurn is { } previous)
+            if (_lastTurn == null)
             {
-                // Transport the last heading onto the new surface.
-                turn = IKService.FromTo(Vector3.Transform(facing, previous), -_normal) * previous;
-                along = Vector3.Normalize(Vector3.Transform(middle, turn));
-                Fit(turn, along);
-                ReadOnlySpan<float> corrections = [5, 10, 20, 30];
-                foreach (float degrees in corrections)
-                {
-                    if (result != null) break;
-                    TryHeading(degrees * MathF.PI / 180);
-                    TryHeading(-degrees * MathF.PI / 180);
-                }
+                for (int i = 0; i < 12; i++) TryHeading(i * MathF.Tau / 12);
             }
             else
             {
-                for (int i = 0; i < 12; i++) TryHeading(i * MathF.Tau / 12);
+                // A small change in heading can avoid a large wrist bend. Compare both
+                // directions until the next pair no longer lowers the cost.
+                Fit(turn, along);
+                ReadOnlySpan<float> corrections = [4, 8, 15, 22, 30];
+                foreach (float degrees in corrections)
+                {
+                    // A correction larger than the current turn cannot make a steady slide smoother.
+                    if (result != null && MathF.Abs(Quaternion.Dot(prior, bestTurn)) >= MathF.Cos(degrees * MathF.PI / 360))
+                        break;
+                    float previousBest = best;
+                    TryHeading(degrees * MathF.PI / 180);
+                    TryHeading(-degrees * MathF.PI / 180);
+                    if (result != null && best >= previousBest) break;
+                }
             }
             if (result != null)
             {
                 _lastHit = hit;
                 _lastForearm = bestForearm;
-                _lastTurn = Quaternion.Normalize(_anchor * result.Value.Rotation * Quaternion.Inverse(original));
+                _lastTurn = bestTurn;
             }
             return result;
 
@@ -229,6 +236,10 @@ public sealed partial class ActorColliderCapture
                     float lift = 0;
                     foreach (var sample in _clearances)
                         lift = MathF.Max(lift, sample.Lift - sample.Along * rise);
+                    float penalty = 5 * lift / width + 2 * angle * angle;
+                    if (_lastTurn != null)
+                        penalty += 192 * (1 - MathF.Abs(Quaternion.Dot(prior, candidate)));
+                    if (penalty >= best) continue;
                     var offset = _normal * lift - Vector3.Transform(centre, candidate);
                     var target = hit + offset;
                     var collar = ArmReach.CollarTurn(pivot, shoulder, wrist, target);
@@ -236,12 +247,11 @@ public sealed partial class ActorColliderCapture
                     var hand = Quaternion.Normalize(candidate * original);
                     if (!ArmReach.TryElbow(root, target, upper, lower, collar * upperRotation, hand, chest,
                             out var arm, out var cost, _lastForearm)) continue;
-                    cost += 5 * lift / width + 2 * angle * angle;
-                    if (_lastTurn is { } prior)
-                        cost += 32 * (1 - MathF.Abs(Quaternion.Dot(prior, candidate)));
+                    cost += penalty;
                     if (cost >= best || !Clear(offset, arm)) continue;
                     best = cost;
                     bestForearm = arm / lower;
+                    bestTurn = Quaternion.Normalize(candidate);
                     result = capture with
                     {
                         Approach = Vector3.Transform(bestForearm, Quaternion.Inverse(hand)),
