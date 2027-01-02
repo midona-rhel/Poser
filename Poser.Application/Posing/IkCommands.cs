@@ -9,8 +9,7 @@ namespace Poser.Application.Posing;
 
 /// <summary>The Inspector and quick actions use the same IK targets and bake queue.</summary>
 public sealed class IkCommands(SceneSession scene, IIkConfigurationPort port, IIkBake bake,
-    Presentation.IReferenceSkeletonReadPort reference, IActorColliderCapture bodies,
-    Integration.IIntegrationResolutionPort integration)
+    Presentation.IReferenceSkeletonReadPort reference, IActorColliderCapture bodies)
 {
     public bool CanPlant(TransformTargetId target) =>
         !bake.IsPending && target.Bone is { Slot: PoseSlot.Character } bone &&
@@ -24,46 +23,15 @@ public sealed class IkCommands(SceneSession scene, IIkConfigurationPort port, II
         IkChains.ForEndpoint(endpoint.CanonicalName) is { IsArm: false } &&
         reference.Read(endpoint.Skeleton).TryGetValue(endpoint, out var ankle) ? ankle.Y : 0;
 
-    public async Task<Outcome> Plant(BoneId endpoint, Vector3 camera, Viewport.SurfaceContact hit, Vector3? point, CancellationToken cancel)
+    public PlantDrag? BeginPlant(BoneId endpoint, Vector3 camera, Viewport.SurfaceContact hit, Vector3 point)
     {
-        if (point == null) return Outcome.Fail("Choose a point within reach.");
         var target = TransformTargetId.ForBone(endpoint);
         if (!CanPlant(target) || port.Get(target) is not { } config || port.CaptureWorldTarget(endpoint) is not { } anchor)
-            return Outcome.Fail("Select a hand or foot with Two Joint and an Actor or World target.");
-
-        var desired = anchor with { Target = point.Value };
+            return null;
         var actors = scene.Snapshot.Actors.Where(actor => !actor.IsHidden && actor.CharacterSkeleton != null)
             .Select(actor => actor.Id).ToArray();
-        try
-        {
-            var (placed, surface) = await bodies.PickAsync(actors, endpoint, camera, hit.Point, hit.Normal, desired);
-            bool hand = IkChains.ForEndpoint(endpoint.CanonicalName) is { IsArm: true };
-            return await integration.OnFrameworkThread(() =>
-            {
-                if (cancel.IsCancellationRequested || scene.Selection.Primary?.Bone != endpoint)
-                    return Outcome.Ok();
-                if (placed == null)
-                    return Outcome.Fail("The arm cannot reach this side of the surface. Choose a nearer point.");
-                if (port.Get(target) != config || !CanPlant(target))
-                    return Outcome.Fail("IK changed while placing the limb.");
-                if (surface != null && scene.Snapshot.FindActor(surface.Bones[0].Bone.Skeleton.Actor)?.CharacterSkeleton?.Id
-                    != surface.Bones[0].Bone.Skeleton)
-                    return Outcome.Fail("The actor changed. Choose the surface again.");
-                return port.Set(target, config with
-                {
-                    Enabled = true,
-                    TargetMode = surface == null ? IkTargetMode.World : IkTargetMode.Bone,
-                    Surface = surface,
-                    EnforceEndRotation = hand || config.EnforceEndRotation,
-                    EndAnchor = hand ? null : config.EndAnchor,
-                    WorldAnchor = surface == null ? placed : null,
-                });
-            });
-        }
-        catch (Exception)
-        {
-            return Outcome.Fail("Could not read the actor surface.");
-        }
+        return new PlantDrag(scene, port, target, config,
+            bodies.CapturePlantAsync(actors, endpoint, camera, hit, anchor with { Target = point }));
     }
 
     public IReadOnlyList<TransformTargetId> Endpoints(ActorId owner)

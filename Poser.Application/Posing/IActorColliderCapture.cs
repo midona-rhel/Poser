@@ -5,9 +5,12 @@ using Poser.Domain.Identity;
 
 namespace Poser.Application.Posing;
 
+public readonly record struct PlantHit(HeldTarget? Target, SurfaceAnchor? Surface, Vector3 Point);
+public sealed record PlantPicker(PlantHit First, Func<Vector3, Vector3, Task<PlantHit>>? Slide);
+
 public interface IActorColliderCapture
 {
-    Task<(HeldTarget? Target, SurfaceAnchor? Surface)> PickAsync(ActorId[] actors, BoneId endpoint, Vector3 camera, Vector3 hit, Vector3 normalAtHit, HeldTarget desired);
+    Task<PlantPicker> CapturePlantAsync(ActorId[] actors, BoneId endpoint, Vector3 camera, Viewport.SurfaceContact contact, HeldTarget desired);
     bool Busy { get; }
     Task<ActorColliderCaptureResult> CreateAsync(ActorId actorId, string name);
 }

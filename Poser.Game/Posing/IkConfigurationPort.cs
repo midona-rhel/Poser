@@ -61,14 +61,20 @@ public sealed class IkConfigurationPort : IIkConfigurationPort
             config = config with { SwivelDegrees = 0 };
         var result = Write(target, config);
         config = Get(target) ?? config; // Record the stored settings, with the target filled in.
-        if (!result.Success || before is null || before == config)
-            return result;
+        if (result.Success && before != null) RecordChange(target, before, config);
+        return result;
+    }
+
+    public Outcome Preview(TransformTargetId target, IkChainConfig config) => Write(target, config);
+
+    public void RecordChange(TransformTargetId target, IkChainConfig before, IkChainConfig config)
+    {
+        if (before == config) return;
         var endBone = Track(target);
         var handles = TrackedBone.Handles(_replacements, _scene, before, config);
         _journal.Record(target.ToSelectionId(),
             config.Enabled == before.Enabled ? "Set IK" : config.Enabled ? "Enable IK" : "Disable IK",
             before, config, next => endBone.Run(current => Write(current, handles(next))));
-        return result;
     }
 
     private TrackedBone Track(TransformTargetId target) =>

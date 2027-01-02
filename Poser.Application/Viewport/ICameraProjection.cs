@@ -12,7 +12,15 @@ public readonly record struct ScreenProjection(Matrix4x4 ViewProjection, Vector2
     {
         var near = Vector4.Transform(new Vector4(ndc, 0f, 1f), inverse);
         var far = Vector4.Transform(new Vector4(ndc, 1f, 1f), inverse);
-        if (MathF.Abs(near.W) < 1e-6f || MathF.Abs(far.W) < 1e-6f) return null;
+        // With an infinite far plane one endpoint is a direction (W = 0).
+        // The middle depth gives a finite point on the same ray, including reversed Z.
+        if (MathF.Abs(near.W) < 1e-6f || MathF.Abs(far.W) < 1e-6f)
+        {
+            var middle = (near + far) * .5f;
+            if (MathF.Abs(middle.W) < 1e-6f) return null;
+            if (MathF.Abs(near.W) < 1e-6f) near = middle;
+            else far = middle;
+        }
         var point = new Vector3(near.X, near.Y, near.Z) / near.W;
         var difference = new Vector3(far.X, far.Y, far.Z) / far.W - point;
         if (difference.LengthSquared() < 1e-8f) return null;

@@ -1,4 +1,5 @@
 using System.Numerics;
+using Poser.Application.Posing;
 using Poser.Domain.Identity;
 using Poser.Domain.Posing;
 using Poser.Domain.Transforms;
@@ -11,9 +12,10 @@ public sealed partial class ActorColliderCapture
     // The rendered surface and the pose read on the framework thread can be a frame apart.
     private const float DepthTolerance = .02f;
 
-    public async Task<(HeldTarget? Target, SurfaceAnchor? Surface)> PickAsync(ActorId[] actors, BoneId endpoint,
-        Vector3 camera, Vector3 hit, Vector3 normalAtHit, HeldTarget desired)
+    public async Task<PlantPicker> CapturePlantAsync(ActorId[] actors, BoneId endpoint,
+        Vector3 camera, Application.Viewport.SurfaceContact contact, HeldTarget desired)
     {
+        var hit = contact.Point;
         var snapshots = await integration.OnFrameworkThread(() =>
         {
             var bodies = new List<Snapshot>();
@@ -31,52 +33,162 @@ public sealed partial class ActorColliderCapture
             }
             return bodies;
         });
-        return await Task.Run<(HeldTarget?, SurfaceAnchor?)>(() =>
+        return await Task.Run<PlantPicker>(() =>
         {
-            SurfaceAnchor? best = null;
-            float error = DepthTolerance;
+            var meshes = new List<PlantMesh>();
             var hand = snapshots.FirstOrDefault(b => b.Frames.TryGetValue(endpoint.CanonicalName, out var end) && end.Id == endpoint);
             var palm = hand == null ? null : Palm.Measure(hand, endpoint);
-            var ray = Vector3.Normalize(hit - camera);
             foreach (var body in snapshots)
             {
-                var patch = palm == null ? null : new List<(Vector3 A, Vector3 B, Vector3 C)>();
                 ReadModels(body, (bytes, model, bones) =>
                 {
-                    var vertices = new List<Vector3>();
-                    var indices = new List<int>();
-                    var weights = new List<ActorColliderMeshBuilder.BoneWeight[]>();
-                    var bind = new List<Vector3>();
+                    var mesh = new PlantMesh(body, bones);
                     ActorColliderMeshBuilder.Append(bytes, model.Attributes, model.Shapes, bones,
-                        body.World, body.Origin, vertices, indices, skinWeights: weights,
-                        omissions: new(), bindPositions: bind);
-                    if (body == hand && palm != null)
-                        palm.AddHandMesh(body, vertices, indices, weights, endpoint);
-                    palm?.AddPatch(patch!, body, vertices, indices, hit);
-                    for (int i = 0; i < indices.Count; i += 3)
-                    {
-                        int a = indices[i], b = indices[i + 1], c = indices[i + 2];
-                        var edge = vertices[b] - vertices[a];
-                        var other = vertices[c] - vertices[a];
-                        if (!RayDepth(hit - body.Origin, ray, vertices[a], edge, other,
-                                out float depth, out float u, out float v)) continue;
-                        if (MathF.Abs(depth) >= error) continue;
-                        var normal = Vector3.Normalize(Vector3.Cross(edge, other));
-                        if (Vector3.Dot(ray, normal) > 0) normal = -normal;
-                        var contact = Bind(body, bones, bind, weights, endpoint, desired, normal,
-                            desired.Target - hit - ray * depth, a, b, c, u, v);
-                        if (contact == null) continue;
-                        palm?.SelectPatch(patch!, normal, body.Frames[contact.Bones[0].Bone.CanonicalName].Frame.Rotation);
-                        best = contact;
-                        error = MathF.Abs(depth);
-                    }
+                        body.World, body.Origin, mesh.Vertices, mesh.Indices, skinWeights: mesh.Weights,
+                        omissions: new(), bindPositions: mesh.Bind);
+                    if (body == hand) palm?.AddHandMesh(body, mesh.Vertices, mesh.Indices, mesh.Weights, endpoint);
+                    meshes.Add(mesh);
                 });
             }
-            if (palm == null) return (desired, best);
-            if (best == null) return (palm.Place(desired, hit, normalAtHit), null);
-            return palm.Place(best.Capture, hit, normalAtHit) is { } placed
-                ? (placed, best with { Capture = placed }) : (null, null);
+
+            var ray = Vector3.Normalize(hit - camera);
+            var first = Pick(meshes, endpoint, camera, ray, desired, hit, Vector3.Zero);
+            if (first.Body is not { } target)
+                return new PlantPicker(new(palm == null ? desired : palm.Place(desired, hit, contact.Normal), null, hit), null);
+
+            // The first hit chooses the actor. Once the hand covers it, viewport depth
+            // sees the hand. Instead, intersect the pointer ray with that actor alone.
+            meshes.RemoveAll(mesh => mesh.Body != target);
+            var patch = new List<(Vector3 A, Vector3 B, Vector3 C)>();
+            var initial = Fit(first, desired);
+            var names = meshes.SelectMany(m => m.Weights).SelectMany(w => w).Select(w => w.Bone)
+                .Where(target.Frames.ContainsKey).Distinct().ToArray();
+            foreach (var mesh in meshes) mesh.Prepare(names);
+            return new PlantPicker(initial, Slide);
+
+            async Task<PlantHit> Slide(Vector3 origin, Vector3 direction)
+            {
+                // Capture only the bone frames used by this model. No native object
+                // crosses into the worker that tests the triangles.
+                if (bindings.ResolveSkeleton(first.Contact!.Bones[0].Bone.Skeleton) is not { IsValid: true } skeleton)
+                    return default;
+                var frames = new Dictionary<string, (BoneId Id, PoseTransform Frame)>(names.Length);
+                foreach (var name in names)
+                {
+                    var id = target.Frames[name].Id;
+                    if (skeleton.GetBone(id.PartialId, id.BoneIndex) is not { } bone ||
+                        Entities.BoneWorld.ReadCurrent(bone) is not { } frame) return default;
+                    frames.Add(name, (id, new(frame.Position, frame.Rotation, frame.Scale)));
+                }
+                // The render projection can have reversed depth. Orient the ray toward the actor.
+                if (Vector3.Dot(direction, hit - origin) < 0) direction = -direction;
+                return await Task.Run(() =>
+                {
+                    var live = target with { Frames = frames };
+                    foreach (var mesh in meshes) mesh.Update(live);
+                    var next = Pick(meshes, endpoint, origin, direction, desired, null, desired.Target - hit);
+                    var point = next.Point + (desired.Target - hit);
+                    if (next.Body != null && hand != null &&
+                        IkChains.ForEndpoint(endpoint.CanonicalName) is { IsArm: false } leg)
+                    {
+                        if (!Application.Viewport.SurfaceContact.WithinReach(hand.Frames[leg.FirstJoint].Frame.Position,
+                                hand.Frames[leg.SecondJoint].Frame.Position, hand.Frames[endpoint.CanonicalName].Frame.Position,
+                                point)) return default;
+                    }
+                    return Fit(next, desired with { Target = point });
+                });
+            }
+
+            PlantHit Fit(PickResult pick, HeldTarget point)
+            {
+                if (pick.Body == null || pick.Contact is not { } best) return default;
+                if (palm == null) return new(point, best, pick.Point);
+                patch.Clear();
+                foreach (var mesh in meshes)
+                    palm.AddPatch(patch, pick.Body, mesh.Vertices, mesh.Indices, pick.Point);
+                palm.SelectPatch(patch, pick.Normal, pick.Body.Frames[best.Bones[0].Bone.CanonicalName].Frame.Rotation);
+                if (palm.Place(best.Capture, pick.Point, pick.Normal) is not { } placed) return default;
+                return new(placed, best with { Capture = placed }, pick.Point);
+            }
         });
+    }
+
+    private sealed class PlantMesh(Snapshot body, Dictionary<string, Matrix4x4> initial)
+    {
+        public Snapshot Body = body;
+        public Dictionary<string, Matrix4x4> Bones = initial;
+        public readonly List<Vector3> Vertices = [];
+        public readonly List<int> Indices = [];
+        public readonly List<ActorColliderMeshBuilder.BoneWeight[]> Weights = [];
+        public readonly List<Vector3> Bind = [];
+        private readonly Dictionary<string, Matrix4x4> _local = [];
+
+        public void Prepare(string[] names)
+        {
+            // Keep the model's race conversion when replacing its initial pose.
+            foreach (var name in names)
+                if (Bones.TryGetValue(name, out var matrix) &&
+                    Matrix4x4.Invert(Transform.FromPose(Body.Frames[name].Frame).ToMatrix(), out var inverse))
+                    _local.Add(name, matrix * inverse);
+            Bones = new(Bones);
+        }
+
+        public void Update(Snapshot live)
+        {
+            Body = live;
+            bool changed = false;
+            foreach (var (name, local) in _local)
+            {
+                var matrix = local * Transform.FromPose(live.Frames[name].Frame).ToMatrix();
+                if (Bones[name] == matrix) continue;
+                Bones[name] = matrix;
+                changed = true;
+            }
+            if (!changed) return;
+            for (int i = 0; i < Vertices.Count; i++)
+            {
+                if (Weights[i].Length == 0) continue;
+                var position = Vector3.Zero;
+                foreach (var w in Weights[i])
+                    position += Vector3.Transform(Bind[i], Bones[w.Bone]) * w.Weight;
+                Vertices[i] = position - live.Origin;
+            }
+        }
+    }
+
+    private readonly record struct PickResult(Snapshot? Body, SurfaceAnchor? Contact, Vector3 Normal, Vector3 Point);
+
+    private static PickResult Pick(List<PlantMesh> meshes, BoneId endpoint, Vector3 camera, Vector3 ray,
+        HeldTarget desired, Vector3? visible, Vector3 offset)
+    {
+        PickResult best = default;
+        float error = visible == null ? float.PositiveInfinity : DepthTolerance;
+        foreach (var mesh in meshes)
+        {
+            var origin = camera - mesh.Body.Origin;
+            var indices = mesh.Indices;
+            var vertices = mesh.Vertices;
+            for (int i = 0; i < indices.Count; i += 3)
+            {
+                int a = indices[i], b = indices[i + 1], c = indices[i + 2];
+                var edge = vertices[b] - vertices[a];
+                var other = vertices[c] - vertices[a];
+                if (!RayDepth(origin, ray, vertices[a], edge, other,
+                        out float depth, out float u, out float v) || depth <= 0) continue;
+                var point = camera + ray * depth;
+                float distance = visible is { } hit ? Vector3.Distance(hit, point) : depth;
+                if (distance >= error) continue;
+                var normal = Vector3.Normalize(Vector3.Cross(edge, other));
+                if (Vector3.Dot(ray, normal) > 0) normal = -normal;
+                var correction = visible == null ? offset : desired.Target - point;
+                var contact = Bind(mesh.Body, mesh.Bones, mesh.Bind, mesh.Weights, endpoint, desired, normal,
+                    correction, a, b, c, u, v);
+                if (contact == null) continue;
+                best = new(mesh.Body, contact, normal, visible ?? point);
+                error = distance;
+            }
+        }
+        return best;
     }
 
     // Combine the three vertex weights per bone once. Later frames need only these local points.

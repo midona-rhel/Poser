@@ -508,9 +508,11 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
              _selection.Selected.Count != 1 || ImGui.IsKeyPressed(ImGuiKey.Escape) || ImGui.IsMouseClicked(ImGuiMouseButton.Right)))
             _presentation.PlantPreview = null;
         if (_presentation.PlantPreview == null && (_sampling || _placing != null)) StopPreview();
-        else if (_placing is { IsCompletedSuccessfully: true } finished)
+        else if (_placing is { } plant &&
+                 plant.Update(!ImGui.IsMouseDown(ImGuiMouseButton.Left) && !ImGui.IsMouseReleased(ImGuiMouseButton.Left)) is { } result)
         {
-            _notices.Report(finished.Result, "Plant", refusal: true);
+            _placing = null;
+            _notices.Report(result, "Plant", refusal: true);
             StopPreview();
         }
         if (_bendDrag is { } drag)
@@ -604,7 +606,9 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
             {
                 io.WantCaptureMouse = true;
                 ImGui.SetNextFrameWantCaptureMouse(true);
-                if (_placing == null) DrawPlantPreview(drawList, viewportPos, mousePos - viewportPos, endpoint);
+                if (_placing is { } plant)
+                    SlidePlant(drawList, viewportPos, mousePos - viewportPos, plant);
+                else DrawPlantPreview(drawList, viewportPos, mousePos - viewportPos, endpoint);
             }
             return;
         }
@@ -1985,8 +1989,8 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
     }
 
     private float _plantHeight;
-    private System.Threading.CancellationTokenSource? _plantCancel;
-    private System.Threading.Tasks.Task<Domain.Outcome>? _placing;
+    private PlantDrag? _placing;
+    private Vector2 _plantPixel;
 
     internal void StartPlant(BoneId endpoint)
     {
@@ -1998,12 +2002,23 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
     private void StopPreview()
     {
         _presentation.PlantPreview = null;
-        _plantCancel?.Cancel();
-        _plantCancel?.Dispose();
-        _plantCancel = null;
+        if (_placing is { } plant) _notices.Report(plant.Cancel(), "Plant", refusal: true);
         _placing = null;
         if (_sampling) _cameraService.SampleSurface(null);
         _sampling = false;
+    }
+
+    private void SlidePlant(ImDrawListPtr draw, Vector2 viewportPos, Vector2 pixel, PlantDrag plant)
+    {
+        if (plant.Contact is { } point && _cameraService.WorldToScreen(point, out var center))
+            draw.AddCircleFilled(center + viewportPos, 2 * ImGuiHelpers.GlobalScale, ImGui.ColorConvertFloat4ToU32(ActiveTheme.Accent));
+        if (pixel == _plantPixel || !ImGui.IsMouseDown(ImGuiMouseButton.Left) && !ImGui.IsMouseReleased(ImGuiMouseButton.Left))
+            return;
+        if (!_cameraService.TryGetProjection(out var view) || !Matrix4x4.Invert(view.ViewProjection, out var inverse)) return;
+        var ndc = new Vector2(pixel.X / view.Center.X - 1, 1 - pixel.Y / view.Center.Y);
+        if (ScreenProjection.Ray(inverse, ndc, _cameraService.GetCameraPosition()) is not { } ray) return;
+        _plantPixel = pixel;
+        plant.Move(ray.Origin, ray.Direction);
     }
 
     private void DrawPlantPreview(ImDrawListPtr draw, Vector2 viewportPos, Vector2 pixel, BoneId endpoint)
@@ -2026,8 +2041,19 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
                 var target = hit.PlantTarget(root.Position, joint.Position, tip.Position, inverse, _plantHeight);
                 if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !Interactive.Blocked)
                 {
-                    _plantCancel = new();
-                    _placing = _ikCommands.Plant(endpoint, _cameraService.GetCameraPosition(), hit, target, _plantCancel.Token);
+                    if (target == null)
+                    {
+                        _notices.Report(Domain.Outcome.Fail("Choose a point within reach."), "Plant", refusal: true);
+                        return;
+                    }
+                    _plantPixel = pixel;
+                    _placing = _ikCommands.BeginPlant(endpoint, _cameraService.GetCameraPosition(), hit, target.Value);
+                    if (_placing == null)
+                    {
+                        _notices.Report(Domain.Outcome.Fail("Select a hand or foot with Two Joint."), "Plant", refusal: true);
+                        StopPreview();
+                        return;
+                    }
                     _cameraService.SampleSurface(null);
                     _sampling = false;
                     return;
