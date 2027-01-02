@@ -1981,6 +1981,8 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
 
     private float _plantHeight;
 
+    internal void ToggleLimbHandles() => _presentation.ShowLimbHandles = !_presentation.ShowLimbHandles;
+
     internal void StartPlant(BoneId endpoint)
     {
         _plantHeight = _ikCommands.PlantHeight(endpoint);

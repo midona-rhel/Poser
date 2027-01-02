@@ -455,6 +455,7 @@ public partial class MainWindow : Window
         var primary = _selection.Primary;
 
         _vm.GPoseActive = _gPoseService.IsGPosing;
+        _vm.ShowLimbHandles = _overlayPresentation.ShowLimbHandles;
         _vm.OnLibrary = _openLibrary ??= ShowLibrary;
 
         _vm.GizmoOperation = (int)_editorState.TransformTool;
