@@ -39,6 +39,9 @@ public interface IIkConfigurationPort
     /// target to World, or switching on a chain whose target is World, pins
     /// the target where the end bone is now.</summary>
     Outcome Set(TransformTargetId target, IkChainConfig config);
+    // A Plant preview must be reversible without baking or recording intermediate poses.
+    Outcome Preview(TransformTargetId target, IkChainConfig config);
+    void RecordChange(TransformTargetId target, IkChainConfig before, IkChainConfig after);
     Outcome Adjust(TransformTargetId target, IkChainConfig config);
     Outcome SetFabrikTarget(TransformTargetId target, IkTargetMode mode,
         BoneId? bone = null, SelectionId? entity = null) => Outcome.Fail("FABRIK targets unavailable.");

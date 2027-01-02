@@ -6,7 +6,7 @@ namespace Poser.Game.Posing;
 
 public sealed partial class ActorColliderCapture
 {
-    // One placement uses the current glove or hand mesh. No mesh survives the click.
+    // The drag uses the hand as it was when the pointer went down.
     private sealed class Palm(Vector3 wrist, Vector3 middle, Vector3 facing, float width,
         Vector3 elbow, Vector3 shoulder, Vector3 pivot, Quaternion upperRotation, Quaternion chest)
     {
@@ -14,6 +14,7 @@ public sealed partial class ActorColliderCapture
         private List<(Vector3 A, Vector3 B, Vector3 C)> _patch = [];
         private Quaternion _anchor = Quaternion.Identity;
         private Vector3 _normal;
+        private Quaternion? _lastTurn;
 
         public static Palm? Measure(Snapshot body, BoneId endpoint)
         {
@@ -125,6 +126,8 @@ public sealed partial class ActorColliderCapture
                 var yaw = Quaternion.CreateFromAxisAngle(_normal, i * MathF.Tau / 12);
                 Fit(yaw * turn, Vector3.Transform(along, yaw));
             }
+            if (result != null)
+                _lastTurn = Quaternion.Normalize(_anchor * result.Value.Rotation * Quaternion.Inverse(original));
             return result;
 
             void Fit(Quaternion heading, Vector3 forward)
@@ -163,6 +166,8 @@ public sealed partial class ActorColliderCapture
                     if (!ArmReach.TryElbow(root, target, upper, lower, collar * upperRotation, hand, chest,
                             out var arm, out var cost)) continue;
                     cost += 5 * lift / width + 2 * angle * angle;
+                    // Prefer the previous finger direction when adjacent poses fit equally well.
+                    if (_lastTurn is { } last) cost += 6 * (1 - MathF.Abs(Quaternion.Dot(last, candidate)));
                     if (cost >= best || !Clear(offset, arm)) continue;
                     best = cost;
                     result = capture with
