@@ -13,7 +13,7 @@ public sealed partial class ActorColliderCapture
     private const float DepthTolerance = .02f;
 
     public async Task<PlantPicker> CapturePlantAsync(ActorId[] actors, BoneId endpoint,
-        Vector3 camera, Application.Viewport.SurfaceContact contact, HeldTarget desired)
+        Vector3 camera, Application.Viewport.SurfaceContact contact, HeldTarget desired, SurfaceAnchor? previous)
     {
         var hit = contact.Point;
         var snapshots = await integration.OnFrameworkThread(() =>
@@ -52,8 +52,16 @@ public sealed partial class ActorColliderCapture
             }
 
             var ray = Vector3.Normalize(hit - camera);
-            var first = Pick(meshes, endpoint, camera, ray, desired, hit, Vector3.Zero);
-            if (first.Body is not { } target)
+            var first = Pick(meshes, endpoint, camera, ray, desired, hit, Vector3.Zero, out bool covered);
+            var target = first.Body;
+            // Pressing the planted limb itself starts a new slide on its previous
+            // actor. A wall or another visible object still wins a normal click.
+            if (target == null && covered && previous != null)
+            {
+                var bone = previous.Bones[0].Bone;
+                target = snapshots.Find(body => body.Frames.TryGetValue(bone.CanonicalName, out var frame) && frame.Id == bone);
+            }
+            if (target == null)
                 return new PlantPicker(new(palm == null ? desired : palm.Place(desired, hit, contact.Normal), null, hit), null);
 
             // The first hit chooses the actor. Once the hand covers it, viewport depth
@@ -61,6 +69,7 @@ public sealed partial class ActorColliderCapture
             meshes.RemoveAll(mesh => mesh.Body != target);
             var patch = new List<(Vector3 A, Vector3 B, Vector3 C)>();
             var initial = Fit(first, desired);
+            var skeletonId = (first.Contact ?? previous!).Bones[0].Bone.Skeleton;
             var names = meshes.SelectMany(m => m.Weights).SelectMany(w => w).Select(w => w.Bone)
                 .Where(target.Frames.ContainsKey).Distinct().ToArray();
             foreach (var mesh in meshes) mesh.Prepare(names);
@@ -70,7 +79,7 @@ public sealed partial class ActorColliderCapture
             {
                 // Capture only the bone frames used by this model. No native object
                 // crosses into the worker that tests the triangles.
-                if (bindings.ResolveSkeleton(first.Contact!.Bones[0].Bone.Skeleton) is not { IsValid: true } skeleton)
+                if (bindings.ResolveSkeleton(skeletonId) is not { IsValid: true } skeleton)
                     return default;
                 var frames = new Dictionary<string, (BoneId Id, PoseTransform Frame)>(names.Length);
                 foreach (var name in names)
@@ -86,7 +95,7 @@ public sealed partial class ActorColliderCapture
                 {
                     var live = target with { Frames = frames };
                     foreach (var mesh in meshes) mesh.Update(live);
-                    var next = Pick(meshes, endpoint, origin, direction, desired, null, desired.Target - hit);
+                    var next = Pick(meshes, endpoint, origin, direction, desired, null, desired.Target - hit, out _);
                     var point = next.Point + (desired.Target - hit);
                     if (next.Body != null && hand != null &&
                         IkChains.ForEndpoint(endpoint.CanonicalName) is { IsArm: false } leg)
@@ -159,8 +168,9 @@ public sealed partial class ActorColliderCapture
     private readonly record struct PickResult(Snapshot? Body, SurfaceAnchor? Contact, Vector3 Normal, Vector3 Point);
 
     private static PickResult Pick(List<PlantMesh> meshes, BoneId endpoint, Vector3 camera, Vector3 ray,
-        HeldTarget desired, Vector3? visible, Vector3 offset)
+        HeldTarget desired, Vector3? visible, Vector3 offset, out bool covered)
     {
+        covered = false;
         PickResult best = default;
         float error = visible == null ? float.PositiveInfinity : DepthTolerance;
         foreach (var mesh in meshes)
@@ -182,7 +192,8 @@ public sealed partial class ActorColliderCapture
                 if (Vector3.Dot(ray, normal) > 0) normal = -normal;
                 var correction = visible == null ? offset : desired.Target - point;
                 var contact = Bind(mesh.Body, mesh.Bones, mesh.Bind, mesh.Weights, endpoint, desired, normal,
-                    correction, a, b, c, u, v);
+                    correction, a, b, c, u, v, out bool movingLimb);
+                covered |= movingLimb;
                 if (contact == null) continue;
                 best = new(mesh.Body, contact, normal, visible ?? point);
                 error = distance;
@@ -194,8 +205,9 @@ public sealed partial class ActorColliderCapture
     // Combine the three vertex weights per bone once. Later frames need only these local points.
     private static SurfaceAnchor? Bind(Snapshot body, Dictionary<string, Matrix4x4> bones,
         List<Vector3> bind, List<ActorColliderMeshBuilder.BoneWeight[]> weights,
-        BoneId endpoint, HeldTarget desired, Vector3 normal, Vector3 correction, int a, int b, int c, float u, float v)
+        BoneId endpoint, HeldTarget desired, Vector3 normal, Vector3 correction, int a, int b, int c, float u, float v, out bool movingLimb)
     {
+        movingLimb = false;
         var parts = new Dictionary<string, (Vector3 Sum, float Weight)>();
         var chain = IkChains.ForEndpoint(endpoint.CanonicalName)!;
         foreach (var (index, fraction) in new[] { (a, 1 - u - v), (b, u), (c, v) })
@@ -209,7 +221,11 @@ public sealed partial class ActorColliderCapture
                 // A wrist cannot follow its own forearm, hand or fingers.
                 if (frame.Id.Skeleton == endpoint.Skeleton)
                     for (string? parent = name; parent != null && body.Joints.TryGetValue(parent, out var joint); parent = joint.Parent)
-                        if (parent == chain.FirstJoint) return null;
+                        if (parent == chain.FirstJoint)
+                        {
+                            movingLimb = true;
+                            return null;
+                        }
                 var part = parts.GetValueOrDefault(name);
                 var world = Vector3.Transform(bind[index], bones[name]) + correction;
                 parts[name] = (part.Sum + world * share, part.Weight + share);

@@ -31,7 +31,7 @@ public sealed class IkCommands(SceneSession scene, IIkConfigurationPort port, II
         var actors = scene.Snapshot.Actors.Where(actor => !actor.IsHidden && actor.CharacterSkeleton != null)
             .Select(actor => actor.Id).ToArray();
         return new PlantDrag(scene, port, target, config,
-            bodies.CapturePlantAsync(actors, endpoint, camera, hit, anchor with { Target = point }));
+            bodies.CapturePlantAsync(actors, endpoint, camera, hit, anchor with { Target = point }, config.Surface));
     }
 
     public IReadOnlyList<TransformTargetId> Endpoints(ActorId owner)

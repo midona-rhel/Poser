@@ -152,21 +152,20 @@ public sealed partial class ActorColliderCapture
                 _bounds.Add((Vector2.Min(a, Vector2.Min(b, c)), Vector2.Max(a, Vector2.Max(b, c))));
             }
 
-            // A small pointer movement should not spin the wrist across a seam.
-            // Allow a degree of tilt plus the angle swept around half a palm width.
-            float turnLimit = MathF.Min(MathF.PI / 15, MathF.PI / 180 + 2 * travel);
-            float minDot = MathF.Cos(turnLimit / 2);
+            // Prefer a small turn, but allow a larger correction when the slope
+            // changes faster than the hand can follow in one sample.
             if (_lastTurn is { } previous)
             {
-                // Transport the last heading onto the new surface. If the wrist would
-                // have to flip, keep the last contact until the pointer comes back.
+                // Transport the last heading onto the new surface.
                 turn = IKService.FromTo(Vector3.Transform(facing, previous), -_normal) * previous;
                 along = Vector3.Normalize(Vector3.Transform(middle, turn));
                 Fit(turn, along);
-                for (int step = 1; result == null && step <= 2; step++)
+                ReadOnlySpan<float> corrections = [5, 10, 20, 35, 55, 80];
+                foreach (float degrees in corrections)
                 {
-                    TryHeading(step * MathF.PI / 36);
-                    TryHeading(-step * MathF.PI / 36);
+                    if (result != null) break;
+                    TryHeading(degrees * MathF.PI / 180);
+                    TryHeading(-degrees * MathF.PI / 180);
                 }
             }
             else
@@ -218,8 +217,6 @@ public sealed partial class ActorColliderCapture
                 {
                     float angle = step * MathF.PI / 180;
                     var candidate = Quaternion.CreateFromAxisAngle(across, -angle) * heading;
-                    if (_lastTurn is { } last && MathF.Abs(Quaternion.Dot(last, candidate)) < minDot)
-                        continue;
                     float rise = MathF.Sin(angle);
                     float lift = 0;
                     foreach (var sample in _clearances)
