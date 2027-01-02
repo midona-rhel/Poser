@@ -109,9 +109,13 @@ public unsafe class IKService : IDisposable
             SolveTwoJoint(pose, request);
         else
             return;
+        var approach = request.Config is { Solver: IkSolver.TwoJoint, EnforceEndRotation: true }
+            ? request.Config.TargetMode == IkTargetMode.World
+                ? request.Config.WorldAnchor?.Approach : request.Config.Surface?.Capture.Approach
+            : null;
         if (request.Config is not { Solver: IkSolver.Fabrik or IkSolver.Rope, Fabrik: not null }
-            && MathF.Abs(request.Config.SwivelDegrees) > 0.01f)
-            ApplySwivel(pose, endpoint, request);
+            && (approach != null || MathF.Abs(request.Config.SwivelDegrees) > 0.01f))
+            ApplySwivel(pose, endpoint, request, approach);
     }
 
     // ── model-space access shared by the managed passes ─────────────────
@@ -144,7 +148,7 @@ public unsafe class IKService : IDisposable
         entry->Rotation = *(hkQuaternionf*)(&rotation);
     }
 
-    private static Quaternion FromTo(Vector3 from, Vector3 to)
+    internal static Quaternion FromTo(Vector3 from, Vector3 to)
     {
         float fl = from.Length(), tl = to.Length();
         if (fl < 1e-6f || tl < 1e-6f)
@@ -272,7 +276,7 @@ public unsafe class IKService : IDisposable
     /// to its tip: the tip stays put, the bones between swing round it —
     /// the pole angle of an elbow or knee, or of any chain. The tip keeps
     /// the rotation the solver enforced, else it turns with the rest.</summary>
-    private void ApplySwivel(hkaPose* pose, IBone endpoint, in IkSolveRequest request)
+    private void ApplySwivel(hkaPose* pose, IBone endpoint, in IkSolveRequest request, Vector3? approach)
     {
         List<IBone> bones;
         if (request.Config.Solver == IkSolver.TwoJoint)
@@ -305,16 +309,26 @@ public unsafe class IKService : IDisposable
         var axis = end - start;
         if (axis.LengthSquared() < 1e-10f)
             return;
-        var spin = Quaternion.CreateFromAxisAngle(
-            Vector3.Normalize(axis), request.Config.SwivelDegrees * MathF.PI / 180f);
+        axis = Vector3.Normalize(axis);
+        float angle = request.Config.SwivelDegrees * MathF.PI / 180f;
+        if (approach is { } local && ReadModelSpace(pose, request.Chain.SecondJoint, out var elbow, out _))
+        {
+            // Rotating the elbow about shoulder-to-wrist keeps the palm in place. Match the
+            // solved forearm to the palm direction first, then add the user's Swivel.
+            var forearm = Vector3.Cross(axis, end - elbow);
+            var desired = Vector3.Cross(axis, Vector3.Transform(local, request.TargetRotation));
+            if (forearm.LengthSquared() > 1e-8f && desired.LengthSquared() > 1e-8f)
+                angle += MathF.Atan2(Vector3.Dot(axis, Vector3.Cross(forearm, desired)), Vector3.Dot(forearm, desired));
+        }
+        var spin = Quaternion.CreateFromAxisAngle(axis, angle);
         bool keepEndRotation = request.Config.Solver == IkSolver.TwoJoint && request.Config.EnforceEndRotation;
         // The whole chain is read BEFORE anything is written: a write
         // propagates, so a child read afterwards comes back already spun
         // by its parent and would be spun again (compounded down the
         // chain, 2026-09-02).
-        var indices = new int[count];
-        var positions = new Vector3[count];
-        var rotations = new Quaternion[count];
+        Span<int> indices = count <= 8 ? stackalloc int[count] : new int[count];
+        Span<Vector3> positions = count <= 8 ? stackalloc Vector3[count] : new Vector3[count];
+        Span<Quaternion> rotations = count <= 8 ? stackalloc Quaternion[count] : new Quaternion[count];
         for (int i = 0; i < count; i++)
         {
             indices[i] = bones[i].BoneIndex;

@@ -161,7 +161,9 @@ internal sealed unsafe class IkHeldTargets
                 (worldPosition, worldRotation) = FromRelative(anchor, capture.Target, capture.Rotation);
                 if (ik.Config.Surface is { } surface)
                 {
+                    var wristOffset = worldPosition - anchor.Position;
                     worldPosition = Vector3.Zero;
+                    var normal = Vector3.Zero;
                     foreach (var part in surface.Bones)
                     {
                         var id = part.Bone.OnActor(targetId.Skeleton.Actor);
@@ -169,7 +171,11 @@ internal sealed unsafe class IkHeldTargets
                             FindBone(id) is { } bone ? ReadFollowed(endpoint, bone, pose != null) : null;
                         if (partFrame == null) return null;
                         worldPosition += Vector3.Transform(part.Local, partFrame.Value.ToMatrix()) * part.Weight;
+                        normal += Vector3.Transform(part.LocalNormal, partFrame.Value.Rotation) * part.Weight;
                     }
+                    var tilt = IKService.FromTo(Vector3.Transform(surface.Bones[0].LocalNormal, anchor.Rotation), normal);
+                    worldPosition += Vector3.Transform(wristOffset, tilt);
+                    worldRotation = Quaternion.Normalize(tilt * worldRotation);
                 }
                 break;
             case IkTargetMode.Entity:

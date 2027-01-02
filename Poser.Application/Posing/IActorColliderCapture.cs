@@ -7,7 +7,7 @@ namespace Poser.Application.Posing;
 
 public interface IActorColliderCapture
 {
-    Task<SurfaceAnchor?> PickAsync(ActorId[] actors, BoneId endpoint, Vector3 camera, Vector3 hit, HeldTarget desired);
+    Task<(HeldTarget? Target, SurfaceAnchor? Surface)> PickAsync(ActorId[] actors, BoneId endpoint, Vector3 camera, Vector3 hit, Vector3 normalAtHit, HeldTarget desired);
     bool Busy { get; }
     Task<ActorColliderCaptureResult> CreateAsync(ActorId actorId, string name);
 }
