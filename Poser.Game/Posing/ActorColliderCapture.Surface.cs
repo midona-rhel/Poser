@@ -87,7 +87,15 @@ public sealed partial class ActorColliderCapture
                     var live = target with { Frames = frames };
                     foreach (var mesh in meshes) mesh.Update(live);
                     var next = Pick(meshes, endpoint, origin, direction, desired, null, desired.Target - hit);
-                    return Fit(next, desired with { Target = next.Point + (desired.Target - hit) });
+                    var point = next.Point + (desired.Target - hit);
+                    if (next.Body != null && hand != null &&
+                        IkChains.ForEndpoint(endpoint.CanonicalName) is { IsArm: false } leg)
+                    {
+                        if (!Application.Viewport.SurfaceContact.WithinReach(hand.Frames[leg.FirstJoint].Frame.Position,
+                                hand.Frames[leg.SecondJoint].Frame.Position, hand.Frames[endpoint.CanonicalName].Frame.Position,
+                                point)) return default;
+                    }
+                    return Fit(next, desired with { Target = point });
                 });
             }
 
@@ -128,8 +136,15 @@ public sealed partial class ActorColliderCapture
         public void Update(Snapshot live)
         {
             Body = live;
+            bool changed = false;
             foreach (var (name, local) in _local)
-                Bones[name] = local * Transform.FromPose(live.Frames[name].Frame).ToMatrix();
+            {
+                var matrix = local * Transform.FromPose(live.Frames[name].Frame).ToMatrix();
+                if (Bones[name] == matrix) continue;
+                Bones[name] = matrix;
+                changed = true;
+            }
+            if (!changed) return;
             for (int i = 0; i < Vertices.Count; i++)
             {
                 if (Weights[i].Length == 0) continue;

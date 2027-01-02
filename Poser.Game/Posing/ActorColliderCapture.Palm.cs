@@ -10,7 +10,8 @@ public sealed partial class ActorColliderCapture
     private sealed class Palm(Vector3 wrist, Vector3 middle, Vector3 facing, float width,
         Vector3 elbow, Vector3 shoulder, Vector3 pivot, Quaternion upperRotation, Quaternion chest)
     {
-        private readonly List<Vector3> _skin = [];
+        private readonly Dictionary<(int, int), Vector3> _pads = [];
+        private readonly List<(float Along, float Lift)> _clearances = [];
         private List<(Vector3 A, Vector3 B, Vector3 C)> _patch = [];
         private Quaternion _anchor = Quaternion.Identity;
         private Vector3 _normal;
@@ -40,6 +41,9 @@ public sealed partial class ActorColliderCapture
         public void AddHandMesh(Snapshot body, List<Vector3> vertices, List<int> indices,
             List<ActorColliderMeshBuilder.BoneWeight[]> weights, BoneId endpoint)
         {
+            // Keep the outermost skin sample in each cell once for the whole drag.
+            var forward = Vector3.Normalize(middle);
+            var lateral = Vector3.Cross(facing, forward);
             var used = new bool[vertices.Count];
             foreach (int i in indices)
             {
@@ -53,7 +57,11 @@ public sealed partial class ActorColliderCapture
                     for (string? name = influence.Bone; name != null && body.Joints.TryGetValue(name, out var joint); name = joint.Parent)
                     {
                         if (name != endpoint.CanonicalName) continue;
-                        _skin.Add(offset);
+                        var point = offset - middle * .5f;
+                        var cell = ((int)MathF.Round(Vector3.Dot(point, forward) * 6 / width),
+                            (int)MathF.Round(Vector3.Dot(point, lateral) * 6 / width));
+                        if (!_pads.TryGetValue(cell, out var low) || Vector3.Dot(point - low, facing) > 0)
+                            _pads[cell] = point;
                         break;
                     }
                 }
@@ -107,21 +115,14 @@ public sealed partial class ActorColliderCapture
             var original = _anchor * capture.Rotation;
             var best = float.PositiveInfinity;
             HeldTarget? result = null;
-            // These cells turn with the palm. Keep the outermost skin sample in
-            // each cell once, then rotate just those samples for each heading.
-            var pads = new Dictionary<(int, int), Vector3>();
-            var forward = Vector3.Normalize(middle);
-            var lateral = Vector3.Cross(facing, forward);
-            foreach (var offset in _skin)
+            // Slide with the previous finger direction until it would force an invalid pose.
+            if (_lastTurn is { } previous)
             {
-                var point = offset - centre;
-                var cell = ((int)MathF.Round(Vector3.Dot(point, forward) * 6 / width),
-                    (int)MathF.Round(Vector3.Dot(point, lateral) * 6 / width));
-                if (!pads.TryGetValue(cell, out var low) || Vector3.Dot(point - low, facing) > 0)
-                    pads[cell] = point;
+                var heading = IKService.FromTo(Vector3.Transform(facing, previous), -_normal) * previous;
+                Fit(heading, Vector3.Normalize(Vector3.Transform(middle, heading)));
             }
-            var clearances = new List<(float Along, float Lift)>();
-            for (int i = 0; i < 12; i++)
+            int headings = result == null ? 12 : 0;
+            for (int i = 0; i < headings; i++)
             {
                 var yaw = Quaternion.CreateFromAxisAngle(_normal, i * MathF.Tau / 12);
                 Fit(yaw * turn, Vector3.Transform(along, yaw));
@@ -133,8 +134,8 @@ public sealed partial class ActorColliderCapture
             void Fit(Quaternion heading, Vector3 forward)
             {
                 var across = Vector3.Cross(_normal, forward);
-                clearances.Clear();
-                foreach (var point in pads.Values)
+                _clearances.Clear();
+                foreach (var point in _pads.Values)
                 {
                     var p = Vector3.Transform(point, heading);
                     float outer = world ? -Vector3.Dot(p, _normal) : float.NegativeInfinity;
@@ -145,7 +146,7 @@ public sealed partial class ActorColliderCapture
                         // the finger starts nearer to the skin underneath.
                         if (MathF.Abs(depth) < width) outer = MathF.Max(outer, depth);
                     }
-                    if (float.IsFinite(outer)) clearances.Add((Vector3.Dot(p, forward), outer));
+                    if (float.IsFinite(outer)) _clearances.Add((Vector3.Dot(p, forward), outer));
                 }
 
                 // Fit a supporting plane under the hand. A curled finger can raise the finger
@@ -155,7 +156,7 @@ public sealed partial class ActorColliderCapture
                     float angle = step * MathF.PI / 36;
                     float rise = MathF.Sin(angle);
                     float lift = 0;
-                    foreach (var sample in clearances)
+                    foreach (var sample in _clearances)
                         lift = MathF.Max(lift, sample.Lift - sample.Along * rise);
                     var candidate = Quaternion.CreateFromAxisAngle(across, -angle) * heading;
                     var offset = _normal * lift - Vector3.Transform(centre, candidate);
