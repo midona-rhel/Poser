@@ -290,6 +290,8 @@ internal sealed unsafe partial class IkChainRegistry
         // comes back. Undoing the switch-off restores the chain it recorded, as it was.
         if (!config.Enabled && config.Fabrik is { Unseated: false } resting)
             config = config with { Fabrik = resting with { Unseated = true } };
+        if (mode != IkTargetMode.Bone || config.Solver != IkSolver.TwoJoint || !config.Enabled)
+            config = config with { Surface = null };
         state.Config = config.Normalized();
         state.SeatPending = false;
         state.Build.FabrikWaited = false;
@@ -318,7 +320,13 @@ internal sealed unsafe partial class IkChainRegistry
         }
         else if (mode == Poser.Domain.Posing.IkTargetMode.Bone)
         {
-            if (state.TargetBone is not { } targetId)
+            if (config.Surface is { } surface)
+            {
+                state.TargetBone = surface.Bones[0].Bone;
+                state.TargetEntity = null;
+                state.HeldCapture = surface.Capture;
+            }
+            else if (state.TargetBone is not { } targetId)
                 state.HeldCapture = null;
             else if (fresh)
             {
@@ -373,7 +381,7 @@ internal sealed unsafe partial class IkChainRegistry
         state.TargetEntity = null;
         state.Config = state.Config with
         {
-            TargetMode = Poser.Domain.Posing.IkTargetMode.Bone,
+            TargetMode = Poser.Domain.Posing.IkTargetMode.Bone, Surface = null,
         };
         state.HeldCapture = capture;
         state.SeatPending = capture != null;
@@ -414,7 +422,7 @@ internal sealed unsafe partial class IkChainRegistry
             return "The IK endpoint or scene target is not drawn.";
         state.TargetBone = null;
         state.TargetEntity = target;
-        state.Config = state.Config with { TargetMode = IkTargetMode.Entity };
+        state.Config = state.Config with { TargetMode = IkTargetMode.Entity, Surface = null };
         state.HeldCapture = state.Config.Enabled ? capture : null;
         state.SeatPending = state.HeldCapture != null;
         if (capture is { Unseated: true }) RetakeEndAnchor(endpoint, state);

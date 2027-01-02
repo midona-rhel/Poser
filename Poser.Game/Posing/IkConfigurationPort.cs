@@ -166,7 +166,8 @@ public sealed class IkConfigurationPort : IIkConfigurationPort
         var followedAfter = now.Bone is { } nextBone ? Track(TransformTargetId.ForBone(nextBone)) : null;
         _journal.Record(target.ToSelectionId(), description, previous, now,
             next => endBone.Run(current =>
-                next.Bone is { } bone ? (bone == previous.Bone ? followedBefore! : followedAfter!).Run(
+                next.Config.Surface != null ? Write(current, next.Config)
+                : next.Bone is { } bone ? (bone == previous.Bone ? followedBefore! : followedAfter!).Run(
                     followed => WriteBoneTarget(current, followed.Bone!.Value))
                 : next.Entity is { } entity ? WriteEntityTarget(current, entity)
                 : Write(current, next.Config)));

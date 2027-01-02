@@ -159,6 +159,17 @@ internal sealed unsafe class IkHeldTargets
                     || ReadFollowed(endpoint, targetBone, inPass: pose != null) is not { } anchor)
                     return null;
                 (worldPosition, worldRotation) = FromRelative(anchor, capture.Target, capture.Rotation);
+                if (ik.Config.Surface is { } surface)
+                {
+                    worldPosition = Vector3.Zero;
+                    foreach (var part in surface.Bones)
+                    {
+                        var partFrame = part.Bone == targetId ? anchor :
+                            FindBone(part.Bone) is { } bone ? ReadFollowed(endpoint, bone, pose != null) : null;
+                        if (partFrame == null) return null;
+                        worldPosition += Vector3.Transform(part.Local, partFrame.Value.ToMatrix()) * part.Weight;
+                    }
+                }
                 break;
             case IkTargetMode.Entity:
                 if (ik.TargetEntity is not { } entity
