@@ -12,11 +12,11 @@ Click a handle to select its bone. Turn on **Live IK** for that limb or use **En
 
 With **Two Joint** and **Live IK** on, select a wrist or ankle to show a diamond beside the elbow or knee. Drag the diamond to adjust **Swivel**. For example, to turn a knee outward, select its ankle and drag the diamond toward the outside of the leg. The foot stays in place. If the leg is straight, bend it slightly to see the direction.
 
-## Plant preview
+## Plant
 
-Select a hand or foot and turn on **Plant preview** in **Bones** > **IK & Parenting**. Point at a visible surface. The ring follows its slope. The centre dot marks the proposed contact. Amber means that the joint cannot reach that point at the current limb lengths. The preview checks distance only. It cannot identify the object or check for obstacles along the way.
+Select a hand or foot and click **Plant** in the top toolbar. It is available for **Two Joint** with **Target** set to **Actor** or **World**. Click a surface to plant the hand or foot there. This turns on **Live IK** and sets **Target** to **World** in one undo step. Move the actor and the joint stays at that point while it remains within reach. Switch **Target** to **Actor** to release it.
 
-The ring disappears over the sky and at unclear edges. Press Escape or turn off **Plant preview** to stop. Previewing a point never attaches or moves the limb.
+An amber ring means the point is out of reach. The ring disappears over the sky and at unclear edges. Right-click or press Escape to cancel. The ring shows the surface slope. Plant keeps the current rotation setting. The wrist goes to the centre dot. The ankle stays above the surface by its height in the reference pose. Shoes and hand thickness can require a manual adjustment.
 
 ## Solvers
 

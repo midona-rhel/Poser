@@ -67,6 +67,7 @@ public interface IBonePosingService : IDisposable
     /// defaults); null when IK cannot be armed here at all — a virtual bone,
     /// or a bone with no parent for CCD to walk into.</summary>
     Poser.Domain.Posing.IkChainConfig? GetIkConfiguration(IBone bone);
+    Poser.Domain.Posing.HeldTarget? CaptureWorldTarget(IBone bone);
     Poser.Domain.Posing.FabrikTarget? CaptureFabrikTarget(IBone endpoint,
         Poser.Domain.Posing.IkTargetMode mode, BoneId? bone = null, SelectionId? entity = null) => null;
     Poser.Domain.Posing.IkChainConfig PrepareIkConfiguration(IBone endpoint, Poser.Domain.Posing.IkChainConfig config) => config;

@@ -44,6 +44,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
     private readonly Controls.BonePick _bonePick;
     private readonly FrameProfiler _profiler;
     private readonly Application.Posing.IIkConfigurationPort _ikPort;
+    private readonly IkCommands _ikCommands;
     private readonly IPoseInteraction _poseInteraction;
     private readonly WorldAdoptionSource _adoption;
     private readonly Application.Scene.SceneGroups _groups;
@@ -401,6 +402,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         Application.Transforms.ValueJournal values,
         UserNotices notices,
         Application.Posing.IIkConfigurationPort ikPort,
+        IkCommands ikCommands,
         WorldAdoptionSource adoption,
         Application.Scene.SceneGroups groups,
         Dalamud.Plugin.Services.IPluginLog log,
@@ -431,6 +433,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         _values = values;
         _notices = notices;
         _ikPort = ikPort;
+        _ikCommands = ikCommands;
         _poseInteraction = poseInteraction;
         _adoption = adoption;
         _groups = groups;
@@ -502,7 +505,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
         _bonePick.Pump(IsOpen && !hidden);
         if (_presentation.PlantPreview is { } preview &&
             (hidden || !IsOpen || _bonePick.Active || _selection.Primary?.Bone != preview ||
-             _presentation.PlantControlFrame < ImGui.GetFrameCount() - 1 || ImGui.IsKeyPressed(ImGuiKey.Escape)))
+             _selection.Selected.Count != 1 || ImGui.IsKeyPressed(ImGuiKey.Escape) || ImGui.IsMouseClicked(ImGuiMouseButton.Right)))
             _presentation.PlantPreview = null;
         if (_sampling && _presentation.PlantPreview == null) StopPreview();
         if (_bendDrag is { } drag)
@@ -1976,6 +1979,14 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
             _selection.Select(id);
     }
 
+    private float _plantHeight;
+
+    internal void StartPlant(BoneId endpoint)
+    {
+        _plantHeight = _ikCommands.PlantHeight(endpoint);
+        _presentation.PlantPreview = endpoint;
+    }
+
     private void StopPreview()
     {
         _presentation.PlantPreview = null;
@@ -2000,8 +2011,14 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
                     _viewport.GetBoneModelTransform(endpoint) is not { } tip) return;
                 _sampling = true;
                 if (_cameraService.SampleSurface(pixel) is not { } hit) return;
-                bool reachable = hit.WithinReach(root.Position, joint.Position, tip.Position, inverse);
-                var color = reachable ? ActiveTheme.Accent : ActiveTheme.Warning;
+                var target = hit.PlantTarget(root.Position, joint.Position, tip.Position, inverse, _plantHeight);
+                if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !Interactive.Blocked &&
+                    _notices.Report(_ikCommands.Plant(endpoint, target), "Plant", refusal: true))
+                {
+                    StopPreview();
+                    return;
+                }
+                var color = target != null ? ActiveTheme.Accent : ActiveTheme.Warning;
                 var normal = hit.Normal;
                 var tangent = Vector3.Normalize(Vector3.Cross(normal,
                     MathF.Abs(normal.Y) < .9f ? Vector3.UnitY : Vector3.UnitX));

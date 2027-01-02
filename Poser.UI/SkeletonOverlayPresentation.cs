@@ -35,7 +35,6 @@ public sealed class SkeletonOverlayPresentation
 
     public bool ShowLimbHandles { get; set; }
     public BoneId? PlantPreview { get; set; }
-    public int PlantControlFrame { get; set; }
 
     /// <summary>The gizmo uses the skeleton window's master visibility switch.</summary>
     public bool ArmatureShown { get; set; } = true;

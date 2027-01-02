@@ -33,6 +33,7 @@ public interface IIkConfigurationPort
     /// <summary>The chain's current settings, or its default settings if none
     /// were saved. Null when the bone cannot be the end of a chain.</summary>
     IkChainConfig? Get(TransformTargetId target);
+    HeldTarget? CaptureWorldTarget(BoneId endpoint);
 
     /// <summary>Checks and saves the settings as one undo step. Switching the
     /// target to World, or switching on a chain whose target is World, pins
