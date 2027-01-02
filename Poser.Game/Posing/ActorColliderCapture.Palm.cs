@@ -8,7 +8,7 @@ public sealed partial class ActorColliderCapture
 {
     // One placement uses the current glove or hand mesh. No mesh survives the click.
     private sealed class Palm(Vector3 wrist, Vector3 middle, Vector3 facing, float width,
-        Vector3 elbow, Vector3 shoulder, Vector3 pivot, Quaternion upperRotation)
+        Vector3 elbow, Vector3 shoulder, Vector3 pivot, Quaternion upperRotation, Quaternion chest)
     {
         private readonly List<Vector3> _skin = [];
         private List<(Vector3 A, Vector3 B, Vector3 C)> _patch = [];
@@ -18,6 +18,7 @@ public sealed partial class ActorColliderCapture
         public static Palm? Measure(Snapshot body, BoneId endpoint)
         {
             if (IkChains.ForEndpoint(endpoint.CanonicalName) is not { IsArm: true } arm ||
+                !body.Frames.TryGetValue("j_sebo_c", out var chest) ||
                 !body.Frames.TryGetValue(arm.FirstJoint, out var shoulder) ||
                 !body.Frames.TryGetValue(arm.SecondJoint, out var elbow)) return null;
             var side = endpoint.CanonicalName[^1];
@@ -32,7 +33,7 @@ public sealed partial class ActorColliderCapture
             var pivot = body.Frames.TryGetValue(arm.Clavicle!, out var collar)
                 ? collar.Frame.Position : shoulder.Frame.Position;
             return new(wrist, forward, Vector3.Normalize(side == 'l' ? normal : -normal), across.Length(),
-                elbow.Frame.Position, shoulder.Frame.Position, pivot, shoulder.Frame.Rotation);
+                elbow.Frame.Position, shoulder.Frame.Position, pivot, shoulder.Frame.Rotation, chest.Frame.Rotation);
         }
 
         public void AddHandMesh(Snapshot body, List<Vector3> vertices, List<int> indices,
@@ -159,7 +160,7 @@ public sealed partial class ActorColliderCapture
                     var collar = ArmReach.CollarTurn(pivot, shoulder, wrist, target);
                     var root = pivot + Vector3.Transform(shoulder - pivot, collar);
                     var hand = Quaternion.Normalize(candidate * original);
-                    if (!ArmReach.TryElbow(root, target, upper, lower, collar * upperRotation, hand,
+                    if (!ArmReach.TryElbow(root, target, upper, lower, collar * upperRotation, hand, chest,
                             out var arm, out var cost)) continue;
                     cost += 5 * lift / width + 2 * angle * angle;
                     if (cost >= best || !Clear(offset, arm)) continue;

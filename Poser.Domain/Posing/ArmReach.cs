@@ -25,7 +25,7 @@ public static class ArmReach
     /// <summary>Find the elbow on the circle around the shoulder-to-hand axis that
     /// leaves the least strain at the shoulder and wrist. Positions share one frame.</summary>
     public static bool TryElbow(Vector3 shoulder, Vector3 target, float upper, float lower,
-        Quaternion upperRotation, Quaternion handRotation, out Vector3 forearm, out float cost)
+        Quaternion upperRotation, Quaternion handRotation, Quaternion chest, out Vector3 forearm, out float cost)
     {
         forearm = default;
         cost = float.PositiveInfinity;
@@ -40,6 +40,9 @@ public static class ArmReach
 
         var side = Vector3.Normalize(Vector3.Cross(axis, MathF.Abs(axis.Y) < .9f ? Vector3.UnitY : Vector3.UnitX));
         var up = Vector3.Cross(axis, side);
+        // On the character skeleton the chest points up along X and forward along Y.
+        // Use the chest frame so leaning or turning the actor also turns these limits.
+        var chestBack = Quaternion.Inverse(chest);
         var handBack = Quaternion.Inverse(handRotation);
         var upperBack = Quaternion.Inverse(upperRotation);
         for (int step = 0; step < 48; step++)
@@ -48,6 +51,8 @@ public static class ArmReach
             var radial = cos * side + sin * up;
             var arm = axis * along + radial * radius;
             var upperAxis = Vector3.Normalize(target - shoulder - arm);
+            var direction = Vector3.Transform(upperAxis, chestBack);
+            if (direction.Y < -.77f || (direction.X > 0 && direction.Y < -.45f)) continue;
             // Both game arms point along local X and bend about negative Z.
             var hinge = Vector3.Cross(radial, axis);
             var upperTurn = upperBack * Frame(upperAxis, hinge);
@@ -56,7 +61,11 @@ public static class ArmReach
             float bend = 2 * MathF.Asin(MathF.Min(1, MathF.Sqrt(wrist.Y * wrist.Y + wrist.Z * wrist.Z)));
             float shoulderRoll = Twist(upperTurn);
             if (roll > 100 * Degree || bend > 43 * Degree || shoulderRoll > 100 * Degree) continue;
-            float score = 3 * bend * bend + .38f * roll * roll + .45f * shoulderRoll * shoulderRoll
+            // Prefer a low elbow. Raising it behind the back can make the wrist
+            // straight at the cost of an impossible shoulder position.
+            float high = MathF.Max(0, direction.X + .25f);
+            float back = MathF.Max(0, -direction.Y);
+            float score = 3 * high * high + 4 * back * back + 3 * bend * bend + .38f * roll * roll + .45f * shoulderRoll * shoulderRoll
                 + 2 * (1 - upperTurn.W * upperTurn.W);
             if (score >= cost) continue;
             cost = score;
