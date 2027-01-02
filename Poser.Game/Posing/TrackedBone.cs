@@ -38,19 +38,28 @@ internal sealed class TrackedBone(BoneId recorded, Func<ActorId?> actor, SceneSe
         : Pending ? Outcome.Busy(UndoJournal.TargetsPending)
         : Outcome.Fail($"{BoneInfoService.GetDisplayName(recorded.CanonicalName)} is no longer in the scene.");
 
-    /// <summary>A FABRIK or Rope handle that follows a bone keeps that bone's id in the chain's
+    /// <summary>A surface contact or a FABRIK or Rope handle keeps the followed bone in its
     /// settings. Call this when an undo step that stores settings is recorded. The function it
     /// returns puts the followed bone as it is then into the settings the step writes. A bone
     /// that is not found then keeps its recorded id.</summary>
     public static Func<IkChainConfig, IkChainConfig> Handles(
         IActorReplacements replacements, SceneSession scene, params IkChainConfig?[] recorded)
     {
-        var bones = recorded.Select(config => config?.Fabrik?.Handle.Bone).OfType<BoneId>().Distinct()
+        var bones = recorded.Select(config => config?.Surface?.Bones[0].Bone ?? config?.Fabrik?.Handle.Bone)
+            .OfType<BoneId>().Distinct()
             .Select(bone => Track(bone, replacements, scene)).ToArray();
-        return config => config.Fabrik is { Handle.Bone: { } bone } control
-            && bones.FirstOrDefault(tracked => tracked.Recorded == bone) is { } tracked
-            && tracked.Current?.Bone is { } now
-                ? config with { Fabrik = control with { Handle = control.Handle with { Bone = now } } }
-                : config;
+        return config =>
+        {
+            var id = config.Surface?.Bones[0].Bone ?? config.Fabrik?.Handle.Bone;
+            if (id == null || bones.FirstOrDefault(bone => bone.Recorded == id)?.Current?.Bone is not { } now || id == now)
+                return config;
+            if (config.Surface is { } surface)
+                return config with { Surface = surface with
+                {
+                    Bones = surface.Bones.Select(part => part with { Bone = part.Bone.OnActor(now.Skeleton.Actor) }).ToArray(),
+                }};
+            var control = config.Fabrik!;
+            return config with { Fabrik = control with { Handle = control.Handle with { Bone = now } } };
+        };
     }
 }

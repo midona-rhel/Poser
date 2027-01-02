@@ -17,8 +17,8 @@ using Poser.Game.Services;
 
 namespace Poser.Game.Posing;
 
-/// <summary>Capture native state once; all file parsing/skinning works on managed snapshots.</summary>
-public sealed class ActorColliderCapture(
+/// <summary>Read the live actor once. Mesh decoding and skinning use managed snapshots on a worker.</summary>
+public sealed partial class ActorColliderCapture(
     IEntityBindings bindings, IIntegrationResolutionPort integration, IPenumbraPort penumbra, IDataManager data,
     Scene.SceneLifecycleHistory lifecycle, SceneGroups groups, IGPoseService gpose, IPluginLog log,
     Transforms.TransformParenting parenting, GroupSteps groupSteps) : Application.Posing.IActorColliderCapture
@@ -201,6 +201,21 @@ public sealed class ActorColliderCapture(
         var influences = new List<ActorColliderMeshBuilder.BoneWeight[]>();
         var bodyBones = ActorBodyColliderBuilder.BodyBones(snapshot.Joints);
         var omissions = new ActorColliderMeshBuilder.Omissions();
+        ReadModels(snapshot, (bytes, model, bones) =>
+            ActorColliderMeshBuilder.Append(bytes, model.Attributes, model.Shapes,
+                bones, snapshot.World, snapshot.Origin, vertices, indices, bodyBones: bodyBones, skinWeights: influences, omissions: omissions));
+        var omittedRegions = new List<string>();
+        var parts = ActorBodyColliderBuilder.Fit(snapshot.Joints, vertices, indices, influences, omittedRegions);
+        var details = new List<string>();
+        if (omissions.Triangles > 0)
+            details.Add($"Skipped {omissions.Triangles} triangles with unavailable bones: {string.Join(", ", omissions.Bones.Order())}.");
+        if (omittedRegions.Count > 0)
+            details.Add($"No collider fitted for: {string.Join(", ", omittedRegions)}.");
+        return (parts, details.Count > 0 ? "Body colliders have incomplete coverage. " + string.Join(" ", details) : null);
+    }
+
+    private void ReadModels(Snapshot snapshot, Action<byte[], ModelSnapshot, Dictionary<string, Matrix4x4>> append)
+    {
         byte[] ReadFile(string path) => Path.IsPathRooted(path) ? File.ReadAllBytes(path)
             : data.GetFile(path)?.Data ?? throw new IOException("Could not load actor resource: " + path);
         byte[]? pbd = null;
@@ -222,21 +237,12 @@ public sealed class ActorColliderCapture(
                         raceBones.Add(model.Race, bones);
                     }
                 }
-                ActorColliderMeshBuilder.Append(bytes, model.Attributes, model.Shapes,
-                    bones, snapshot.World, snapshot.Origin, vertices, indices, bodyBones: bodyBones, skinWeights: influences, omissions: omissions);
+                append(bytes, model, bones);
             }
             catch (InvalidDataException ex)
             {
                 throw new InvalidDataException($"{Path.GetFileName(model.Path)}: {ex.Message}", ex);
             }
         }
-        var omittedRegions = new List<string>();
-        var parts = ActorBodyColliderBuilder.Fit(snapshot.Joints, vertices, indices, influences, omittedRegions);
-        var details = new List<string>();
-        if (omissions.Triangles > 0)
-            details.Add($"Skipped {omissions.Triangles} triangles with unavailable bones: {string.Join(", ", omissions.Bones.Order())}.");
-        if (omittedRegions.Count > 0)
-            details.Add($"No collider fitted for: {string.Join(", ", omittedRegions)}.");
-        return (parts, details.Count > 0 ? "Body colliders have incomplete coverage. " + string.Join(" ", details) : null);
     }
 }

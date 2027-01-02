@@ -42,7 +42,17 @@ internal sealed class IkChainState
     public (Vector3 Position, Quaternion Rotation)? PendingRetarget;
     /// <summary>The bone the chain follows in Bone mode. <see cref="IkHeldTargets.FindBone"/>
     /// finds it again by name each time, so it survives a redraw of the followed actor.</summary>
-    public BoneId? TargetBone;
+    private BoneId? _targetBone;
+    private Func<ActorId?>? _followedActor;
+    public BoneId? TargetBone => _targetBone is { } bone && _followedActor?.Invoke() is { } actor
+        ? bone.OnActor(actor) : null;
+
+    public void Follow(BoneId? target, Application.Posing.IActorReplacements replacements)
+    {
+        if (target != _targetBone)
+            _followedActor = target is { } bone ? replacements.Track(bone.Skeleton.Actor) : null;
+        _targetBone = target;
+    }
     public SelectionId? TargetEntity;
     public bool PreviewModelSpace;
     /// <summary>The values worked out for the skeleton the chain was last used on.
@@ -96,6 +106,7 @@ internal sealed unsafe partial class IkChainRegistry
     private readonly Poser.Game.Bindings.StableBindingRegistry _bindings;
     private readonly ISkeletonService _skeletonService;
     private readonly IkHeldTargets _held;
+    private readonly Application.Posing.IActorReplacements _replacements;
 
     private readonly Dictionary<BoneKey, IkChainState> _ikChains = new();
     private readonly HashSet<string> _ikImports = new();
@@ -111,6 +122,7 @@ internal sealed unsafe partial class IkChainRegistry
         IKService ikService,
         Poser.Game.Bindings.StableBindingRegistry bindings,
         ISkeletonService skeletonService,
+        Application.Posing.IActorReplacements replacements,
         IkHeldTargets held)
     {
         _stacks = stacks;
@@ -118,6 +130,7 @@ internal sealed unsafe partial class IkChainRegistry
         _bindings = bindings;
         _skeletonService = skeletonService;
         _held = held;
+        _replacements = replacements;
         _held.MovedByChain = MovedByChain;
     }
 
@@ -290,6 +303,8 @@ internal sealed unsafe partial class IkChainRegistry
         // comes back. Undoing the switch-off restores the chain it recorded, as it was.
         if (!config.Enabled && config.Fabrik is { Unseated: false } resting)
             config = config with { Fabrik = resting with { Unseated = true } };
+        if (mode != IkTargetMode.Bone || config.Solver != IkSolver.TwoJoint || !config.Enabled)
+            config = config with { Surface = null };
         state.Config = config.Normalized();
         state.SeatPending = false;
         state.Build.FabrikWaited = false;
@@ -300,7 +315,7 @@ internal sealed unsafe partial class IkChainRegistry
             state.HeldCapture = config.ActorAnchor is { } actorAnchor
                 ? new(actorAnchor.Position, actorAnchor.Rotation,
                     actorAnchor.AuthoredPosition, actorAnchor.AuthoredRotation) : null;
-            state.TargetBone = null;
+            state.Follow(null, _replacements);
             state.TargetEntity = null;
         }
         else if (!config.Enabled)
@@ -311,14 +326,20 @@ internal sealed unsafe partial class IkChainRegistry
         }
         else if (mode == Poser.Domain.Posing.IkTargetMode.World && (fresh || config.WorldAnchor != null))
         {
-            state.TargetBone = null;
+            state.Follow(null, _replacements);
             state.TargetEntity = null;
             state.HeldCapture = config.WorldAnchor ?? _held.CaptureWorld(bone);
             state.SeatPending = config.WorldAnchor?.Unseated ?? state.HeldCapture != null;
         }
         else if (mode == Poser.Domain.Posing.IkTargetMode.Bone)
         {
-            if (state.TargetBone is not { } targetId)
+            if (config.Surface is { } surface)
+            {
+                state.Follow(surface.Bones[0].Bone, _replacements);
+                state.TargetEntity = null;
+                state.HeldCapture = surface.Capture;
+            }
+            else if (state.TargetBone is not { } targetId)
                 state.HeldCapture = null;
             else if (fresh)
             {
@@ -369,11 +390,11 @@ internal sealed unsafe partial class IkChainRegistry
             TryGetChain(endpoint, out state);
         }
         var capture = state!.Config.Enabled ? _held.CaptureBoneOffset(endpoint, target, state) : null;
-        state.TargetBone = targetId;
+        state.Follow(targetId, _replacements);
         state.TargetEntity = null;
         state.Config = state.Config with
         {
-            TargetMode = Poser.Domain.Posing.IkTargetMode.Bone,
+            TargetMode = Poser.Domain.Posing.IkTargetMode.Bone, Surface = null,
         };
         state.HeldCapture = capture;
         state.SeatPending = capture != null;
@@ -412,9 +433,9 @@ internal sealed unsafe partial class IkChainRegistry
         var capture = _held.CaptureEntityOffset(endpoint, target, state!);
         if (capture == null)
             return "The IK endpoint or scene target is not drawn.";
-        state.TargetBone = null;
+        state.Follow(null, _replacements);
         state.TargetEntity = target;
-        state.Config = state.Config with { TargetMode = IkTargetMode.Entity };
+        state.Config = state.Config with { TargetMode = IkTargetMode.Entity, Surface = null };
         state.HeldCapture = state.Config.Enabled ? capture : null;
         state.SeatPending = state.HeldCapture != null;
         if (capture is { Unseated: true }) RetakeEndAnchor(endpoint, state);

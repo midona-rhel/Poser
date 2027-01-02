@@ -507,7 +507,12 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
             (hidden || !IsOpen || _bonePick.Active || _selection.Primary?.Bone != preview ||
              _selection.Selected.Count != 1 || ImGui.IsKeyPressed(ImGuiKey.Escape) || ImGui.IsMouseClicked(ImGuiMouseButton.Right)))
             _presentation.PlantPreview = null;
-        if (_sampling && _presentation.PlantPreview == null) StopPreview();
+        if (_presentation.PlantPreview == null && (_sampling || _placing != null)) StopPreview();
+        else if (_placing is { IsCompletedSuccessfully: true } finished)
+        {
+            _notices.Report(finished.Result, "Plant", refusal: true);
+            StopPreview();
+        }
         if (_bendDrag is { } drag)
         {
             bool cancel = hidden || !IsOpen || !_presentation.ShowLimbHandles
@@ -599,7 +604,7 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
             {
                 io.WantCaptureMouse = true;
                 ImGui.SetNextFrameWantCaptureMouse(true);
-                DrawPlantPreview(drawList, viewportPos, mousePos - viewportPos, endpoint);
+                if (_placing == null) DrawPlantPreview(drawList, viewportPos, mousePos - viewportPos, endpoint);
             }
             return;
         }
@@ -1980,9 +1985,12 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
     }
 
     private float _plantHeight;
+    private System.Threading.CancellationTokenSource? _plantCancel;
+    private System.Threading.Tasks.Task<Domain.Outcome>? _placing;
 
     internal void StartPlant(BoneId endpoint)
     {
+        StopPreview();
         _plantHeight = _ikCommands.PlantHeight(endpoint);
         _presentation.PlantPreview = endpoint;
     }
@@ -1990,6 +1998,10 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
     private void StopPreview()
     {
         _presentation.PlantPreview = null;
+        _plantCancel?.Cancel();
+        _plantCancel?.Dispose();
+        _plantCancel = null;
+        _placing = null;
         if (_sampling) _cameraService.SampleSurface(null);
         _sampling = false;
     }
@@ -2012,10 +2024,12 @@ public partial class SkeletonOverlayWindow : Window, IDisposable
                 _sampling = true;
                 if (_cameraService.SampleSurface(pixel) is not { } hit) return;
                 var target = hit.PlantTarget(root.Position, joint.Position, tip.Position, inverse, _plantHeight);
-                if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !Interactive.Blocked &&
-                    _notices.Report(_ikCommands.Plant(endpoint, target), "Plant", refusal: true))
+                if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !Interactive.Blocked)
                 {
-                    StopPreview();
+                    _plantCancel = new();
+                    _placing = _ikCommands.Plant(endpoint, _cameraService.GetCameraPosition(), hit.Point, target, _plantCancel.Token);
+                    _cameraService.SampleSurface(null);
+                    _sampling = false;
                     return;
                 }
                 var color = target != null ? ActiveTheme.Accent : ActiveTheme.Warning;

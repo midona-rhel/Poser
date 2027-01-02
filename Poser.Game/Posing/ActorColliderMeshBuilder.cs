@@ -20,7 +20,8 @@ internal static class ActorColliderMeshBuilder
     internal static void Append(byte[] bytes, uint attributes, uint shapes,
         IReadOnlyDictionary<string, Matrix4x4> bones, Matrix4x4 world, Vector3 origin,
         List<Vector3> vertices, List<int> indices, List<string?>? influences = null,
-        IReadOnlySet<string>? bodyBones = null, List<BoneWeight[]>? skinWeights = null, Omissions? omissions = null)
+        IReadOnlySet<string>? bodyBones = null, List<BoneWeight[]>? skinWeights = null, Omissions? omissions = null,
+        List<Vector3>? bindPositions = null)
     {
         var file = Read(bytes);
         Span<float> weightValues = stackalloc float[8];
@@ -56,6 +57,7 @@ internal static class ActorColliderMeshBuilder
             {
                 var p = ReadElement(bytes, file, mesh, positions[0], v);
                 Vector3 position = new(p.X, p.Y, p.Z);
+                bindPositions?.Add(position);
                 Vector3 posed = default;
                 float total = 0;
                 float strongest = 0;

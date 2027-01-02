@@ -9,12 +9,14 @@ namespace Poser.Application.Posing;
 
 /// <summary>The Inspector and quick actions use the same IK targets and bake queue.</summary>
 public sealed class IkCommands(SceneSession scene, IIkConfigurationPort port, IIkBake bake,
-    Presentation.IReferenceSkeletonReadPort reference)
+    Presentation.IReferenceSkeletonReadPort reference, IActorColliderCapture bodies,
+    Integration.IIntegrationResolutionPort integration)
 {
     public bool CanPlant(TransformTargetId target) =>
         !bake.IsPending && target.Bone is { Slot: PoseSlot.Character } bone &&
         IkChains.ForEndpoint(bone.CanonicalName) != null &&
-        port.Get(target) is { Solver: IkSolver.TwoJoint, TargetMode: IkTargetMode.Actor or IkTargetMode.World } &&
+        port.Get(target) is { Solver: IkSolver.TwoJoint } config &&
+        (config.TargetMode is IkTargetMode.Actor or IkTargetMode.World || config.Surface != null) &&
         port.IsTwoJointAvailable(target);
 
     // Measure the standing ankle once when aiming starts. Its current height can include a raised leg.
@@ -22,21 +24,41 @@ public sealed class IkCommands(SceneSession scene, IIkConfigurationPort port, II
         IkChains.ForEndpoint(endpoint.CanonicalName) is { IsArm: false } &&
         reference.Read(endpoint.Skeleton).TryGetValue(endpoint, out var ankle) ? ankle.Y : 0;
 
-    public Outcome Plant(BoneId endpoint, Vector3? point)
+    public async Task<Outcome> Plant(BoneId endpoint, Vector3 camera, Vector3 hit, Vector3? point, CancellationToken cancel)
     {
         if (point == null) return Outcome.Fail("Choose a point within reach.");
         var target = TransformTargetId.ForBone(endpoint);
-        if (scene.Selection.Primary?.Bone != endpoint || port.Get(target) is not { } config ||
-            !CanPlant(target) || port.CaptureWorldTarget(endpoint) is not { } anchor)
+        if (!CanPlant(target) || port.Get(target) is not { } config || port.CaptureWorldTarget(endpoint) is not { } anchor)
             return Outcome.Fail("Select a hand or foot with Two Joint and an Actor or World target.");
 
-        // Supply the clicked point on the first solve. Capturing it again would pin the old pose.
-        return port.Set(target, config with
+        var desired = anchor with { Target = point.Value };
+        var actors = scene.Snapshot.Actors.Where(actor => !actor.IsHidden && actor.CharacterSkeleton != null)
+            .Select(actor => actor.Id).ToArray();
+        try
         {
-            Enabled = true,
-            TargetMode = IkTargetMode.World,
-            WorldAnchor = anchor with { Target = point.Value },
-        });
+            var surface = await bodies.PickAsync(actors, endpoint, camera, hit, desired);
+            return await integration.OnFrameworkThread(() =>
+            {
+                if (cancel.IsCancellationRequested || scene.Selection.Primary?.Bone != endpoint)
+                    return Outcome.Ok();
+                if (port.Get(target) != config || !CanPlant(target))
+                    return Outcome.Fail("IK changed while placing the limb.");
+                if (surface != null && scene.Snapshot.FindActor(surface.Bones[0].Bone.Skeleton.Actor)?.CharacterSkeleton?.Id
+                    != surface.Bones[0].Bone.Skeleton)
+                    return Outcome.Fail("The actor changed. Choose the surface again.");
+                return port.Set(target, config with
+                {
+                    Enabled = true,
+                    TargetMode = surface == null ? IkTargetMode.World : IkTargetMode.Bone,
+                    Surface = surface,
+                    WorldAnchor = surface == null ? desired : null,
+                });
+            });
+        }
+        catch (Exception)
+        {
+            return Outcome.Fail("Could not read the actor surface.");
+        }
     }
 
     public IReadOnlyList<TransformTargetId> Endpoints(ActorId owner)
