@@ -53,9 +53,14 @@ public static class ArmReach
         var chestBack = Quaternion.Inverse(chest);
         var handBack = Quaternion.Inverse(handRotation);
         var upperBack = Quaternion.Inverse(upperRotation);
-        for (int step = 0; step < 48; step++)
+        // Keep the full circle for difficult reaches. Between the two nearest
+        // samples, a slide also tries smaller turns on either side of the last fit.
+        ReadOnlySpan<float> nearby = [-6, -4.5f, -3, -1.5f, 1.5f, 3, 4.5f, 6];
+        int samples = previousForearm == null ? 48 : 48 + nearby.Length;
+        for (int step = 0; step < samples; step++)
         {
-            var (sin, cos) = MathF.SinCos(step * (MathF.Tau / 48));
+            float angle = step < 48 ? step * (MathF.Tau / 48) : nearby[step - 48] * Degree;
+            var (sin, cos) = MathF.SinCos(angle);
             var radial = cos * side + sin * up;
             var arm = axis * along + radial * radius;
             var upperAxis = Vector3.Normalize(target - shoulder - arm);

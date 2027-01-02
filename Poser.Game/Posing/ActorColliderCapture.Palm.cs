@@ -74,17 +74,17 @@ public sealed partial class ActorColliderCapture
         public void SelectPatch(List<(Vector3 A, Vector3 B, Vector3 C)> patch, Vector3 normal, Quaternion anchor)
         {
             // Estimate the slope across the whole palm.
-            // Weight by area and taper toward the edge of the palm. Ignore the far
-            // side of the limb and orient both sides of clothing toward the contact.
+            // Weight by projected area and taper toward the edge of the palm.
             var sum = Vector3.Zero;
             foreach (var (a, b, c) in patch)
             {
                 var centre = (a + b + c) / 3;
                 float weight = 1 - centre.LengthSquared() / (width * width);
-                if (weight <= 0 || MathF.Abs(Vector3.Dot(centre, normal)) > width * .4f) continue;
+                if (weight <= 0) continue;
                 var area = Vector3.Cross(b - a, c - a);
-                if (Vector3.Dot(area, normal) < 0) area = -area;
-                sum += area * (weight * weight);
+                float size = area.Length();
+                if (size == 0) continue;
+                sum += area * (weight * weight * Vector3.Dot(area, normal) / size);
             }
             _normal = sum.LengthSquared() > 1e-12f ? Vector3.Normalize(sum) : normal;
             _anchor = anchor;
@@ -147,8 +147,8 @@ public sealed partial class ActorColliderCapture
             }
 
             // A small pointer movement should not spin the wrist across a seam.
-            // Allow one tilt step plus the angle swept around half a palm width.
-            float turnLimit = MathF.Min(MathF.PI / 4, MathF.PI / 36 + 2 * Vector3.Distance(hit, _lastHit) / width);
+            // Allow a degree of tilt plus the angle swept around half a palm width.
+            float turnLimit = MathF.Min(MathF.PI / 4, MathF.PI / 180 + 2 * Vector3.Distance(hit, _lastHit) / width);
             float minDot = MathF.Cos(turnLimit / 2);
             if (_lastTurn is { } previous)
             {
