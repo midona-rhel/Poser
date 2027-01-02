@@ -10,7 +10,7 @@ Turn on **Limb handles** under **Actor**. Circles mark wrists and rounded square
 
 Click a handle to select its bone. Turn on **Live IK** for that limb or use **Enable all**, then drag a handle to move it in the camera plane. Press Escape during a drag to cancel. Release to finish one undo step. To rotate a forearm or shin directly, turn off **Live IK** or use **Bake** first. Hiding the handles leaves IK and Bake available.
 
-When you reach with a hand using **Two Joint**, the clavicle follows the reach, including when you move the hand behind the back. The Shoulder bone shares the turn between the clavicle and the upper arm. With **Keep rotation** on, the wrist bone shares the turn between the forearm and hand. **Bake** keeps the clavicle, shoulder and wrist positions and rotations.
+When you reach with a hand using **Two Joint**, the clavicle follows the reach, including when you move the hand behind the back. Shoulder follows Arm as it bends and takes half its twist relative to the clavicle. With **Keep rotation** on, Wrist follows Forearm and takes half the twist of Hand. Bending Hand leaves Wrist aligned with Forearm. **Bake** keeps the clavicle, shoulder and wrist positions and rotations.
 
 With **Two Joint** and **Live IK** on, select a wrist or ankle to show a diamond beside the elbow or knee. Drag the diamond to adjust **Swivel**. For example, to turn a knee outward, select its ankle and drag the diamond toward the outside of the leg. The foot stays in place. If the leg is straight, bend it slightly to see the direction.
 
