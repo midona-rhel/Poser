@@ -65,7 +65,8 @@ public unsafe class BonePosingService : IBonePosingService
         IGameInteropProvider hooking,
         ISigScanner scanner,
         Poser.Game.Posing.GazePoseFrames gazeFrames,
-        Poser.Application.Integration.IntegrationOwnership bodyProfiles)
+        Poser.Application.Integration.IntegrationOwnership bodyProfiles,
+        Poser.Application.Posing.IActorReplacements replacements)
     {
         _log = log;
         _framework = framework;
@@ -81,7 +82,7 @@ public unsafe class BonePosingService : IBonePosingService
                 ? read.Value : null);
         var unposed = new UnposedSkeletons();
         _ik = new IkChainRegistry(
-            _stacks, ikService, bindings, skeletonService,
+            _stacks, ikService, bindings, skeletonService, replacements,
             new IkHeldTargets(_stacks, bindings, _customizePlus, skeletonService, unposed));
 
         _apply = new BoneApplyPass(

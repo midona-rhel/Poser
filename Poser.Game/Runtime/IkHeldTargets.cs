@@ -164,8 +164,9 @@ internal sealed unsafe class IkHeldTargets
                     worldPosition = Vector3.Zero;
                     foreach (var part in surface.Bones)
                     {
-                        var partFrame = part.Bone == targetId ? anchor :
-                            FindBone(part.Bone) is { } bone ? ReadFollowed(endpoint, bone, pose != null) : null;
+                        var id = part.Bone.OnActor(targetId.Skeleton.Actor);
+                        var partFrame = id == targetId ? anchor :
+                            FindBone(id) is { } bone ? ReadFollowed(endpoint, bone, pose != null) : null;
                         if (partFrame == null) return null;
                         worldPosition += Vector3.Transform(part.Local, partFrame.Value.ToMatrix()) * part.Weight;
                     }
