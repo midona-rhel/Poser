@@ -70,14 +70,18 @@ public sealed partial class ActorColliderCapture
             {
                 // Capture only the bone frames used by this model. No native object
                 // crosses into the worker that tests the triangles.
+                if (bindings.ResolveSkeleton(first.Contact!.Bones[0].Bone.Skeleton) is not { IsValid: true } skeleton)
+                    return default;
                 var frames = new Dictionary<string, (BoneId Id, PoseTransform Frame)>(names.Length);
                 foreach (var name in names)
                 {
                     var id = target.Frames[name].Id;
-                    if (bindings.Resolve(id).Value is not { } bone ||
+                    if (skeleton.GetBone(id.PartialId, id.BoneIndex) is not { } bone ||
                         Entities.BoneWorld.ReadCurrent(bone) is not { } frame) return default;
                     frames.Add(name, (id, new(frame.Position, frame.Rotation, frame.Scale)));
                 }
+                // The render projection can have reversed depth. Orient the ray toward the actor.
+                if (Vector3.Dot(direction, hit - origin) < 0) direction = -direction;
                 return await Task.Run(() =>
                 {
                     var live = target with { Frames = frames };
