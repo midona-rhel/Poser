@@ -101,6 +101,7 @@ public unsafe class IKService : IDisposable
             return;
         }
 
+        Quaternion? wristOffset = null;
         if (request.Config.Solver == IkSolver.Ccd)
             SolveCcd(pose, endpoint, request);
         else if (request.Config.Solver is IkSolver.Fabrik or IkSolver.Rope)
@@ -108,6 +109,13 @@ public unsafe class IKService : IDisposable
         else if (request.Chain.TwoJointAvailable)
         {
             var chain = request.Chain;
+            // Preserve the wrist's existing offset from the halfway rotation so
+            // enabling IK without moving the hand leaves the original pose intact.
+            if (request.Config.EnforceEndRotation && chain.Wrist >= 0 &&
+                ReadModelSpace(pose, chain.SecondJoint, out _, out var lower) &&
+                ReadModelSpace(pose, chain.EndBone, out _, out var end) &&
+                ReadModelSpace(pose, chain.Wrist, out _, out var original))
+                wristOffset = Quaternion.Inverse(Quaternion.Slerp(lower, end, .5f)) * original;
             if (chain.Clavicle >= 0 &&
                 ReadModelSpace(pose, chain.Clavicle, out var pivot, out var collar) &&
                 ReadModelSpace(pose, chain.FirstJoint, out var shoulder, out _) &&
@@ -131,12 +139,12 @@ public unsafe class IKService : IDisposable
 
         // Wrist and Hand are siblings. The game's wrist weights need the intermediate
         // rotation even when IK holds the hand still as the forearm turns.
-        if (request.Config is { Solver: IkSolver.TwoJoint, EnforceEndRotation: true } &&
-            request.Chain.Wrist >= 0 &&
+        if (wristOffset is { } offset &&
             ReadModelSpace(pose, request.Chain.SecondJoint, out _, out var forearm) &&
             ReadModelSpace(pose, request.Chain.EndBone, out _, out var palm) &&
             ReadModelSpace(pose, request.Chain.Wrist, out var wrist, out _))
-            WriteModelSpace(pose, request.Chain.Wrist, wrist, Quaternion.Slerp(forearm, palm, .5f));
+            WriteModelSpace(pose, request.Chain.Wrist, wrist,
+                Quaternion.Normalize(Quaternion.Slerp(forearm, palm, .5f) * offset));
     }
 
     // ── model-space access shared by the managed passes ─────────────────

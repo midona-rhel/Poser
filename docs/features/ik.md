@@ -10,6 +10,8 @@ Turn on **Limb handles** under **Actor**. Circles mark wrists and rounded square
 
 Click a handle to select its bone. Turn on **Live IK** for that limb or use **Enable all**, then drag a handle to move it in the camera plane. Press Escape during a drag to cancel. Release to finish one undo step. To rotate a forearm or shin directly, turn off **Live IK** or use **Bake** first. Hiding the handles leaves IK and Bake available.
 
+When you reach with a hand using **Two Joint**, the clavicle turns with larger movements. Small adjustments leave it still. With **Keep rotation** on, the wrist bone shares the turn between the forearm and hand. **Bake** keeps the clavicle and wrist positions and rotations.
+
 With **Two Joint** and **Live IK** on, select a wrist or ankle to show a diamond beside the elbow or knee. Drag the diamond to adjust **Swivel**. For example, to turn a knee outward, select its ankle and drag the diamond toward the outside of the leg. The foot stays in place. If the leg is straight, bend it slightly to see the direction.
 
 ## Plant
@@ -18,7 +20,7 @@ Select a hand or foot and click **Plant** in the top toolbar. It is available fo
 
 If no triangle matches, **Target** shows **World**. The joint stays at the same spot in the scene while it remains within reach. Switch **Target** to **Actor** to release it.
 
-An amber ring means the point is out of reach. The ring disappears over the sky and at unclear edges. Right-click or press Escape to cancel. When planting a hand, Poser turns the palm toward the surface and uses the hand or glove mesh to check clearance. The fingers keep their current curl. Poser turns the elbow to line up the forearm with the palm before adding **Swivel**. If the wrist would fold back or the forearm would cross the surface near the contact, choose a point on the nearer side. Poser fits the hand when you click and follows the surface as the actor moves. If the surface changes shape enough to clip the fingers, use **Plant** again.
+An amber ring means the point is out of reach. The ring disappears over the sky and at unclear edges. Right-click or press Escape to cancel. When planting a hand, Poser turns the palm toward the surface and uses the hand or glove mesh to check clearance. The fingers keep their current curl. Poser tries different finger directions and elbow positions. It checks wrist bend, arm twist and how far the upper arm reaches behind the chest. If no pose fits, choose a nearer point or turn the actor toward the surface. These checks apply when you click. Changing **Swivel** or moving the other actor can push the arm beyond those limits. Poser fits the hand when you click and follows the surface as the actor moves. If the surface changes shape enough to clip the fingers, use **Plant** again.
 
 On scenery, the palm rests against the plane shown by the ring. The ankle stays above the surface by its height in the reference pose. Shoes can require a manual adjustment.
 
