@@ -128,7 +128,7 @@ public static class KeybindRegistry
         new("Previous tab", GroupWindows, "Move to the previous inspector tab"),
 
         new(BakeIk, GroupPose, "Bake the selected live IK endpoints or all live chains on the selected actor"),
-        new(Plant, GroupPose, "Click a blue ring to pin a hand or foot. Esc cancels."),
+        new(Plant, GroupPose, "Plant the selected hand or foot on a surface."),
         new(EnableIk, GroupPose, "Enable live IK on the selected chain end"),
         new(Light, GroupScene, "Activate or deactivate the selected light"),
         new(Shadows, GroupScene, "Switch dynamic shadows on or off for the selected light"),

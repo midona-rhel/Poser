@@ -14,7 +14,7 @@ With **Two Joint** and **Live IK** on, select a wrist or ankle to show a diamond
 
 ## Plant
 
-Select a hand or foot and click the **Plant** pin in the top toolbar. It is available for **Two Joint** with **Target** set to **Actor** or **World**. Click the blue ring to place the hand or foot. This turns on **Live IK** and sets **Target** to **World** in one undo step. Move the actor and the joint stays at that point while it remains within reach. Switch **Target** to **Actor** to release it.
+Select a hand or foot and click **Plant** in the top toolbar. It is available for **Two Joint** with **Target** set to **Actor** or **World**. Click a surface to plant the hand or foot there. This turns on **Live IK** and sets **Target** to **World** in one undo step. Move the actor and the joint stays at that point while it remains within reach. Switch **Target** to **Actor** to release it.
 
 An amber ring means the point is out of reach. The ring disappears over the sky and at unclear edges. Right-click or press Escape to cancel. The ring shows the surface slope. Plant keeps the current rotation setting. The wrist goes to the centre dot. The ankle stays above the surface by its height in the reference pose. Shoes and hand thickness can require a manual adjustment.
 
