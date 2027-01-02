@@ -1541,16 +1541,6 @@ public partial class PoseInspectorPane : IDisposable
         });
 
         bool twoJointAvailable = _ikPort.IsTwoJointAvailable(ikTarget);
-        if (twoJointAvailable && boneId.Slot == PoseSlot.Character && _selection.Primary?.Bone == boneId)
-        {
-            bool available = IkCommands.CanPlant(config);
-            if (available) _overlayPresentation.PlantControlFrame = ImGui.GetFrameCount();
-            form.Switch("Plant", _overlayPresentation.PlantPreview == boneId,
-                active => _overlayPresentation.PlantPreview = active ? boneId : null,
-                help: available ? "Click a blue ring to pin in place. Esc cancels."
-                    : "Choose Two Joint and set Target to Actor or World.",
-                disabled: !available);
-        }
         var solverItems = twoJointAvailable
             ? TwoJointSolverItems : CcdSolverItems;
         // On an arm or leg the list starts with Two Joint. Elsewhere it starts

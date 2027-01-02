@@ -30,6 +30,7 @@ public sealed class ActionContext(SceneSession scene, ICameraControl cameras,
     private IReadOnlyList<TransformTargetId>? _targets;
     private IReadOnlyList<TransformTargetId> BakeTargets =>
         _targets ??= Actor is { } actor ? ik.BakeTargets(actor) : [];
+    public BoneId? PlantEndpoint => Endpoint is { } id && ik.CanPlant(id) ? id.Bone : null;
     private TransformTargetId? Endpoint => scene.Selection.Selected.Count == 1 && scene.Selection.Primary?.Bone is { } bone
         ? TransformTargetId.ForBone(bone) : null;
 
@@ -81,6 +82,7 @@ public sealed class ActionContext(SceneSession scene, ICameraControl cameras,
     public bool Allows(KeybindAction action) => action.Id switch
     {
         KeybindRegistry.BakeIk => BakeTargets.Count > 0,
+        KeybindRegistry.Plant => PlantEndpoint != null,
         KeybindRegistry.EnableIk => Endpoint is { } endpoint && ik.CanEnable(endpoint),
         KeybindRegistry.Light or KeybindRegistry.Shadows or KeybindRegistry.Reflections =>
             _light.Value is { Available: true },

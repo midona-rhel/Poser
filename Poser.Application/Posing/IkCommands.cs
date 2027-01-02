@@ -1,4 +1,5 @@
 using Poser.Application.Scene;
+using System.Numerics;
 using Poser.Domain;
 using Poser.Domain.Identity;
 using Poser.Domain.Posing;
@@ -7,17 +8,26 @@ using Poser.Domain.Scene;
 namespace Poser.Application.Posing;
 
 /// <summary>The Inspector and quick actions use the same IK targets and bake queue.</summary>
-public sealed class IkCommands(SceneSession scene, IIkConfigurationPort port, IIkBake bake)
+public sealed class IkCommands(SceneSession scene, IIkConfigurationPort port, IIkBake bake,
+    Presentation.IReferenceSkeletonReadPort reference)
 {
-    public static bool CanPlant(IkChainConfig config) =>
-        config.Solver == IkSolver.TwoJoint && config.TargetMode is IkTargetMode.Actor or IkTargetMode.World;
+    public bool CanPlant(TransformTargetId target) =>
+        !bake.IsPending && target.Bone is { Slot: PoseSlot.Character } bone &&
+        IkChains.ForEndpoint(bone.CanonicalName) != null &&
+        port.Get(target) is { Solver: IkSolver.TwoJoint, TargetMode: IkTargetMode.Actor or IkTargetMode.World } &&
+        port.IsTwoJointAvailable(target);
 
-    public Outcome Plant(BoneId endpoint, Viewport.SurfaceContact contact, bool reachable)
+    // Measure the standing ankle once when aiming starts. Its current height can include a raised leg.
+    public float PlantHeight(BoneId endpoint) =>
+        IkChains.ForEndpoint(endpoint.CanonicalName) is { IsArm: false } &&
+        reference.Read(endpoint.Skeleton).TryGetValue(endpoint, out var ankle) ? ankle.Y : 0;
+
+    public Outcome Plant(BoneId endpoint, Vector3? point)
     {
-        if (!reachable) return Outcome.Fail("Choose a point within reach.");
+        if (point == null) return Outcome.Fail("Choose a point within reach.");
         var target = TransformTargetId.ForBone(endpoint);
         if (scene.Selection.Primary?.Bone != endpoint || port.Get(target) is not { } config ||
-            !CanPlant(config) || port.CaptureWorldTarget(endpoint) is not { } anchor)
+            !CanPlant(target) || port.CaptureWorldTarget(endpoint) is not { } anchor)
             return Outcome.Fail("Select a hand or foot with Two Joint and an Actor or World target.");
 
         // Supply the clicked point on the first solve. Capturing it again would pin the old pose.
@@ -25,7 +35,7 @@ public sealed class IkCommands(SceneSession scene, IIkConfigurationPort port, II
         {
             Enabled = true,
             TargetMode = IkTargetMode.World,
-            WorldAnchor = anchor with { Target = contact.Point },
+            WorldAnchor = anchor with { Target = point.Value },
         });
     }
 

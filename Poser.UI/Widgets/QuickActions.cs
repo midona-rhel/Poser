@@ -290,6 +290,7 @@ internal sealed class QuickActions(ICameraControl cameras, UserNotices notices)
         KeybindRegistry.Shadows => ("Shadows", TablerIcon.Moon),
         KeybindRegistry.Reflections => ("Reflections", TablerIcon.SelectMirror),
         KeybindRegistry.BakeIk => ("Bake IK", TablerIcon.BakeIk),
+        KeybindRegistry.Plant => ("Plant", TablerIcon.Pin),
         KeybindRegistry.EnableIk => ("Enable IK", TablerIcon.Armature),
         "Translate mode" => ("Move", TablerIcon.ArrowsMove),
         "Rotate mode" => ("Rotate", TablerIcon.Rotate),

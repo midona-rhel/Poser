@@ -353,6 +353,7 @@ public sealed class UIManager : IUIManager
             ["Paste pose"] = c => _poseFileSection.ImportFromClipboard(c.Actor!.Value),
             [KeybindRegistry.GeneratePhysics] = c =>
                 _colliders.Create(c.Actor!.Value, KeybindRegistry.GeneratePhysics),
+            [KeybindRegistry.Plant] = c => _windows.SkeletonOverlay.StartPlant(c.PlantEndpoint!.Value),
             [KeybindRegistry.Dolly] = c => _quick.OpenDolly(c.Live!.Id),
             [KeybindRegistry.Center] = c => _cameraPane.CenterOnActor(c.Actor!.Value),
             ["Translate mode"] =

@@ -18,10 +18,11 @@ public readonly record struct SurfaceContact(Vector3 Point, Vector3 Normal, floa
         return new(center, normal, width / 2);
     }
 
-    public bool WithinReach(Vector3 root, Vector3 joint, Vector3 tip, Matrix4x4 inverseModel)
+    public Vector3? PlantTarget(Vector3 root, Vector3 joint, Vector3 tip, Matrix4x4 inverseModel, float height)
     {
+        var target = Point + Normal * (height / Vector3.TransformNormal(Normal, inverseModel).Length());
         float a = Vector3.Distance(root, joint), b = Vector3.Distance(joint, tip);
-        float distance = Vector3.Distance(root, Vector3.Transform(Point, inverseModel));
-        return distance >= MathF.Abs(a - b) && distance <= a + b;
+        float distance = Vector3.Distance(root, Vector3.Transform(target, inverseModel));
+        return distance >= MathF.Abs(a - b) && distance <= a + b ? target : null;
     }
 }

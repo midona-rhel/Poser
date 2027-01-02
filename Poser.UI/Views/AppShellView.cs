@@ -575,7 +575,7 @@ public static class AppShellView
     [
         ("Camera", [KeybindRegistry.Dolly, KeybindRegistry.Portrait, KeybindRegistry.Center]),
         ("Actor", [KeybindRegistry.Playback, KeybindRegistry.GeneratePhysics]),
-        ("IK", [KeybindRegistry.EnableIk, KeybindRegistry.BakeIk]),
+        ("IK", [KeybindRegistry.Plant, KeybindRegistry.EnableIk, KeybindRegistry.BakeIk]),
         ("Light", [KeybindRegistry.Light, KeybindRegistry.Shadows, KeybindRegistry.Reflections]),
         ("Scene", [KeybindRegistry.Physics]),
     ];
