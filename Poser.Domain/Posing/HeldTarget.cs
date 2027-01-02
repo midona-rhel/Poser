@@ -14,6 +14,6 @@ public readonly record struct HeldTarget(
 
 /// <summary>Each bone moves its share of the clicked point. The strongest bone comes first
 /// and sets the orientation used by the existing Bone target.</summary>
-public readonly record struct SurfaceBone(Identity.BoneId Bone, Vector3 Local, float Weight);
+public readonly record struct SurfaceBone(Identity.BoneId Bone, Vector3 Local, float Weight, Vector3 LocalNormal);
 
 public sealed record SurfaceAnchor(HeldTarget Capture, SurfaceBone[] Bones);

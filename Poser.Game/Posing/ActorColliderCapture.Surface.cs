@@ -24,7 +24,7 @@ public sealed partial class ActorColliderCapture
                 {
                     var body = Capture(actor);
                     var point = hit - body.Origin;
-                    if (body.Joints.Values.Any(j => Vector3.DistanceSquared(j.Position, point) < 1))
+                    if (actor == endpoint.Skeleton.Actor || body.Joints.Values.Any(j => Vector3.DistanceSquared(j.Position, point) < 1))
                         bodies.Add(body);
                 }
                 catch (InvalidOperationException ex) { log.Debug(ex, "Plant could not read an actor."); }
@@ -35,7 +35,9 @@ public sealed partial class ActorColliderCapture
         {
             SurfaceAnchor? best = null;
             float error = DepthTolerance;
-            foreach (var body in snapshots)
+            var hand = snapshots.FirstOrDefault(b => b.Frames.TryGetValue(endpoint.CanonicalName, out var end) && end.Id == endpoint);
+            var palm = hand == null ? null : Palm.Measure(hand, endpoint);
+            foreach (var body in snapshots.OrderByDescending(body => body == hand))
             {
                 ReadModels(body, (bytes, model, bones) =>
                 {
@@ -46,39 +48,36 @@ public sealed partial class ActorColliderCapture
                     ActorColliderMeshBuilder.Append(bytes, model.Attributes, model.Shapes, bones,
                         body.World, body.Origin, vertices, indices, skinWeights: weights,
                         omissions: new(), bindPositions: bind);
+                    if (body == hand && palm != null)
+                        palm.AddHandMesh(body, vertices, indices, weights, endpoint);
                     var ray = Vector3.Normalize(hit - camera);
                     for (int i = 0; i < indices.Count; i += 3)
                     {
                         int a = indices[i], b = indices[i + 1], c = indices[i + 2];
                         var edge = vertices[b] - vertices[a];
                         var other = vertices[c] - vertices[a];
-                        var across = Vector3.Cross(ray, other);
-                        float det = Vector3.Dot(edge, across);
-                        if (det == 0) continue;
-                        var offset = hit - body.Origin - vertices[a];
-                        float u = Vector3.Dot(offset, across) / det;
-                        if (u < 0 || u > 1) continue;
-                        var cross = Vector3.Cross(offset, edge);
-                        float v = Vector3.Dot(ray, cross) / det;
-                        if (v < 0 || u + v > 1) continue;
-                        float depth = Vector3.Dot(other, cross) / det;
+                        if (!RayDepth(hit - body.Origin, ray, vertices[a], edge, other,
+                                out float depth, out float u, out float v)) continue;
                         if (MathF.Abs(depth) >= error) continue;
-                        var contact = Bind(body, bones, bind, weights, endpoint, desired,
+                        var normal = Vector3.Normalize(Vector3.Cross(edge, other));
+                        if (Vector3.Dot(ray, normal) > 0) normal = -normal;
+                        var contact = Bind(body, bones, bind, weights, endpoint, desired, normal,
                             desired.Target - hit - ray * depth, a, b, c, u, v);
                         if (contact == null) continue;
+                        palm?.ReadPatch(body, vertices, indices, hit, normal, contact.Bones[0].Bone);
                         best = contact;
                         error = MathF.Abs(depth);
                     }
                 });
             }
-            return best;
+            return best != null && palm != null ? palm.Place(best) : best;
         });
     }
 
     // Combine the three vertex weights per bone once. Later frames need only these local points.
     private static SurfaceAnchor? Bind(Snapshot body, Dictionary<string, Matrix4x4> bones,
         List<Vector3> bind, List<ActorColliderMeshBuilder.BoneWeight[]> weights,
-        BoneId endpoint, HeldTarget desired, Vector3 correction, int a, int b, int c, float u, float v)
+        BoneId endpoint, HeldTarget desired, Vector3 normal, Vector3 correction, int a, int b, int c, float u, float v)
     {
         var parts = new Dictionary<string, (Vector3 Sum, float Weight)>();
         var chain = IkChains.ForEndpoint(endpoint.CanonicalName)!;
@@ -105,7 +104,8 @@ public sealed partial class ActorColliderCapture
         {
             var (bone, pose) = body.Frames[name];
             if (!Matrix4x4.Invert(Transform.FromPose(pose).ToMatrix(), out var inverse)) return null;
-            result[i++] = new(bone, Vector3.Transform(part.Sum / part.Weight, inverse), part.Weight);
+            result[i++] = new(bone, Vector3.Transform(part.Sum / part.Weight, inverse), part.Weight,
+                Vector3.Transform(normal, Quaternion.Inverse(pose.Rotation)));
         }
         var rotation = body.Frames[result[0].Bone.CanonicalName].Frame.Rotation;
         return new(desired with { Target = Vector3.Zero, Rotation = Quaternion.Inverse(rotation) * desired.Rotation }, result);

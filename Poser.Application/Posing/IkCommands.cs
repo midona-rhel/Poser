@@ -51,6 +51,8 @@ public sealed class IkCommands(SceneSession scene, IIkConfigurationPort port, II
                     Enabled = true,
                     TargetMode = surface == null ? IkTargetMode.World : IkTargetMode.Bone,
                     Surface = surface,
+                    EnforceEndRotation = surface != null || config.EnforceEndRotation,
+                    EndAnchor = surface != null ? null : config.EndAnchor,
                     WorldAnchor = surface == null ? desired : null,
                 });
             });

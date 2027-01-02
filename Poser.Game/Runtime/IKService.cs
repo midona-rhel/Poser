@@ -144,7 +144,7 @@ public unsafe class IKService : IDisposable
         entry->Rotation = *(hkQuaternionf*)(&rotation);
     }
 
-    private static Quaternion FromTo(Vector3 from, Vector3 to)
+    internal static Quaternion FromTo(Vector3 from, Vector3 to)
     {
         float fl = from.Length(), tl = to.Length();
         if (fl < 1e-6f || tl < 1e-6f)
