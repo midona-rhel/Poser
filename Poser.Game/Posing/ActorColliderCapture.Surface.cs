@@ -53,6 +53,14 @@ public sealed partial class ActorColliderCapture
 
             var ray = Vector3.Normalize(hit - camera);
             var first = Pick(meshes, endpoint, camera, ray, desired, hit, Vector3.Zero, out bool covered);
+            if (first.Body == null && covered && previous == null && palm != null)
+            {
+                // A hand held in World has no previous actor to resume. Look just
+                // behind the moving hand, never past an ordinary depth hit.
+                var behind = Pick(meshes, endpoint, hit, ray, desired, null, Vector3.Zero, out _);
+                if (behind.Body != null && Vector3.Distance(hit, behind.Point) <= palm.Length)
+                    first = behind;
+            }
             var target = first.Body;
             // Pressing the planted limb itself starts a new slide on its previous
             // actor. A wall or another visible object still wins a normal click.
