@@ -749,8 +749,13 @@ internal sealed unsafe class BoneApplyPass : IDisposable
         bool holdRotation = ik.Config.HoldsEndRotation;
         var heldRotation = holdRotation
             ? shift.Posed(HeldEndRotation(ik, held.Rotation, authored.Rotation)) : currentRotation;
+        // The pose stack already applied the hand edit. Measure wrist movement from
+        // the rotation at capture so a manual hand turn also reaches the wrist.
+        Quaternion? handBeforeEdit = ik.Build.Chain.Wrist >= 0 && ik.HeldCapture is { } capture
+            ? Quaternion.Normalize(currentRotation * Quaternion.Inverse(authored.Rotation) * capture.RotationDelta)
+            : null;
         _ikService.Solve(bone, new Poser.Domain.Posing.IkSolveRequest(
-            target, heldRotation, ik.Config, ik.Build.Chain));
+            target, heldRotation, ik.Config, ik.Build.Chain), handBeforeEdit);
         if (!ik.Config.EnforceConstraints)
         {
             var modelSpace = pose->AccessBoneModelSpace(boneIdx, hkaPose.PropagateOrNot.Propagate);

@@ -89,7 +89,7 @@ public unsafe class IKService : IDisposable
     /// initialization or pose resolution is unavailable. The pose comes from the
     /// endpoint's own slot skeleton, keeping raw pointers out of the public API.
     /// </summary>
-    public void Solve(IBone endpoint, in IkSolveRequest request)
+    public void Solve(IBone endpoint, in IkSolveRequest request, Quaternion? handBeforeEdit = null)
     {
         if (!_initialized || !request.Config.Enabled)
             return;
@@ -115,7 +115,7 @@ public unsafe class IKService : IDisposable
                 ReadModelSpace(pose, chain.SecondJoint, out _, out var lower) &&
                 ReadModelSpace(pose, chain.EndBone, out _, out var end) &&
                 ReadModelSpace(pose, chain.Wrist, out _, out var original))
-                wristOffset = Quaternion.Inverse(Quaternion.Slerp(lower, end, .5f)) * original;
+                wristOffset = Quaternion.Inverse(Quaternion.Slerp(lower, handBeforeEdit ?? end, .5f)) * original;
             if (chain.Clavicle >= 0 &&
                 ReadModelSpace(pose, chain.Clavicle, out var pivot, out var collar) &&
                 ReadModelSpace(pose, chain.FirstJoint, out var shoulder, out _) &&
