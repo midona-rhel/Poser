@@ -104,6 +104,7 @@ public unsafe class IKService : IDisposable
         Quaternion? shoulderOffset = null;
         Quaternion carriedArm = default;
         Quaternion? wristOffset = null;
+        Quaternion handInForearm = default;
         if (request.Config.Solver == IkSolver.Ccd)
             SolveCcd(pose, endpoint, request);
         else if (request.Config.Solver is IkSolver.Fabrik or IkSolver.Rope)
@@ -111,13 +112,17 @@ public unsafe class IKService : IDisposable
         else if (request.Chain.TwoJointAvailable)
         {
             var chain = request.Chain;
-            // Preserve the wrist's existing offset from the halfway rotation so
-            // enabling IK without moving the hand leaves the original pose intact.
+            // Measure changes from the authored pose. The hand may already
+            // have turned in the pose stack before Two Joint runs.
             if (request.Config.EnforceEndRotation && chain.Wrist >= 0 &&
                 ReadModelSpace(pose, chain.SecondJoint, out _, out var lower) &&
                 ReadModelSpace(pose, chain.EndBone, out _, out var end) &&
                 ReadModelSpace(pose, chain.Wrist, out _, out var original))
-                wristOffset = Quaternion.Inverse(Quaternion.Slerp(lower, handBeforeEdit ?? end, .5f)) * original;
+            {
+                var inverse = Quaternion.Inverse(lower);
+                handInForearm = inverse * (handBeforeEdit ?? end);
+                wristOffset = inverse * original;
+            }
             if (chain.Clavicle >= 0 &&
                 ReadModelSpace(pose, chain.Clavicle, out var pivot, out var collar) &&
                 ReadModelSpace(pose, chain.FirstJoint, out var shoulder, out var upper) &&
@@ -146,22 +151,34 @@ public unsafe class IKService : IDisposable
             && (approach != null || MathF.Abs(request.Config.SwivelDegrees) > 0.01f))
             ApplySwivel(pose, endpoint, request, approach);
 
-        // Include the final swivel. Let Shoulder follow the clavicle and share
-        // the remaining arm turn, including rotation about the arm itself.
+        // Shoulder follows Arm through the whole bend. Remove half of the roll
+        // that Arm acquired relative to the moving clavicle, including swivel.
         if (shoulderOffset is { } relative &&
             ReadModelSpace(pose, request.Chain.FirstJoint, out _, out var solvedArm) &&
             ReadModelSpace(pose, request.Chain.FirstTwist, out var joint, out _))
-            WriteModelSpace(pose, request.Chain.FirstTwist, joint,
-                Quaternion.Normalize(Quaternion.Slerp(carriedArm, solvedArm, .5f) * relative));
+        {
+            var unwind = HalfTwist(Quaternion.Inverse(solvedArm) * carriedArm);
+            WriteModelSpace(pose, request.Chain.FirstTwist, joint, Quaternion.Normalize(solvedArm * unwind * relative));
+        }
 
-        // Wrist and Hand are siblings. The game's wrist weights need the intermediate
-        // rotation even when IK holds the hand still as the forearm turns.
+        // Wrist and Hand are children of Forearm. Let Wrist share hand roll
+        // around the forearm axis while Hand keeps the entire bend.
         if (wristOffset is { } offset &&
             ReadModelSpace(pose, request.Chain.SecondJoint, out _, out var forearm) &&
             ReadModelSpace(pose, request.Chain.EndBone, out _, out var palm) &&
             ReadModelSpace(pose, request.Chain.Wrist, out var wrist, out _))
-            WriteModelSpace(pose, request.Chain.Wrist, wrist,
-                Quaternion.Normalize(Quaternion.Slerp(forearm, palm, .5f) * offset));
+        {
+            var turn = Quaternion.Inverse(handInForearm) * (Quaternion.Inverse(forearm) * palm);
+            WriteModelSpace(pose, request.Chain.Wrist, wrist, Quaternion.Normalize(forearm * HalfTwist(turn) * offset));
+        }
+    }
+
+    private static Quaternion HalfTwist(Quaternion turn)
+    {
+        // Both arms run along local X. A 180 degree bend has no unique twist.
+        var twist = new Quaternion(turn.X, 0, 0, turn.W);
+        return twist.LengthSquared() < 1e-10f ? Quaternion.Identity
+            : Quaternion.Slerp(Quaternion.Identity, Quaternion.Normalize(twist), .5f);
     }
 
     // ── model-space access shared by the managed passes ─────────────────
