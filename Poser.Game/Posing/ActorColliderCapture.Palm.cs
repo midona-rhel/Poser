@@ -10,7 +10,7 @@ public sealed partial class ActorColliderCapture
     private sealed class Palm(Vector3 wrist, Vector3 middle, Vector3 facing, float width, Vector3 elbow, Vector3 shoulder)
     {
         private readonly List<Vector3> _skin = [];
-        private readonly List<(Vector3 A, Vector3 B, Vector3 C)> _patch = [];
+        private List<(Vector3 A, Vector3 B, Vector3 C)> _patch = [];
         private Quaternion _anchor = Quaternion.Identity;
         private Vector3 _normal;
 
@@ -54,12 +54,17 @@ public sealed partial class ActorColliderCapture
             }
         }
 
-        public void ReadPatch(Snapshot body, List<Vector3> vertices, List<int> indices, Vector3 hit,
-            Vector3 normal, BoneId anchor)
+        public void SelectPatch(List<(Vector3 A, Vector3 B, Vector3 C)> patch, Vector3 normal, Quaternion anchor)
         {
             _normal = normal;
-            _anchor = body.Frames[anchor.CanonicalName].Frame.Rotation;
-            _patch.Clear();
+            _anchor = anchor;
+            _patch = patch;
+        }
+
+        // Include adjacent clothing pieces even when the point itself was on bare skin.
+        public void AddPatch(List<(Vector3 A, Vector3 B, Vector3 C)> patch, Snapshot body,
+            List<Vector3> vertices, List<int> indices, Vector3 hit)
+        {
             float radius = 3 * middle.Length();
             var center = hit - body.Origin;
             for (int i = 0; i < indices.Count; i += 3)
@@ -68,7 +73,7 @@ public sealed partial class ActorColliderCapture
                 if (a.LengthSquared() > radius * radius) continue;
                 var b = vertices[indices[i + 1]] - center;
                 var c = vertices[indices[i + 2]] - center;
-                _patch.Add((a, b, c));
+                patch.Add((a, b, c));
             }
         }
 
@@ -107,13 +112,15 @@ public sealed partial class ActorColliderCapture
             var clearances = new List<(float Along, float Lift)>();
             foreach (var p in pads.Values)
             {
-                float closest = world ? -Vector3.Dot(p, _normal) : float.PositiveInfinity;
+                float outer = world ? -Vector3.Dot(p, _normal) : float.NegativeInfinity;
                 foreach (var (a, b, c) in _patch)
                 {
                     if (!RayDepth(p, _normal, a, b - a, c - a, out var depth, out _, out _)) continue;
-                    if (MathF.Abs(depth) < MathF.Abs(closest)) closest = depth;
+                    // A garment over skin has two hits. Clear the outer layer even when
+                    // the finger starts nearer to the skin underneath.
+                    if (MathF.Abs(depth) < width) outer = MathF.Max(outer, depth);
                 }
-                if (closest < width) clearances.Add((Vector3.Dot(p, along), closest));
+                if (float.IsFinite(outer)) clearances.Add((Vector3.Dot(p, along), outer));
             }
 
             // Fit a supporting plane under the hand. A curled finger can raise the finger

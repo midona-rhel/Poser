@@ -37,8 +37,10 @@ public sealed partial class ActorColliderCapture
             float error = DepthTolerance;
             var hand = snapshots.FirstOrDefault(b => b.Frames.TryGetValue(endpoint.CanonicalName, out var end) && end.Id == endpoint);
             var palm = hand == null ? null : Palm.Measure(hand, endpoint);
-            foreach (var body in snapshots.OrderByDescending(body => body == hand))
+            var ray = Vector3.Normalize(hit - camera);
+            foreach (var body in snapshots)
             {
+                var patch = palm == null ? null : new List<(Vector3 A, Vector3 B, Vector3 C)>();
                 ReadModels(body, (bytes, model, bones) =>
                 {
                     var vertices = new List<Vector3>();
@@ -50,7 +52,7 @@ public sealed partial class ActorColliderCapture
                         omissions: new(), bindPositions: bind);
                     if (body == hand && palm != null)
                         palm.AddHandMesh(body, vertices, indices, weights, endpoint);
-                    var ray = Vector3.Normalize(hit - camera);
+                    palm?.AddPatch(patch!, body, vertices, indices, hit);
                     for (int i = 0; i < indices.Count; i += 3)
                     {
                         int a = indices[i], b = indices[i + 1], c = indices[i + 2];
@@ -64,7 +66,7 @@ public sealed partial class ActorColliderCapture
                         var contact = Bind(body, bones, bind, weights, endpoint, desired, normal,
                             desired.Target - hit - ray * depth, a, b, c, u, v);
                         if (contact == null) continue;
-                        palm?.ReadPatch(body, vertices, indices, hit, normal, contact.Bones[0].Bone);
+                        palm?.SelectPatch(patch!, normal, body.Frames[contact.Bones[0].Bone.CanonicalName].Frame.Rotation);
                         best = contact;
                         error = MathF.Abs(depth);
                     }
